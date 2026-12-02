@@ -179,7 +179,7 @@ export function createCdPlaybackMotion({ element, canRun, remaining, frameRate =
     },
     expediteAlignment() {
       if (!alignment) return
-      const rate = Math.max(alignment.playbackRate || 1, (alignmentDuration - (alignment.currentTime || 0)) / 80)
+      const rate = Math.max(alignment.playbackRate || 1, Math.min(1.35, (alignmentDuration - (alignment.currentTime || 0)) / 240))
       if (alignment.updatePlaybackRate) alignment.updatePlaybackRate(rate)
       else alignment.playbackRate = rate
     },

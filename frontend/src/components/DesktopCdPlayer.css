@@ -158,6 +158,8 @@
   overflow: visible;
 }
 .cd-deck-motion.is-disc-exchanging .cd-deck-disc-belt {
+  will-change: transform;
+  transform-style: flat;
   z-index: 1;
   overflow: visible;
 }

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
 import { transform } from 'esbuild'
-import { createCdTrackSwipe, updateCdTrackSwipe, cdTrackSwipeDirection, cdTrackSwipeVelocity } from '../src/utils/cdTrackSwipe.js'
+import { createCdTrackSwipe, updateCdTrackSwipe, cdTrackSwipeDirection, cdTrackSwipeVelocity, cdTrackSwipeResistance } from '../src/utils/cdTrackSwipe.js'
 import { queueStep } from '../src/utils/playerQueue.js'
 import { createCdDiscSwipe } from '../src/utils/cdDiscSwipe.js'
 
@@ -75,7 +75,7 @@ function player({ mobile = true, action = 'seek', canNext = true, canPrev = true
     '../store/playerStore': { usePlayerStore: store },
     '../store/uiSettingsStore': { useUiSettingsStore: selector => selector({ liteMode: false, cdPlayerAppearance: { lid: 'clear' } }) },
     '../utils/playerQueue': { queueStep },
-    '../utils/cdTrackSwipe': { createCdTrackSwipe, updateCdTrackSwipe, cdTrackSwipeDirection, cdTrackSwipeVelocity },
+    '../utils/cdTrackSwipe': { createCdTrackSwipe, updateCdTrackSwipe, cdTrackSwipeDirection, cdTrackSwipeVelocity, cdTrackSwipeResistance },
     '../utils/cdDiscSwipe': { createCdDiscSwipe },
     '../services/playerTransport': { skipForward: (fallback, via) => { calls.push(`transport:${via}`); fallback(via) } },
     '../utils/gpu': { isSoftwareRendering: () => false },
@@ -173,7 +173,8 @@ test('a quick disc tap plays, while holding the disc preserves circular seeking'
 test('a missing neighbour resists, a paginated queue can advance, and cancellation never switches', () => {
   const edge = player({ canNext: false })
   edge.start(); edge.move(50); edge.end(50)
-  assert.equal(edge.disc.style.translate, '-20px 0px 2px')
+  const resisted = parseFloat(edge.disc.style.translate)
+  assert.ok(resisted < 0 && resisted > -100, 'The edge follows the finger with resistance')
   assert.equal(edge.body.style.translate, undefined)
   assert.deepEqual(edge.calls, [])
   const paged = player({ canNext: false, queuePager: {} })
@@ -188,6 +189,16 @@ test('a missing neighbour resists, a paginated queue can advance, and cancellati
     assert.deepEqual(env.calls, [])
     assert.equal(env.captures.size, 0)
   }
+})
+
+test('edge resistance is symmetric, continuous and progressively firmer', () => {
+  assert.equal(cdTrackSwipeResistance(0), 0)
+  for (const distance of [1, 20, 100, 400]) {
+    const offset = cdTrackSwipeResistance(distance)
+    assert.equal(cdTrackSwipeResistance(-distance), -offset)
+    assert.ok(offset > 0 && offset < distance)
+  }
+  assert.ok(cdTrackSwipeResistance(400) / 400 < cdTrackSwipeResistance(20) / 20)
 })
 
 test('3D buttons, volume drags, vertical gestures and desktop rotation cannot skip tracks', () => {

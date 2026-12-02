@@ -76,7 +76,7 @@ test('release keeps the finger velocity and returns from a bounded overshoot', (
     }
     assert.ok(maximum > 1, 'The disc returns from beyond its destination')
     assert.equal(final, 1, 'The disc finishes at its destination')
-    assert.ok(options.duration <= 420)
+    assert.ok(options.duration >= 160 && options.duration <= 280)
   }
 })
 
@@ -89,4 +89,17 @@ test('cancelling or reversing the swipe restores every borrowed queue record', (
   swipe.clear()
   assert.equal(swipe.offset(), 0)
   for (const { node, parent } of records) assert.equal(node.parentElement, parent)
+})
+
+test('a slow release or opposite velocity lands without overshooting', () => {
+  for (const velocity of [0, 0.3, -1.2]) {
+    const options = cdDiscSwipeRelease(0, 180, velocity)
+    const [, y1, , y2] = options.easing.slice(13, -1).split(',').map(Number)
+    assert.equal(y2, 1)
+    for (let frame = 0; frame <= 120; frame++) {
+      const t = frame / 120
+      const progress = 3 * (1 - t) ** 2 * t * y1 + 3 * (1 - t) * t * t * y2 + t ** 3
+      assert.ok(progress >= 0 && progress <= 1)
+    }
+  }
 })

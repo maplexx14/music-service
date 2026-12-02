@@ -136,36 +136,15 @@ void main(){
 
 const lerp = (a, b, t) => a + (b - a) * t;
 
-// Уровни качества. Кап FPS: фон — медленно плывущий градиент, на 20 кадрах он
-// читается так же плавно, как на 144. Дорог здесь не столько шейдер, сколько
-// сам факт нового кадра: браузер и WindowServer заново композитят окно, и на
-// интеловском маке (встроенная графика в одном кристалле с CPU) при 30 fps
-// это давало ~100% CPU суммарно по процессам и нагрев. Поэтому кадров ровно
-// столько, сколько нужно для плавности. В покое (ничего не играет) — вдвое
-// меньше: медленное движение в покое глазом не отличается.
-// Слабое устройство (rAF сам не вытягивает частоту, см. SLOW_TICK) спускается
-// по уровням: меньше кадров, ниже разрешение (scale — множитель к
-// renderScale), без колец от диска (atan + шум + exp на каждый пиксель), а на
-// последнем — один статичный кадр. FPS — делители 60, иначе на 60 Гц кап
-// округляется вниз до ближайшего делителя.
-// Телефон (сенсорный экран) — свои капы выше: GPU там отдельный от CPU-
-// нагрева мака, а на 20 кадрах волны от диска, когда трек играет, шли заметными
-// ступеньками рядом с плавно крутящимся диском и прокруткой на 60 Гц.
-const TOUCH_DEVICE =
-  typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)')?.matches ?? false);
-const QUALITY_TIERS = TOUCH_DEVICE
-  ? [
-      { activeFps: 30, idleFps: 20, scale: 1, ripples: true },
-      { activeFps: 20, idleFps: 12, scale: 0.75, ripples: true },
-      { activeFps: 12, idleFps: 6, scale: 0.5, ripples: false },
-      { frozen: true, scale: 0.5, ripples: false }
-    ]
-  : [
-      { activeFps: 20, idleFps: 10, scale: 1, ripples: true },
-      { activeFps: 15, idleFps: 10, scale: 0.75, ripples: true },
-      { activeFps: 12, idleFps: 6, scale: 0.5, ripples: false },
-      { frozen: true, scale: 0.5, ripples: false }
-    ];
+// Новый кадр градиента заставляет браузер заново собрать окно. При
+// просадках понижаем частоту и разрешение, затем выключаем движение фона.
+const TOUCH_DEVICE = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches;
+const QUALITY_TIERS = [
+  { activeFps: TOUCH_DEVICE ? 30 : 20, scale: 1, ripples: true },
+  { activeFps: TOUCH_DEVICE ? 20 : 15, scale: 0.75, ripples: true },
+  { activeFps: 12, scale: 0.5, ripples: false },
+  { frozen: true, scale: 0.5, ripples: false }
+];
 // Тик rAF длиннее 40 мс (<25 Гц) — устройство не успевает. Порог выше 33 мс,
 // чтобы iOS в режиме энергосбережения (rAF ровно 30 Гц) не считался слабым.
 const SLOW_TICK = 0.04;
@@ -275,6 +254,7 @@ const Grainient = ({
   const containerRef = useRef(null);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const syncPlaybackRef = useRef(null);
 
   // Цвета читаются из ref, а не из пропсов напрямую: они меняются на лету
   // (фон главной окрашивается под обложку текущего трека), а пересобирать
@@ -416,7 +396,7 @@ const Grainient = ({
       }
       offset[0] = centerX + 0.5 - center[0];
       offset[1] = centerY + 0.5 - center[1];
-      if (!running) renderer.render({ scene: mesh });
+      if (!running && !contextLost) renderer.render({ scene: mesh });
     };
     measureRippleRef.current = measureRipple;
 
@@ -498,8 +478,9 @@ const Grainient = ({
     let perfTicks = 0;
     let slowTicks = 0;
 
+    const canDrift = () => activeRef.current && !tier.frozen && !powerSave;
     const startLoop = () => {
-      if (running || reducedMotion || ((tier.frozen || powerSave) && !colorTransition)) return;
+      if (running || contextLost || reducedMotion || (!canDrift() && !colorTransition)) return;
       if (!pageVisible || !inViewport || scrolling || held || !onScreen) return;
       running = true;
       lastT = null; // сброс дельты, чтобы не было скачка анимации после паузы
@@ -515,6 +496,10 @@ const Grainient = ({
       running = false;
       cancelAnimationFrame(raf);
     };
+    syncPlaybackRef.current = () => {
+      if (canDrift() || colorTransition) startLoop();
+      else stopLoop();
+    };
 
     // Retarget from the currently displayed palette, including an unfinished
     // transition. Reuse the render loop and uniform buffers without rebuilding GL.
@@ -524,7 +509,7 @@ const Grainient = ({
       const to = [nextC1, nextC2, nextC3].map(hexToRgb);
       const from = colorUniforms.map((uniform) => Array.from(uniform.value));
       if (to.every((color, index) => color.every((channel, i) => Math.abs(channel - from[index][i]) < 0.00001))) return;
-      if (reducedMotion || !pageVisible || !onScreen) {
+      if (reducedMotion || powerSave || !pageVisible || !onScreen) {
         colorTransition = null;
         colorUniforms.forEach((uniform, index) => uniform.value.set(to[index]));
         if (!contextLost) renderer.render({ scene: mesh });
@@ -583,32 +568,28 @@ const Grainient = ({
         }
       }
       prevTick = now;
-      // Кап считается от текущего состояния: играет трек — активный кап уровня (переход
-      // idle→playing виден глазом), покой — кап покоя. Пока идёт сам переход
-      // (mixFactor ещё не догорел), держим активный кап: иначе затухание
-      // отрисовывалось бы вдвое реже и дёргалось. Время кадра берётся из
-      // дельты, поэтому смена капа на ходу анимацию не сбивает.
-      const isActive = activeRef.current;
-      const fps = colorTransition ? Math.max(30, tier.activeFps || 0)
-        : isActive || mixFactor > 0.01 ? tier.activeFps : tier.idleFps;
-      const frameInterval = 1 / fps;
+      const drift = canDrift();
+      if (!drift && !colorTransition) {
+        stopLoop();
+        return;
+      }
+      const frameInterval = 1 / (tier.activeFps ?? 12);
       if (lastT !== null && now - lastT < frameInterval - FRAME_TOLERANCE) return;
 
       const deltaTime = lastT !== null ? Math.min(now - lastT, 0.1) : 0;
       lastT = now;
       updateColors(now);
-      // Static/power-saving backgrounds render only this short color change.
-      if (tier.frozen || powerSave) {
+      // While paused, redraw only for a palette change.
+      if (!drift) {
         renderer.render({ scene: mesh });
         if (!colorTransition) stopLoop();
         return;
       }
 
-      const targetMix = isActive ? 1 : 0;
       // Экспоненциальное сглаживание вместо лерпа с фиксированным шагом:
       // длительность перехода теперь не зависит ни от частоты монитора, ни от
       // капа FPS, ни от просадок.
-      mixFactor = lerp(mixFactor, targetMix, 1 - Math.exp(-deltaTime * MIX_RATE));
+      mixFactor = lerp(mixFactor, 1, 1 - Math.exp(-deltaTime * MIX_RATE));
 
       const currentTimeSpeed = idle.timeSpeed + (playing.timeSpeed - idle.timeSpeed) * mixFactor;
       const warpStrength = idle.warpStrength + (playing.warpStrength - idle.warpStrength) * mixFactor;
@@ -691,20 +672,15 @@ const Grainient = ({
       else stopLoop();
     };
 
-    // Статичный кадр и на скрытой при монтировании главной: иначе под пальцем
-    // при свайпе на неё был бы пустой canvas.
-    if (reducedMotion || tier.frozen || !onScreen || powerSave) {
-      // Один статичный кадр вместо бесконечного цикла.
-      renderer.render({ scene: mesh });
-    } else {
-      startLoop();
-    }
+    // measureRipple уже отрисовал первый кадр.
+    startLoop();
 
     return () => {
       stopLoop();
       applyColorsRef.current = null;
       measureRippleRef.current = null;
       setScreenActiveRef.current = null;
+      syncPlaybackRef.current = null;
       document.removeEventListener('visibilitychange', onVisibilityChange);
       document.removeEventListener('scroll', onScroll, { capture: true });
       offHold();
@@ -757,6 +733,10 @@ const Grainient = ({
   useEffect(() => {
     setScreenActiveRef.current?.(screenActive);
   }, [screenActive]);
+
+  useEffect(() => {
+    syncPlaybackRef.current?.();
+  }, [active]);
 
   // Живое обновление цветов. Объявлен после основного эффекта, поэтому к
   // моменту вызова программа уже создана (а на размонтировании ref обнулён).

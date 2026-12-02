@@ -107,14 +107,14 @@ function Sidebar({ isCollapsed, onToggleCollapse }) {
         <div className="sidebar-playlists-list">
           {(playlists ?? []).map((playlist) => {
             const count = playlist.track_count ?? 0
-            const path = `/playlists/${playlist.id}`
+            const path = playlist.page_url || `/playlists/${playlist.id}`
             return (
               <Link
                 key={playlist.id}
                 to={path}
-                className={`sidebar-playlist${location.pathname === path ? ' active' : ''}`}
+                className={`sidebar-playlist${location.pathname + location.search === path ? ' active' : ''}`}
                 title={isCollapsed ? playlist.name : undefined}
-                {...intentPrefetchHandlers(() => prefetchPlaylist(playlist.id))}
+                {...(!offline && intentPrefetchHandlers(() => prefetchPlaylist(playlist.id)))}
               >
                 <img
                   src={resolveCoverUrl(playlist.cover_url) || defaultCover}

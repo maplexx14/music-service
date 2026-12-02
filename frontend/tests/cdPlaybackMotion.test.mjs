@@ -371,7 +371,7 @@ test('rapid skipping accelerates an existing alignment without jumping or extend
   const alignment = env.animations[1], time = alignment.currentTime
   env.motion.expediteAlignment()
   assert.equal(alignment.currentTime, time)
-  assert.ok((420 - time) / alignment.playbackRate <= 80)
+  assert.equal(alignment.playbackRate, 1.35, 'Alignment cannot collapse into a few frames')
   const rate = alignment.playbackRate
   alignment.currentTime += 40
   env.motion.expediteAlignment()

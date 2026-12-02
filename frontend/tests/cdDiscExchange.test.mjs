@@ -17,7 +17,7 @@ test('an existing queue slot receives the original departed canvas without waiti
   assert.equal(takeCdDiscRecord(key).canvas, canvas)
 })
 
-function environment() {
+function environment(compositor = null) {
   const animations = [], events = [], alignments = [], ghosts = new Set()
   let allowed = true
   globalThis.document = { timeline: { currentTime: 1200 }, createElement: () => ({ style: {} }) }
@@ -27,6 +27,7 @@ function environment() {
     append() {}, remove() { ghosts.delete(this) },
     animate(frames, options) {
       const animation = { frames, options, cancel() { this.cancelled = true } }
+      compositor?.(animation)
       animations.push(animation)
       return animation
     },
@@ -42,6 +43,60 @@ function environment() {
   })
   return { exchange, animations, events, ghosts, alignments, disable() { allowed = false; exchange.sync() } }
 }
+
+test('disc motion waits for every compositor layer and starts from zero on a fresh frame', async () => {
+  const ready = [], frames = new Map()
+  globalThis.requestAnimationFrame = callback => { frames.set(1, callback); return 1 }
+  globalThis.cancelAnimationFrame = id => frames.delete(id)
+  const env = environment(animation => {
+    animation.ready = new Promise(resolve => ready.push(resolve))
+    animation.pause = () => { animation.paused = true }
+    animation.play = () => { animation.paused = false }
+  })
+  env.exchange.begin(1)
+  env.exchange.setArtwork('new')
+  env.alignments[0]()
+  await Promise.resolve()
+  for (const animation of env.animations) {
+    assert.equal(animation.paused, true)
+    assert.equal(animation.currentTime, 0)
+    assert.equal(animation.startTime, undefined)
+  }
+  ready[0]()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(frames.size, 0, 'The second layer must also be ready')
+  ready[1]()
+  await new Promise(resolve => setImmediate(resolve))
+  document.timeline.currentTime = 1600
+  frames.get(1)()
+  for (const animation of env.animations) {
+    assert.equal(animation.paused, false)
+    assert.equal(animation.currentTime, 0)
+    assert.equal(animation.startTime, 1600, 'Preparation time cannot consume visible motion')
+  }
+  env.exchange.dispose()
+})
+
+test('disposing during compositor preparation cannot restart a departed disc', async () => {
+  const ready = [], frames = new Map()
+  globalThis.requestAnimationFrame = callback => { frames.set(1, callback); return 1 }
+  globalThis.cancelAnimationFrame = id => frames.delete(id)
+  const env = environment(animation => {
+    animation.ready = new Promise(resolve => ready.push(resolve))
+    animation.pause = () => {}
+    animation.play = () => { throw new Error('Disposed motion restarted') }
+  })
+  env.exchange.begin(1)
+  env.exchange.setArtwork('new')
+  env.alignments[0]()
+  await Promise.resolve()
+  ready.forEach(resolve => resolve())
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(frames.size, 1)
+  env.exchange.dispose()
+  assert.equal(frames.size, 0)
+  assert.ok(env.animations.every(animation => animation.cancelled))
+})
 
 test('the old artwork stays still until alignment and decoding both finish, then both discs move together', async () => {
   const env = environment()
@@ -241,7 +296,7 @@ test('the existing queue record moves into the player without an incoming clone 
   await Promise.resolve()
   assert.equal(animations.length, start + 3)
   assert.ok(copied >= 2, 'Reuse and normalize the actual queue artwork before moving')
-  assert.ok(440 / animations.at(-1).playbackRate <= 80)
+  assert.equal(animations.at(-1).playbackRate, 1.35, 'Catch-up acceleration stays bounded')
   animations.at(-1).onfinish()
   quick.settleQueueHandoffs()
   quick.dispose()
@@ -299,8 +354,8 @@ test('swipe release samples the aligned plane before moving without reparenting 
   assert.equal(prepared, false)
   assert.equal(animations[0].frames[0].translate, '-80px 0px 2px')
   assert.equal(animations[0].frames[1].translate, '-240px 0px 2px')
-  for (const animation of animations) assert.ok(animation.options.duration / animation.playbackRate <= 80,
-    'An urgent swipe keeps its short deadline even when it was queued before alignment finished')
+  for (const animation of animations) assert.equal(animation.playbackRate, 1,
+    'Queued updates preserve the release velocity and full swipe duration')
   animations[0].onfinish()
   assert.equal(installed, arriving)
   assert.equal(departed.canvas, original)

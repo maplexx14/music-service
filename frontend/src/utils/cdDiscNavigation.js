@@ -49,8 +49,12 @@ export function createCdDiscNavigation({ initial, move, apply, expedite = () => 
   return {
     request(next) {
       if (disposed) return
+      const changed = identity(desired.currentTrack) !== identity(next.currentTrack)
       desired = next
-      if (moving) { urgent = true; expedite(); return }
+      if (moving) {
+        if (changed) { urgent = true; expedite() }
+        return
+      }
       if (frame === null) drain()
     },
     reset(next) {

@@ -22,6 +22,17 @@ function environment(shuffledOrder = [], deferFirst = false) {
   return { navigation, moves, applied, frames, state, tick, expedited: () => expedited }
 }
 
+test('metadata and playback updates for the same desired disc do not accelerate its animation', () => {
+  const env = environment()
+  env.navigation.request(env.state(1))
+  for (let update = 0; update < 20; update++) env.navigation.request({ ...env.state(1), currentTime: update })
+  assert.equal(env.expedited(), 0)
+  assert.equal(env.moves.length, 1)
+  env.moves[0].done()
+  env.tick()
+  assert.equal(env.navigation.isBusy(), false)
+})
+
 test('rapid skips keep the moving belt intact and advance its real visible neighbors toward the latest track', () => {
   const env = environment()
   env.navigation.request(env.state(1))

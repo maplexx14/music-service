@@ -6,7 +6,7 @@ import { animate } from 'motion/mini'
 import { usePlayerStore } from '../store/playerStore'
 import { useUiSettingsStore } from '../store/uiSettingsStore'
 import { queueStep } from '../utils/playerQueue'
-import { createCdTrackSwipe, updateCdTrackSwipe, cdTrackSwipeDirection, cdTrackSwipeVelocity } from '../utils/cdTrackSwipe'
+import { createCdTrackSwipe, updateCdTrackSwipe, cdTrackSwipeDirection, cdTrackSwipeVelocity, cdTrackSwipeResistance } from '../utils/cdTrackSwipe'
 import { createCdDiscSwipe } from '../utils/cdDiscSwipe'
 import { haptic, HAPTIC } from '../utils/haptics'
 import { skipForward } from '../services/playerTransport'
@@ -243,9 +243,8 @@ function SoftwareDiscOverlay({ geometry, geometryRef, coverSrc, coverSettled, tr
       },
       onSlide: value => sceneApiRef.current?.setDiscExchangeSliding(value),
       onChange: () => artworkChangeRef.current?.(),
-      // Blur/brightness are raster effects: on phones they keep the disc on
-      // the main thread and it freezes whenever React paints the next queue.
-      animateFilter: !mobile,
+      // Keep moving artwork on compositor layers across device classes.
+      animateFilter: false,
       // The queue neighbors sit outside the phone viewport, so dimming the
       // incoming record only makes the tray show through it.
       animateOpacity: !mobile,
@@ -563,7 +562,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   const initialPlayback = !currentTrack && !playbackRequested
   const deckBusy = busy || lidClosing
   const playbackMotionEligible = !setupPreview && screenActive &&
-    !powerSave && !liteMode && !deckBusy && modelStatus === 'ready'
+    !powerSave && !safeRendering && !deckBusy && modelStatus === 'ready'
   const playbackMotionAllowed = playbackMotionEligible && Boolean(currentTrack) && isPlaying
   const playbackMotionActive = playbackMotionAllowed && !interacting && !queueHeld && !discSwipeMotionRef.current && !discNavigationRef.current?.isBusy()
   const playbackLabel = deckBusy ? 'Запускаем поток рекомендаций…'
@@ -1077,7 +1076,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
         if (discSwipeRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
           api.setDiscSwipeActive(true)
           discSwipeMotionRef.current ||= createCdDiscSwipe(discSwipeRef.current, sceneRef.current.closest('.desktop-cd-player'))
-          discSwipeMotionRef.current.update(available ? distance : distance * 0.2)
+          discSwipeMotionRef.current.update(available ? distance : cdTrackSwipeResistance(distance, discControlRef.current?.clientWidth || 240))
         }
       }
     }

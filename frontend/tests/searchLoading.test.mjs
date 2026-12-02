@@ -202,6 +202,24 @@ test('a local failure releases the loader after the other sections settle', asyn
   assert.equal(app.state().cachedQuery, '')
 })
 
+test('a failed external track search stays retryable for the same query', async () => {
+  const app = await mountSearch({ filter: 'ytmusic' })
+  await app.start()
+  for (const url of endpoints.filter((url) => url !== '/search/external/grouped')) await app.complete(url)
+  await app.complete('/search/external/grouped', undefined, 'Muse', new Error('External failure'))
+  assert.equal(app.hasClass('search-error'), true)
+  assert.equal(app.hasClass('no-results'), false)
+  assert.equal(app.state().cachedQuery, '')
+
+  app.nodes((node) => node.type === 'button' && node.props.children === 'Повторить')[0].props.onClick()
+  await app.settle()
+  await app.start()
+  for (const url of endpoints) await app.complete(url)
+  assert.equal(app.hasClass('search-error'), false)
+  assert.deepEqual(app.titles(), ['YouTube Music'])
+  assert.equal(app.state().cachedQuery, 'Muse')
+})
+
 for (const filter of ['library', 'top', 'ytmusic', 'soundcloud']) {
   test(`${filter} waits only for its own results`, async () => {
     const app = await mountSearch({ filter })
@@ -264,7 +282,11 @@ for (const filter of ['deezer', 'spotify']) {
     await app.complete(`/import/search/${filter}`, [], 'New', new Error('Provider unavailable'))
     assert.equal(app.loading(), 0)
     assert.equal(app.hasClass('search-error'), true)
-    assert.equal(app.hasClass('no-results'), true)
+    assert.equal(app.hasClass('no-results'), false)
+    await app.complete('/search/', responses['/search/'], 'New')
+    app.state().setFilter('library')
+    await app.settle()
+    assert.equal(app.hasClass('search-error'), false)
   })
 }
 

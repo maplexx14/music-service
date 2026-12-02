@@ -442,6 +442,8 @@
   border-radius: 8px;
 }
 
+.search-error > p { margin: 0 0 12px; }
+
 /* Вставленная ссылка Spotify/Deezer/Яндекса: вместо выдачи — переход. */
 .search-link-card {
   display: flex;

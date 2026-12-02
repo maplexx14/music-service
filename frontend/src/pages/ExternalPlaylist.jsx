@@ -6,6 +6,7 @@ import { Play, Plus } from '@/components/icons'
 import api from '../services/api'
 import { peekCache, writeCache, patchCache, cacheAge } from '../services/pageCache'
 import Spinner from '../components/Spinner'
+import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
 import { useOffline } from '../hooks/useOffline'
@@ -91,7 +92,7 @@ function ExternalPlaylist() {
       setLoading(true)
     }
     try {
-      const response = await api.get(`/soundcloud/playlists/${id}`)
+      const response = await api.get(`/soundcloud/playlists/${id}`, { skipErrorToast: true })
       writeCache(cacheKey, { playlist: response.data.playlist, tracks: response.data.tracks })
       setPlaylist(response.data.playlist)
       setTracks(response.data.tracks)
@@ -100,8 +101,8 @@ function ExternalPlaylist() {
     } catch (error) {
       console.error('Error fetching external playlist:', error)
       if (!cached) {
-        toast.error('Не удалось загрузить плейлист')
-        navigate('/search')
+        setPlaylist(null)
+        setTracks([])
       }
     } finally {
       setLoading(false)
@@ -181,7 +182,9 @@ function ExternalPlaylist() {
   }
 
   if (!playlist) {
-    return offline ? <div className="page-container"><p>В этом плейлисте нет скачанных треков</p></div> : null
+    return offline
+      ? <div className="page-container"><p>В этом плейлисте нет скачанных треков</p></div>
+      : <PageLoadError title="Не удалось загрузить плейлист" onRetry={fetchPlaylist} />
   }
 
   return (

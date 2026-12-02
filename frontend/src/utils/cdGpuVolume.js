@@ -1,4 +1,5 @@
 import { discSpinAnimationDegrees } from './discSpin.js'
+import { createCdFrameCadence } from './cdFrameCadence.js'
 
 // Present the prepared shell with one small WebGL pass. Firefox otherwise
 // composites every overlapping CSS 3D surface as a separate render task.
@@ -13,7 +14,8 @@ export function cdGpuVolumeSources(parent) {
     })
 }
 
-export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixelRatioCap = 1.5, getDiscTransform, getMotionTransform, getMotionEnvelope, onDiscProjection, onFailure }) {
+export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAnimating = () => true,
+  pixelRatioCap = 1.5, getDiscTransform, getMotionTransform, getMotionEnvelope, onDiscProjection, onFailure }) {
   const canvas = document.createElement('canvas')
   canvas.className = 'cd-deck-gpu-volume'
   // Perspective transforms need multisampling as well as filtered textures
@@ -89,7 +91,9 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true)
   parent.append(canvas)
   parent.append(still)
-  let layers = [], visible = false, running = false, frame = 0, lastAt = -Infinity, draws = 0, disposed = false, failed = false
+  const cadence = createCdFrameCadence()
+  let layers = [], visible = false, running = false, frame = 0, draws = 0, disposed = false, failed = false
+  let shellSources = [], layout = null, layoutDirty = true
   let uploads = 0, uploadedBytes = 0
   let layoutKey = '', projectionKey = '', projection, lastDiscProjection = ''
   let envelopeKey = '', envelopeMatrices, envelopeBounds
@@ -126,25 +130,25 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
   }
   function refresh(full = false) {
     if (full) shellKey = null
+    layoutDirty = true
     const sources = cdGpuVolumeSources(parent)
-      .sort((a, b) => Number(b.classList.contains('cd-deck-volume-face')) - Number(a.classList.contains('cd-deck-volume-face')))
+    shellSources = sources.filter(source => source.classList.contains('cd-deck-volume-face'))
     const previous = new Map(layers.map(layer => [layer.source, layer]))
-    layers = sources.map(source => {
+    layers = sources.filter(source => !source.classList.contains('cd-deck-volume-face')).map(source => {
       const old = previous.get(source)
       if (old) { previous.delete(source); if (full) old.revision = null; return old }
-      if (source.classList.contains('cd-deck-volume-face')) return { source, texture: null, revision: -1 }
       const texture = gl.createTexture()
       gl.bindTexture(gl.TEXTURE_2D, texture)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
       return { source, texture, revision: -1 }
     })
-    for (const layer of previous.values()) if (layer.texture) gl.deleteTexture(layer.texture)
+    for (const layer of previous.values()) gl.deleteTexture(layer.texture)
   }
-  function drawShell() {
-    const sources = layers.map(layer => layer.source).filter(source => source.classList.contains('cd-deck-volume-face') &&
-      source.width > 1 && source.height > 1 && source.style.display !== 'none' && source.style.visibility !== 'hidden')
-    if (!sources.length) return
+  function prepareShell() {
+    const sources = shellSources.filter(source => source.width > 1 && source.height > 1 &&
+      source.style.display !== 'none' && source.style.visibility !== 'hidden')
+    if (!sources.length) { shellVertices = 0; shellKey = null; return }
     const key = sources.map(source => `${textureKey(source)}:${source.style.transform}`).join('|')
     if (shellKey !== key) {
       const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE)
@@ -189,6 +193,9 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
       uploads++; uploadedBytes += shellAtlas.width * shellAtlas.height * 4
       shellVertices = vertices.length / 7; shellKey = key
     }
+  }
+  function drawShell() {
+    if (!shellVertices) return
     bindVertices(shellBuffer, 28, true)
     gl.uniformMatrix4fv(layerLocation, false, identity); gl.uniform1f(depthBiasLocation, 0)
     gl.uniform1f(combineDiscLocation, 0)
@@ -199,10 +206,9 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
     gl.drawArrays(gl.TRIANGLES, 0, shellVertices)
     bindVertices(buffer, 24)
   }
-  function paint(at = performance.now()) {
-    if (!visible || disposed || gl.isContextLost()) return
+  function updateLayout() {
     const width = parent.clientWidth, height = parent.clientHeight
-    if (!width || !height) return
+    if (!width || !height) { layout = null; return }
     const originX = parseFloat(motionElement.style.getPropertyValue('--cd-motion-origin-x')) || width / 2
     const originY = parseFloat(motionElement.style.getPropertyValue('--cd-motion-origin-y')) || height / 2
     // Reserve a fixed envelope for the full tilt and track-skip motion.
@@ -213,11 +219,10 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
     let cropY = Math.max(0, Math.min(height - cropHeight, originY - cropHeight / 2))
     const envelope = getMotionEnvelope?.()
     if (envelope?.length) {
-      const sources = layers.map(layer => layer.source).filter(source => source.classList.contains('cd-deck-volume-face'))
-      const key = `${width}:${height}:${originX}:${originY}:` + sources.map(source => `${textureKey(source)}:${source.style.transform}`).join('|')
+      const key = `${width}:${height}:${originX}:${originY}:` + shellSources.map(source => `${textureKey(source)}:${source.style.transform}`).join('|')
       if (envelopeKey !== key || envelopeMatrices !== envelope) {
         envelopeKey = key; envelopeMatrices = envelope
-        const points = sources.flatMap(source => {
+        const points = shellSources.flatMap(source => {
           const matrix = new DOMMatrix(source.style.transform === 'none' ? undefined : source.style.transform)
           return [[0,0],[source.width,0],[source.width,source.height],[0,source.height]].map(([x,y]) => matrix.transformPoint({x,y}))
         })
@@ -240,8 +245,8 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
         cropX = envelopeBounds.x; cropY = envelopeBounds.y; cropWidth = envelopeBounds.width; cropHeight = envelopeBounds.height
       }
     }
-    // A modest density boost smooths the rounded shell's projected edges.
-    const ratio = Math.min(pixelRatioCap, Math.max(1.5, window.devicePixelRatio || 1), Math.sqrt(1_500_000 / (cropWidth * cropHeight)))
+    // MSAA smooths the projected contour at the display's pixel density.
+    const ratio = Math.min(pixelRatioCap, window.devicePixelRatio || 1, Math.sqrt(1_500_000 / (cropWidth * cropHeight)))
     const pixelsX = Math.max(1, Math.round(cropWidth * ratio)), pixelsY = Math.max(1, Math.round(cropHeight * ratio))
     if (canvas.width !== pixelsX || canvas.height !== pixelsY) { canvas.width = pixelsX; canvas.height = pixelsY }
     const nextLayoutKey = `${cropX}:${cropY}:${cropWidth}:${cropHeight}`
@@ -249,9 +254,22 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
       layoutKey = nextLayoutKey
       Object.assign(canvas.style, { left: `${cropX}px`, top: `${cropY}px`, width: `${cropWidth}px`, height: `${cropHeight}px`, right: 'auto', bottom: 'auto' })
     }
-    gl.viewport(0, 0, pixelsX, pixelsY); gl.useProgram(program)
+    gl.viewport(0, 0, pixelsX, pixelsY)
     gl.uniform2f(sizeLocation, cropWidth, cropHeight)
     gl.uniform2f(cropOriginLocation, cropX, cropY)
+    prepareShell()
+    layout = { cropX, cropY, cropWidth, cropHeight, originX, originY, pixelsX, pixelsY }
+    layoutDirty = false
+  }
+  function paint() {
+    if (!visible || disposed || gl.isContextLost()) return
+    // Resizes and asset updates refresh the captured shell. Only its pose and
+    // the record artwork advance on the playback clock.
+    if (layoutDirty) {
+      try { updateLayout() } catch (error) { fail(error); return }
+    }
+    if (!layout) return
+    const { cropX, cropY, cropWidth, cropHeight, originX, originY, pixelsX, pixelsY } = layout
     const transform = getMotionTransform?.() || getComputedStyle(motionElement).transform
     const nextProjectionKey = `${originX}:${originY}:${transform}`
     if (projectionKey !== nextProjectionKey) {
@@ -260,7 +278,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
     }
     gl.uniformMatrix4fv(projectionLocation, false, projection.toFloat32Array())
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-    try { drawShell() } catch (error) { fail(error); return }
+    drawShell()
     let discQuad
     const preparedDiscTransform = getDiscTransform?.()
     const reflectionLayer = layers.find(layer => layer.source.classList.contains('cd-deck-disc-reflection'))
@@ -269,9 +287,11 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
     const pairReady = artworkLayer && reflectionLayer.source.width > 1 && reflectionLayer.source.height > 1 &&
       reflectionLayer.source.style.display !== 'none' && reflectionLayer.source.style.visibility !== 'hidden' &&
       artworkLayer.source.width > 1 && artworkLayer.source.height > 1 && artworkLayer.source.style.display !== 'none' && artworkLayer.source.style.visibility !== 'hidden'
+    gl.disable(gl.DEPTH_TEST)
+    gl.disable(gl.CULL_FACE)
+    gl.depthMask(false)
     for (const layer of layers) {
       const source = layer.source, disc = source.closest('.cd-deck-software-disc')
-      if (source.classList.contains('cd-deck-volume-face')) continue
       if (source.width < 2 || source.height < 2 || source.style.display === 'none' || source.style.visibility === 'hidden' || disc?.style.visibility === 'hidden') continue
       if (pairReady && layer === reflectionLayer) continue
       const combined = Boolean(pairReady && layer === artworkLayer && disc)
@@ -324,20 +344,9 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
         gl.activeTexture(gl.TEXTURE0)
       }
       const reflection = source.classList.contains('cd-deck-disc-reflection')
-      const shell = source.classList.contains('cd-deck-volume-face')
       // Live pixels share the captured front plane. Bias their depth by a
       // fraction of a CSS pixel so rounding cannot expose the old bitmap.
-      gl.uniform1f(depthBiasLocation, source.classList.contains('cd-deck-volume-face') ? (source.classList.contains('is-panel') ? 0.00005 : 0) : reflection ? 0.0002 : 0.0001)
-      // The shell owns physical depth. Live front decals follow its plane
-      // and must not compete with the shell's separately captured pixels.
-      if (shell) {
-        gl.enable(gl.DEPTH_TEST)
-        gl.enable(gl.CULL_FACE); gl.frontFace(gl.CW); gl.cullFace(gl.BACK)
-      } else {
-        gl.disable(gl.DEPTH_TEST)
-        gl.disable(gl.CULL_FACE)
-      }
-      gl.depthMask(shell)
+      gl.uniform1f(depthBiasLocation, reflection ? 0.0002 : 0.0001)
       gl.drawArrays(gl.TRIANGLES, 0, 6)
     }
     gl.depthMask(true)
@@ -355,19 +364,18 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
       stillContext.drawImage(canvas, 0, 0)
       canvas.style.display = 'none'
     }
-    draws++; lastAt = at
+    draws++
   }
   function tick(at) {
     frame = 0
     if (!running || !visible || disposed) return
-    const interval = frameRate > 0 ? 1000 / frameRate : 0
-    const cadenceAt = interval ? Math.floor((at + 0.001) / interval) * interval : at
-    if (!interval || cadenceAt > lastAt + 0.5) {
-      paint(at)
-      // Match the absolute timeline used by capped native progress animations.
-      // Both surfaces update on the same display refresh, even on 144Hz panels.
-      lastAt = cadenceAt
+    // The audio stall deadline can expire without another player store update.
+    if (!isAnimating()) {
+      running = false
+      paint()
+      return
     }
+    if (!frameRate || cadence.shouldRender(at, frameRate)) paint()
     if (running && visible) frame = requestAnimationFrame(tick)
   }
   return {
@@ -375,7 +383,8 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
     sync(show, animate) {
       if (failed || disposed) return
       const changed = visible !== Boolean(show)
-      visible = Boolean(show); running = Boolean(animate)
+      visible = Boolean(show); running = visible && (animate == null ? isAnimating() : Boolean(animate))
+      layoutDirty = true
       parent.classList.toggle('has-gpu-volume', visible)
       // React owns the scene's className and rewrites it during pointer
       // state changes. Keep presentation ownership in an independent attribute.
@@ -390,7 +399,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, pixel
     status: () => ({ visible, running, failed, draws, uploads, uploadedBytes, width: canvas.width, height: canvas.height }),
     dispose() {
       disposed = true; if (frame) cancelAnimationFrame(frame)
-      for (const layer of layers) if (layer.texture) gl.deleteTexture(layer.texture)
+      for (const layer of layers) gl.deleteTexture(layer.texture)
       shellAtlas.width = shellAtlas.height = 0
       gl.deleteTexture(shellTexture); gl.deleteBuffer(shellBuffer)
       gl.deleteBuffer(buffer); gl.deleteProgram(program); gl.deleteShader(vertex); gl.deleteShader(fragment)

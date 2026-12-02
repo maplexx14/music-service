@@ -14,10 +14,11 @@ test('offline player manifest includes transitive modules, styles and artwork wi
     'admin.js': chunk('admin.js', 'C:/app/src/pages/Admin.jsx'),
     'external.js': chunk('external.js', 'C:/app/src/pages/ExternalPlaylist.jsx', ['shared.js'], ['external.css']),
     'link.js': chunk('link.js', 'C:/app/src/pages/LinkPlaylist.jsx', ['shared.js'], ['link.css']),
+    'track.js': chunk('track.js', 'C:/app/src/pages/Track.jsx', ['shared.js']),
     'geometry.js': { type: 'asset', fileName: 'assets/cdGeometry.worker-test.js' },
     'assets/fflate.module-test.js': chunk('assets/fflate.module-test.js', ''),
   })
-  for (const name of ['home.js', 'deck.js', 'scene.js', 'shared.js', 'home.css', 'deck.css', 'cover.webp', 'external.js', 'external.css', 'link.js', 'link.css']) assert.ok(files.includes('/' + name), name)
+  for (const name of ['home.js', 'deck.js', 'scene.js', 'shared.js', 'home.css', 'deck.css', 'cover.webp', 'external.js', 'external.css', 'link.js', 'link.css', 'track.js']) assert.ok(files.includes('/' + name), name)
   assert.equal(files.includes('/admin.js'), false)
   assert.ok(files.includes('/assets/cdGeometry.worker-test.js'))
   assert.ok(files.includes('/assets/fflate.module-test.js'))
@@ -26,6 +27,8 @@ test('offline player manifest includes transitive modules, styles and artwork wi
 const sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8')
 function worker() {
   const stores = new Map()
+  const listeners = new Map()
+  let skippedWaiting = false
   const keyOf = (path) => new URL(typeof path === 'string' ? path : path.url, 'https://bolt.test').href
   const caches = {
     async open(name) {
@@ -41,6 +44,7 @@ function worker() {
           if (!response.ok) throw new Error('Asset unavailable')
           entries.set(keyOf(path), response.clone())
         },
+        addAll: async () => {},
       }
     },
     async match(path) {
@@ -49,13 +53,19 @@ function worker() {
   }
   const context = vm.createContext({
     caches, Response, Request, URL, Set, Headers, Promise,
-    importScripts() {}, self: { location: { origin: 'https://bolt.test' }, addEventListener() {} },
+    setTimeout: () => {},
+    importScripts() {},
+    self: {
+      location: { origin: 'https://bolt.test' },
+      addEventListener: (type, callback) => listeners.set(type, callback),
+      skipWaiting: () => { skippedWaiting = true },
+    },
     fetch: async (path) => path === '/offline-ui.json'
       ? new Response(JSON.stringify(['/assets/home.js', '/assets/scene.js']))
       : new Response('asset', { headers: { 'Content-Type': 'image/webp' } }),
   })
   vm.runInContext(sw, context)
-  return { context, caches, stores }
+  return { context, caches, stores, listeners, didSkipWaiting: () => skippedWaiting }
 }
 
 test('a new shell is committed only after the lazy player files have been cached', async () => {
@@ -75,6 +85,53 @@ test('a failed player download preserves the previous working shell', async () =
   app.context.fetch = (path) => path === '/assets/scene.js' ? Promise.resolve(new Response('', { status: 503 })) : fetch(path)
   await assert.rejects(app.context.cacheShell(new Response('<script src="/assets/main.js"></script>')))
   assert.equal(await (await cache.match('/')).text(), 'previous working shell')
+})
+
+test('a first install waits for a complete offline shell', async () => {
+  const app = worker()
+  const fetch = app.context.fetch
+  app.context.fetch = (path) => path === '/offline-ui.json' ? Promise.resolve(new Response('', { status: 503 })) : fetch(path)
+  let installed
+  app.listeners.get('install')({ waitUntil: (task) => { installed = task } })
+  await assert.rejects(installed, /manifest unavailable/)
+  assert.equal(app.didSkipWaiting(), false)
+
+  app.context.fetch = fetch
+  app.listeners.get('install')({ waitUntil: (task) => { installed = task } })
+  await installed
+  assert.equal(app.didSkipWaiting(), true)
+  assert.ok(await app.caches.match('/'))
+})
+
+test('a fast 503 uses the cached shell, or the server response if there is no shell', async () => {
+  const app = worker()
+  app.context.fetch = async () => new Response('Gateway unavailable', { status: 503 })
+  const navigate = () => {
+    let response
+    app.listeners.get('fetch')({
+      request: { url: 'https://bolt.test/downloads', method: 'GET', mode: 'navigate', headers: new Headers() },
+      waitUntil() {},
+      respondWith: (task) => { response = task },
+    })
+    return response
+  }
+  assert.equal((await navigate()).status, 503)
+  const cache = await app.caches.open('bolt-shell-v16')
+  await cache.put('/', new Response('working shell'))
+  assert.equal(await (await navigate()).text(), 'working shell')
+})
+
+test('a module load with an Origin header can use its precached asset', async () => {
+  const app = worker()
+  const module = new Request('https://bolt.test/assets/track.js', { headers: { Origin: 'https://bolt.test' } })
+  app.caches.match = async (request, options) => {
+    assert.equal(request, module)
+    return options?.ignoreVary ? new Response('cached module', { headers: { Vary: 'Origin' } }) : undefined
+  }
+  app.context.fetch = async () => { throw new Error('Offline') }
+  let response
+  app.listeners.get('fetch')({ request: module, respondWith: (task) => { response = task } })
+  assert.equal(await (await response).text(), 'cached module')
 })
 
 test('player atlases can be read without network and retain only four appearances', async () => {

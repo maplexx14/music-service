@@ -1,9 +1,9 @@
 import { returnCdQueueRecord } from './cdQueueHandoff.js'
 import { cdDiscSwipeRelease } from './cdDiscSwipeMotion.js'
 
-// Slower than the old 440 ms → 520 ms, with a soft overshoot at the end.
-export const CD_DISC_EXCHANGE_DURATION = 520
-const EASING = 'cubic-bezier(0.3, 1.12, 0.5, 1)'
+// Allow the records to travel without an abrupt arrival.
+export const CD_DISC_EXCHANGE_DURATION = 300
+const EASING = 'cubic-bezier(0.22, 0.61, 0.36, 1)'
 
 export function counterRotation(element) {
   if (typeof DOMMatrix !== 'function') return ''
@@ -47,10 +47,39 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
   animateFilter = true, animateOpacity = true }) {
   let exchange = null, disposed = false
   const pendingDepartures = new Set()
+  const startAnimations = current => {
+    const animations = current.animations
+    const start = () => {
+      if (disposed || exchange !== current) return
+      current.startFrame = null
+      const time = document.timeline.currentTime
+      for (const animation of animations) {
+        animation.currentTime = 0
+        animation.play?.()
+        if (time !== null) animation.startTime = time
+      }
+      if (current.urgent) expedite(current)
+    }
+    // Hold the release pose while the browser prepares every compositor
+    // layer. Backdating a pending animation skips its first visible frames.
+    if (animations.every(animation => animation.pause && animation.ready)) {
+      for (const animation of animations) {
+        animation.pause()
+        animation.currentTime = 0
+      }
+      Promise.all(animations.map(animation => animation.ready)).then(() => {
+        if (disposed || exchange !== current) return
+        current.startFrame = requestAnimationFrame(start)
+      }).catch(() => { if (exchange === current && !disposed) finish() })
+    } else start()
+  }
   const expedite = current => {
+    // A finger release owns its velocity. State updates must not turn its
+    // remaining travel into an 80 ms jump.
+    if (current.swipeDriven) return
     for (const animation of current.animations) {
       const duration = animation.effect?.getTiming?.()?.duration || CD_DISC_EXCHANGE_DURATION
-      const rate = Math.max(animation.playbackRate || 1, (duration - (animation.currentTime || 0)) / 80)
+      const rate = Math.max(animation.playbackRate || 1, Math.min(1.35, (duration - (animation.currentTime || 0)) / 160))
       if (animation.updatePlaybackRate) animation.updatePlaybackRate(rate)
       else animation.playbackRate = rate
     }
@@ -112,6 +141,7 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
     if (!exchange) return
     const current = exchange
     exchange = null
+    if (current.startFrame != null) cancelAnimationFrame(current.startFrame)
     if (current.swipeDriven) {
       const previousCanvas = canvas
       const nextCanvas = current.transfer.incoming.querySelector('canvas')
@@ -225,10 +255,9 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
       ]
       const arriving = current.transfer.incoming.animate(arrivingFrames, options)
       arriving.id = 'cd-disc-enter'
-      belt.startTime = arriving.startTime = document.timeline.currentTime
       current.animations = [belt, arriving]
       belt.onfinish = () => { if (exchange === current) finish() }
-      if (current.urgent) expedite(current)
+      startAnimations(current)
       return
     }
     const swipeOffset = current.transfer?.prepare?.() || 0
@@ -370,14 +399,12 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
     const incoming = incomingElement.animate(incomingFrames, options)
     outgoing.id = 'cd-disc-exit'
     incoming.id = 'cd-disc-enter'
-    outgoing.startTime = incoming.startTime = document.timeline.currentTime
     current.animations = [outgoing, incoming]
     if (current.belt) {
       const beltAnimation = current.belt.animate([
         { transform: `translateX(${swipeOffset}px)` }, { transform: `translateX(${current.beltDistance}px)` },
       ], options)
       beltAnimation.id = 'cd-disc-belt'
-      beltAnimation.startTime = outgoing.startTime
       current.beltAnimation = beltAnimation
       current.animations.push(beltAnimation)
       beltAnimation.onfinish = () => { if (exchange === current) { parkOutgoing(current); finish() } }
@@ -386,7 +413,7 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
       if (exchange === current && (!current.beltAnimation || current.beltAnimation.playState === 'finished')) parkOutgoing(current)
     }
     incoming.onfinish = () => { if (!current.beltAnimation && exchange === current) finish() }
-    if (current.urgent) expedite(current)
+    startAnimations(current)
   }
   return {
     begin(direction = 1, transfer = null, onComplete, targetKey) {

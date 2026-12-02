@@ -24,7 +24,7 @@ test('GPU composition reuses geometry and textures and releases all work on hide
   const saved = Object.fromEntries(['document','window','DOMMatrix','getComputedStyle','requestAnimationFrame','cancelAnimationFrame'].map(k => [k,globalThis[k]]))
   const calls = { uploads: 0, geometry: 0, draws: 0, texturesDeleted: 0, mipmaps: 0 }, frames = new Map()
   const minFilters = []
-  let next = 0, failures = 0, depthTest = false, styleReads = 0
+  let next = 0, failures = 0, depthTest = false, styleReads = 0, layoutReads = 0
   const drawDepth = []
   const matrices = []
   const events = new Map()
@@ -53,7 +53,8 @@ test('GPU composition reuses geometry and textures and releases all work on hide
   sources[0].closest = () => discOwner
   sources[0].parentElement = { dataset: { cdDiscSlot: 'current' }, parentElement: discOwner }
   sources[0].getAnimations = () => []
-  const parent = { dataset:{},clientWidth:100,clientHeight:50,append(){},querySelectorAll:()=>sources,classList:{toggle:(k,v)=>v?classes.add(k):classes.delete(k),remove:k=>classes.delete(k)} }
+  let width = 100
+  const parent = { dataset:{},get clientWidth(){layoutReads++;return width},set clientWidth(value){width=value},clientHeight:50,append(){},querySelectorAll:()=>sources,classList:{toggle:(k,v)=>v?classes.add(k):classes.delete(k),remove:k=>classes.delete(k)} }
   try {
     globalThis.document = { createElement: () => {
       const requests = []
@@ -69,8 +70,8 @@ test('GPU composition reuses geometry and textures and releases all work on hide
     const api = createCdGpuVolume({parent,motionElement:{style:{getPropertyValue:k=>cropProperties[k] || ''}},getDiscTransform:()=>'current-chassis-disc-plane',getMotionTransform:()=>'sampled-motion',onFailure:()=>failures++})
     api.refresh(); api.sync(true,true)
     assert.equal(canvases[0].requests[0][1].antialias,true,'Native-density presentation must retain MSAA')
-    assert.equal(api.status().width,150,'A 1x display lightly supersamples the rounded contour')
-    assert.equal(api.status().height,75)
+    assert.equal(api.status().width,100,'A 1x display uses native resolution')
+    assert.equal(api.status().height,50)
     assert.equal(parent.dataset.cdGpuVolume,'true')
     classes.clear()
     assert.equal(parent.dataset.cdGpuVolume,'true','A React className update cannot expose the original shell')
@@ -81,7 +82,9 @@ test('GPU composition reuses geometry and textures and releases all work on hide
     assert.ok(matrices.includes('current-chassis-disc-plane'))
     assert.ok(!matrices.includes('stale-skip-pose'),'A remounted cover cannot restore an old skip projection')
     const tick = () => { const [id,callback]=frames.entries().next().value;frames.delete(id);callback(performance.now()+100+next*40) }
+    const measuredLayouts = layoutReads
     tick(); tick()
+    assert.equal(layoutReads,measuredLayouts,'Steady playback reuses the measured drawing region')
     assert.equal(styleReads,0,'Steady GPU playback must not synchronously resolve CSS styles')
     assert.equal(calls.uploads,2,'Static surfaces are not uploaded on each animation frame')
     assert.equal(calls.geometry,2,'Turning the shell only updates uniforms')
@@ -101,8 +104,8 @@ test('GPU composition reuses geometry and textures and releases all work on hide
     assert.equal(canvases[0].style.display,'none','Paused playback releases the WebGL presentation surface')
     assert.equal(canvases[1].style.display,'block','A resolved bitmap preserves the paused image')
     assert.equal(frames.size,0,'A paused bitmap needs no drawing clock')
-    assert.equal(api.status().width,59,'Transparent stage margins do not consume the GPU drawing buffer')
-    assert.equal(api.status().height,39)
+    assert.equal(api.status().width,39,'Transparent stage margins do not consume the GPU drawing buffer')
+    assert.equal(api.status().height,26)
     window.devicePixelRatio = 2
     api.sync(true,false)
     assert.equal(api.status().width,59,'High-density displays retain the existing quality cap')
@@ -159,14 +162,43 @@ test('GPU composition reuses geometry and textures and releases all work on hide
       assert.equal(frames.size,0,'Pausing stops the uncapped compositor')
       smooth.dispose()
     }
+    let playing = true
+    const stillIndex = canvases.length + 1
+    const bounded = createCdGpuVolume({ parent, motionElement: { style: { getPropertyValue: () => '' } }, isAnimating: () => playing })
+    bounded.refresh()
+    bounded.sync(true)
+    const interval = 1000 / 60
+    const playbackStart = Math.ceil(performance.now() / interval) * interval
+    const presentAt = at => {
+      const [id, callback] = frames.entries().next().value
+      frames.delete(id)
+      callback(at)
+    }
+    const before = bounded.status().draws
+    for (let index = 1; index <= 120; index++) presentAt(playbackStart + index * 1000 / 120)
+    const rendered = bounded.status().draws - before
+    assert.ok(Math.abs(rendered - 60) <= 1, `Playback draws ${rendered} frames on a 120Hz display`)
+    const beforeJitter = bounded.status().draws
+    for (let index = 1; index <= 60; index++) {
+      const jitter = index % 2 ? -0.35 : 0.35
+      presentAt(playbackStart + 1000 + index * interval + jitter)
+    }
+    assert.equal(bounded.status().draws - beforeJitter, 60, 'Small timestamp jitter must not drop refreshes on a 60Hz display')
+    playing = false
+    presentAt(playbackStart + 2020)
+    assert.equal(bounded.status().running, false, 'An audio stall stops the compositor without another sync')
+    assert.equal(canvases[stillIndex].style.display, 'block', 'The last frame remains visible as a bitmap')
+    assert.equal(frames.size, 0)
+    bounded.dispose()
+
     const envelope = [new DOMMatrix()]
     const cropped = createCdGpuVolume({parent,motionElement:{style:{getPropertyValue:()=>''}},getMotionEnvelope:()=>envelope})
     cropped.refresh(); cropped.sync(true,false)
-    assert.equal(cropped.status().width,42,'A measured envelope removes transparent margins without reducing pixel density')
-    assert.equal(cropped.status().height,42)
+    assert.equal(cropped.status().width,28,'A measured envelope removes transparent margins without reducing pixel density')
+    assert.equal(cropped.status().height,28)
     sources[1].width = 24
     cropped.refresh(); cropped.sync(true,false)
-    assert.equal(cropped.status().width,54,'Changed shell geometry rebuilds the envelope before presentation')
+    assert.equal(cropped.status().width,36,'Changed shell geometry rebuilds the envelope before presentation')
     cropped.dispose()
     assert.equal(frames.size,0)
     const reflection = {...sources[0],style:{...sources[0].style},dataset:{},classList:{contains:name=>name==='cd-deck-disc-reflection'}}

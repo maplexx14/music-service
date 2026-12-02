@@ -745,6 +745,8 @@ def test_flow_opening_portion_has_no_artist_repeats(client, db, monkeypatch):
     предрасчёт, и порция выбирается из него с разносом.
     """
     user = create_user(db, username="flow-wide-pool-user")
+    # Локальный каталог берёт артистов из вкуса пользователя.
+    user.preferred_artists = [f"Other {i}" for i in range(8)]
     _liked(db, user, artist="Dominant", title="dominant-liked")
     db.add_all([
         Track(title=f"dominant-{i}", artist="Dominant", duration=100,

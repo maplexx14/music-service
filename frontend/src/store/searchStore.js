@@ -6,6 +6,7 @@ const emptyExternalTracks = { top: [], ytmusic: [], soundcloud: [] }
 // Поиск по Deezer/Spotify идёт только под своим фильтром; выдача помнит свой
 // запрос: { [provider]: { q, tracks } }.
 const emptyProviderTracks = {}
+const SEARCH_CACHE_VERSION = 2
 
 function restoredSearch() {
   const saved = readUiSession('search')
@@ -19,7 +20,7 @@ function restoredSearch() {
     externalPlaylists: Array.isArray(saved.externalPlaylists) ? saved.externalPlaylists : [],
     providerTracks: saved.providerTracks && typeof saved.providerTracks === 'object' ? saved.providerTracks : {},
     artists: Array.isArray(saved.artists) ? saved.artists : [],
-    cachedQuery: Date.now() - saved.savedAt < 5 * 60000 && typeof saved.cachedQuery === 'string' ? saved.cachedQuery : '',
+    cachedQuery: saved.version === SEARCH_CACHE_VERSION && Date.now() - saved.savedAt < 5 * 60000 && typeof saved.cachedQuery === 'string' ? saved.cachedQuery : '',
   }
 }
 
@@ -99,7 +100,7 @@ const useSearchStore = create((set) => ({
 
 useSearchStore.subscribe((state) => {
   const { query, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery } = state
-  writeUiSession('search', { query, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery, savedAt: Date.now() })
+  writeUiSession('search', { version: SEARCH_CACHE_VERSION, query, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery, savedAt: Date.now() })
 })
 
 // Стор живёт на уровне модуля и переживает конец сессии — без сброса запрос и

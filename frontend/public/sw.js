@@ -55,10 +55,12 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     Promise.all([
       caches.open(CACHE_VERSION).then((cache) => cache.addAll(PRECACHE)),
-      fetch('/', { cache: 'no-store' }).then((response) => (response.ok ? cacheShell(response) : undefined)),
-    ]).catch(() => {}),
+      fetch('/', { cache: 'no-store' }).then((response) => {
+        if (!response.ok) throw new Error('Offline shell unavailable')
+        return cacheShell(response)
+      }),
+    ]).then(() => self.skipWaiting()),
   )
-  self.skipWaiting()
 })
 
 self.addEventListener('activate', (event) => {
@@ -232,10 +234,12 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     const network = fetch(request)
     event.waitUntil(network.then((response) => (response.ok ? cacheShell(response.clone()) : undefined)).catch(() => {}))
+    const cachedOrNetwork = () => caches.match('/').then((cached) => cached || network)
+    const online = network.then((response) => response.status >= 500 ? cachedOrNetwork() : response)
     const timeout = new Promise((resolve) => setTimeout(resolve, NAV_TIMEOUT_MS))
-    const cachedAfterTimeout = timeout.then(() => caches.match('/')).then((cached) => cached || network)
+    const cachedAfterTimeout = timeout.then(cachedOrNetwork)
     event.respondWith(
-      Promise.race([network, cachedAfterTimeout]).catch(() =>
+      Promise.race([online, cachedAfterTimeout]).catch(() =>
         caches.match('/').then((cached) => cached || Response.error()),
       ),
     )
@@ -244,10 +248,11 @@ self.addEventListener('fetch', (event) => {
 
   if (!isCacheableAsset(url)) return
 
-  // Хэшированные ассеты — cache-first.
+  // Хэшированные ассеты одинаковы для предварительной загрузки и запросов
+  // модулей. Vary: Origin от Vite не должен мешать открыть их офлайн.
   if (ASSET_CACHE_RE.test(url.pathname)) {
     event.respondWith(
-      caches.match(request).then(
+      caches.match(request, { ignoreVary: true }).then(
         (cached) =>
           cached ||
           fetch(request).then((response) => {

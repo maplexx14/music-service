@@ -158,11 +158,12 @@ function Search({ guest = false } = {}) {
   const onlineArtists = useSearchStore((state) => state.artists)
   const artists = offline ? [] : onlineArtists
   const onlineSearchError = useSearchStore((state) => state.searchError)
-  const searchError = offline ? null : onlineSearchError
   const filter = useSearchStore((state) => state.filter)
   const setFilter = useSearchStore((state) => state.setFilter)
   const providerTracks = useSearchStore((state) => state.providerTracks)
   const [providerSearch, setProviderSearch] = useState(null)
+  const [externalErrorQuery, setExternalErrorQuery] = useState(null)
+  const [searchAttempt, setSearchAttempt] = useState(0)
   const [spotifyEnabled, setSpotifyEnabled] = useState(false)
   // Готовность секций привязана к запросу: пока собирается верх выдачи,
   // показываем один спиннер вместо вставки блоков над уже видимыми треками.
@@ -211,7 +212,7 @@ function Search({ guest = false } = {}) {
     providerReady ? providerResult.tracks : []
 
   useEffect(() => {
-    if (!PROVIDER_FILTERS.has(filter) || !providerQuery || parseMusicLink(providerQuery)) {
+    if (offline || !PROVIDER_FILTERS.has(filter) || !providerQuery || parseMusicLink(providerQuery)) {
       setProviderSearch(null)
       return
     }
@@ -234,23 +235,20 @@ function Search({ guest = false } = {}) {
           if (controller.signal.aborted) return
           useSearchStore.getState().setProviderTracks(filter, providerQuery, data || [])
           usePlayerStore.getState().prefetchTracks(data || [], 1)
+          setProviderSearch({ filter, query: providerQuery, pending: false })
         })
         .catch((error) => {
           if (controller.signal.aborted) return
           console.error(`${filter} search error:`, error)
-          useSearchStore.getState().setSearchError(`Не удалось выполнить поиск в ${PROVIDER_LABELS[filter]}.`)
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) {
-            setProviderSearch({ filter, query: providerQuery, pending: false })
-          }
+          setProviderSearch({ filter, query: providerQuery, pending: false,
+            error: `Не удалось выполнить поиск в ${PROVIDER_LABELS[filter]}.` })
         })
     }, SEARCH_DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timeoutId)
       controller.abort()
     }
-  }, [filter, providerQuery])
+  }, [filter, providerQuery, offline, searchAttempt])
 
   useEffect(() => {
     const searchQuery = query.trim()
@@ -271,7 +269,7 @@ function Search({ guest = false } = {}) {
 
     useSearchStore.getState().clearSearch()
     setSearchLoading(null)
-  }, [query, offline])
+  }, [query, offline, searchAttempt])
 
   const performSearch = async (searchQuery, signal) => {
     const {
@@ -293,6 +291,7 @@ function Search({ guest = false } = {}) {
     }
 
     setSearchLoading({ query: searchQuery, local: true, upper: true, external: true })
+    setExternalErrorQuery(null)
     const finishSection = (section) => {
       if (signal.aborted) return
       setSearchLoading((state) =>
@@ -327,7 +326,7 @@ function Search({ guest = false } = {}) {
         signal,
       })
       .then((response) => {
-        if (signal.aborted) return
+        if (signal.aborted) return false
         const grouped = {
           top: response.data?.top || [],
           ytmusic: response.data?.ytmusic || [],
@@ -349,9 +348,14 @@ function Search({ guest = false } = {}) {
           usePlayerStore.getState().prefetchTracks(grouped.ytmusic, 1)
           usePlayerStore.getState().prefetchTracks(grouped.soundcloud, 2)
         }
+        return true
       })
       .catch((error) => {
-        if (!signal.aborted) console.error('External search error:', error)
+        if (!signal.aborted) {
+          console.error('External search error:', error)
+          setExternalErrorQuery(searchQuery)
+        }
+        return false
       })
       .finally(() => {
         finishSection('external')
@@ -406,8 +410,8 @@ function Search({ guest = false } = {}) {
     // Закешированным запрос считается только когда дособраны все секции.
     // Выдачу, оборванную уходом на другую вкладку, возврат должен догрузить,
     // а не принять за готовую — иначе внешние секции пропадут насовсем.
-    await Promise.allSettled([upperRequest, externalRequest])
-    if (!signal.aborted && localSucceeded) finishSearch(searchQuery)
+    const [, externalSucceeded] = await Promise.all([upperRequest, externalRequest])
+    if (!signal.aborted && localSucceeded && externalSucceeded) finishSearch(searchQuery)
   }
 
   const topTracks = useMemo(
@@ -470,6 +474,15 @@ function Search({ guest = false } = {}) {
     spotify: providerLoading,
   }
   const loading = !!providerQuery && !musicLink && loadingByFilter[filter]
+  let searchError = null
+  if (!offline) {
+    if (PROVIDER_FILTERS.has(filter)) {
+      if (providerSearch?.filter === filter && providerSearch.query === providerQuery) searchError = providerSearch.error
+    } else {
+      if (filter !== 'library' && externalErrorQuery === providerQuery) searchError = 'Не удалось загрузить треки из внешних сервисов.'
+      if (!searchError && ['all', 'top', 'library'].includes(filter)) searchError = onlineSearchError
+    }
+  }
 
   const hasResults = showAll
     ? results.tracks.length > 0 ||
@@ -634,7 +647,10 @@ function Search({ guest = false } = {}) {
       )}
 
       {!loading && query && !musicLink && searchError && (
-        <div className="search-error">{searchError}</div>
+        <div className="search-error" role="alert">
+          <p>{searchError}</p>
+          <button type="button" className="btn btn--secondary" onClick={() => setSearchAttempt((attempt) => attempt + 1)}>Повторить</button>
+        </div>
       )}
 
       {/* Порядок секций фиксирован: исполнители → плейлисты → лучшие
@@ -807,7 +823,7 @@ function Search({ guest = false } = {}) {
           {shows('ytmusic') && renderExternalSection('YouTube Music', externalTracks.ytmusic)}
           {shows('soundcloud') && renderExternalSection('SoundCloud', externalTracks.soundcloud)}
 
-          {!hasResults && (
+          {!hasResults && !searchError && (
             <div className="no-results">
               <p>Ничего не найдено</p>
             </div>

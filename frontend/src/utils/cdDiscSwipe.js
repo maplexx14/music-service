@@ -4,6 +4,7 @@ import { counterRotation } from './cdDiscExchange.js'
 // The exchange takes over at the same offset after the release.
 export function createCdDiscSwipe(overlay, root) {
   let records = [], offset = 0, velocity = 0, scaleX = 1
+  const originalWillChange = overlay.style.willChange
   const clear = () => {
     for (const { node, parent, nextSibling, style } of records) {
       node.style.cssText = style
@@ -11,6 +12,7 @@ export function createCdDiscSwipe(overlay, root) {
     }
     records = []
     offset = 0
+    overlay.style.willChange = originalWillChange
   }
   return {
     offset: () => offset,
@@ -35,6 +37,7 @@ export function createCdDiscSwipe(overlay, root) {
     incomingFor: key => records.find(entry => entry.key === key)?.node,
     placementFor: key => records.find(entry => entry.key === key),
     update(distance) {
+      overlay.style.willChange = 'transform, translate'
       if (!records.length) {
         const target = overlay.getBoundingClientRect()
         // CSS perspective magnifies a plane's translate. Calibrate once so
@@ -59,7 +62,7 @@ export function createCdDiscSwipe(overlay, root) {
           Object.assign(node.style, {
             position: 'absolute', inset: '0', width: '100%', height: '100%', margin: '0',
             opacity: '1', filter: 'none', boxShadow: 'none',
-            overflow: 'visible', transform: `translateX(${pitch}px) ${orientation}`.trim(), transition: 'none',
+            overflow: 'visible', transform: `translateX(${pitch}px) ${orientation}`.trim(), transition: 'none', willChange: 'transform',
           })
           overlay.append(node)
         }

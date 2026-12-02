@@ -14,6 +14,7 @@ import { peekCache, writeCache } from '../services/pageCache'
 import defaultCover from '../assets/default-cover.webp'
 import brandWordmark from '../assets/bolt-wordmark.webp'
 import { resolveCoverUrl, handleCoverError } from '../utils/media'
+import { isSoftwareRendering } from '../utils/gpu'
 import { splitArtists } from '../utils/artists'
 import { usePullToRefresh } from '../hooks/usePullToRefresh'
 import { useScreen } from '../hooks/useScreen'
@@ -613,10 +614,8 @@ function Home({ guest = false } = {}) {
               <div className="hero-solid" />
             ) : liteMode ? (
               <HeroHearts />
-            ) : isIOS && isStandalone ? (
-              // The WebGL background can leave a magenta scanline in iOS PWA.
-              // Animate the cover palette in CSS without that canvas.
-              <div className="hero-grainient-static hero-grainient-animated" />
+            ) : !showHeroPlayer || isSoftwareRendering() || (isIOS && isStandalone) ? (
+              <div className="hero-grainient-static" />
             ) : (
               <Suspense fallback={<div className="hero-grainient-static" />}>
                 <Grainient
@@ -642,6 +641,7 @@ function Home({ guest = false } = {}) {
                   centerX={0}
                   centerY={0}
                   zoom={0.9}
+                  renderScale={0.4}
                   rippleFrom=".home-page .wave-center > button"
                   rippleStrength={1.2}
                   rippleKey={currentTrackId != null ? 1 : 0}

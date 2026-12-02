@@ -244,7 +244,13 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     gpuProjectionNode.className = 'cd-deck-gpu-projection'
     canvas.parentElement.append(gpuProjectionNode)
     try {
-      gpuVolume = createCdGpuVolume({ parent: canvas.parentElement, motionElement: gpuProjectionNode, frameRate: PLAYBACK_FPS, pixelRatioCap: presentation === 'mobile' ? 2 : 1.5,
+      gpuVolume = createCdGpuVolume({ parent: canvas.parentElement, motionElement: gpuProjectionNode, frameRate: PLAYBACK_FPS, pixelRatioCap: mobile ? 2 : 1.5,
+        isAnimating: () => {
+          const motion = playbackMotion?.status()
+          if (motion?.running || motion?.skipping || motion?.aligning || motion?.seating || motion?.carousel) return true
+          const audioReady = state.audibleTrackId === state.currentTrack?.id || state.currentTime > 0
+          return audioReady && spin.isAnimating()
+        },
         getDiscTransform: () => gpuDiscTransform,
         getMotionTransform: () => playbackMotion?.transform(),
         getMotionEnvelope: () => {
@@ -1674,7 +1680,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     // Hardware frames follow vsync; render() caps actual playback draws.
     // A timer followed by rAF can miss the intended refresh and produce an
     // alternating short/long frame cadence even when the GPU is idle.
-    if (seekFocusMotion || viewMotion || !cachedRendering || !softwareRendering && (reactionMotion || performance.now() - lastViewChangeAt < 80)) {
+    if (seekFocusMotion || viewMotion || !cachedRendering || !softwareRendering && (lidMotion || reactionMotion || discExchangeSliding || discSwipeActive || performance.now() - lastViewChangeAt < 80)) {
       frame = requestAnimationFrame(render)
       return
     }
@@ -1932,15 +1938,13 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
       // Keep projection work and DOM layout reads off the GPU refresh clock.
       gpuDiscTransform = discOverlayGeometry(camera)?.transform
       gpuVolume.refresh()
-      const motion = playbackMotion?.status()
       const showGpu = playbackVolume?.visible && canRender() && !discExchangeSliding && !discSwipeActive &&
         !discExchangeSettling
       // The visible CSS shell must inherit the same paused animation as the
       // GPU projection. Leaving it on the hidden marker snaps the body flat.
       projectionElement = showGpu ? gpuProjectionNode : playbackElement
       playbackMotion?.setElement(projectionElement)
-      const audioReady = state.audibleTrackId === state.currentTrack?.id || state.currentTime > 0
-      gpuVolume.sync(showGpu, Boolean(motion?.running || motion?.skipping || motion?.aligning || motion?.seating || motion?.carousel || audioReady && spin.isAnimating()))
+      gpuVolume.sync(showGpu)
     }
   }
   function softwareFrameKey() {
@@ -2260,7 +2264,9 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     }
     const panelCorners = [new Vector3(-2.335, 0.635, PLAYBACK_SURFACE_Z), new Vector3(2.335, 0.635, PLAYBACK_SURFACE_Z),
       new Vector3(2.335, 0.13, PLAYBACK_SURFACE_Z), new Vector3(-2.335, 0.13, PLAYBACK_SURFACE_Z)]
-    playbackVolume = createCdPlaybackVolume({
+    // Software playback already has a chassis bitmap beneath the native disc
+    // animation. The player's disc exchange can use those same surfaces.
+    if (!softwareRendering || !onDiscChange) playbackVolume = createCdPlaybackVolume({
       parent: canvas.parentElement, renderer, scene,
       faces: [...cdPlaybackVolumeFaces([-2.46, DECK_STANDING_Y - 2.685, 0.01], [2.46, DECK_STANDING_Y + 2.685, PLAYBACK_SURFACE_Z], 0.18),
         { name: 'panel', corners: panelCorners }],
@@ -2377,7 +2383,9 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
       },
       remaining: () => spin.remainingMs(),
     })
-    softwareFrames = createCdSoftwareFrames({
+    // The disc exchange handles track transitions when the player supplies it.
+    // Only camera-based skips and carousels need the prepared poses.
+    if (!onDiscChange) softwareFrames = createCdSoftwareFrames({
       surface: staticCanvas, renderer, scene,
       motionClock: cdAnimationClock,
       // Keep hardware motion at the screen refresh rate. Software composition

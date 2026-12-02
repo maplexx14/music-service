@@ -7,6 +7,7 @@ import { Play, Plus } from '@/components/icons'
 import api from '../services/api'
 import { peekCache, writeCache } from '../services/pageCache'
 import Spinner from '../components/Spinner'
+import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
 import { useOffline } from '../hooks/useOffline'
@@ -14,6 +15,7 @@ import { useOfflineTracks } from '../services/offlineTracks'
 import { offlineCollections } from '../services/offlineLibrary'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useLazyBatch } from '../hooks/useLazyBatch'
+import { useInfiniteScroll } from '../hooks/useInfiniteScroll'
 import { toast } from '../store/toastStore'
 import defaultCover from '../assets/default-cover.webp'
 import { handleCoverError, resolveCoverUrl } from '../utils/media'
@@ -48,23 +50,32 @@ const KIND_LABELS = {
 function LinkPlaylist() {
   const [searchParams] = useSearchParams()
   const url = searchParams.get('url') || ''
+  return <LinkPlaylistContent key={url} url={url} />
+}
+
+function LinkPlaylistContent({ url }) {
   const offline = useOffline()
   const offlineState = useOfflineTracks()
   const savedPlaylist = offlineCollections(offlineState).playlists.find((item) => item.id === `link:${url}`)
   const navigate = useNavigate()
-  const cacheKey = `link:${url}`
-  const [onlineInfo, setInfo] = useState(() => peekCache(cacheKey)?.info ?? null)
-  const [onlineTracks, setTracks] = useState(() => peekCache(cacheKey)?.tracks ?? [])
-  const [onlineNextOffset, setNextOffset] = useState(() => peekCache(cacheKey)?.nextOffset ?? null)
-  const [onlineSkipped, setSkipped] = useState(() => peekCache(cacheKey)?.skipped ?? 0)
-  const [onlineLoading, setLoading] = useState(() => !peekCache(cacheKey))
+  // Старые записи могли пометить оборванный список как полностью загруженный.
+  const cacheKey = `link-page:${url}`
+  const cached = useMemo(() => peekCache(cacheKey), [cacheKey])
+  const [onlineInfo, setInfo] = useState(cached?.info ?? null)
+  const [onlineTracks, setTracks] = useState(cached?.tracks ?? [])
+  const [onlineNextOffset, setNextOffset] = useState(cached?.nextOffset ?? null)
+  const [onlineSkipped, setSkipped] = useState(cached?.skipped ?? 0)
+  const [onlineLoading, setLoading] = useState(!cached)
   const info = offline ? savedPlaylist && { ...savedPlaylist, total: savedPlaylist.tracks.length } : onlineInfo
   const tracks = offline ? savedPlaylist?.tracks || [] : onlineTracks
   const nextOffset = offline ? null : onlineNextOffset
   const skipped = offline ? 0 : onlineSkipped
   const loading = offline ? !offlineState.ready : onlineLoading
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState(false)
   const [error, setError] = useState(null)
+  const [retry, setRetry] = useState(0)
+  const moreRequest = useRef(null)
   const [importing, setImporting] = useState(false)
   const backdrop = useCoverBackdrop(info?.cover_url)
 
@@ -82,14 +93,21 @@ function LinkPlaylist() {
     resetKey: url,
   })
 
-  const fetchPage = (skip) =>
-    api.get(LISTEN_URL, {
+  const fetchPage = async (skip, signal) => {
+    const { data } = await api.get(LISTEN_URL, {
       params: { url, skip, limit: PAGE_SIZE },
       // Холодный подбор страницы — секунды, дольше глобального таймаута на
       // больших коллекциях не бывает, но и обрывать его незачем.
       timeout: 0,
       skipErrorToast: true,
+      signal,
     })
+    if (!Array.isArray(data?.tracks) ||
+        (data.next_offset != null && (!Number.isInteger(data.next_offset) || data.next_offset <= skip))) {
+      throw new Error('Invalid playlist page')
+    }
+    return data
+  }
 
   useEffect(() => {
     if (!url) {
@@ -98,30 +116,30 @@ function LinkPlaylist() {
     }
     if (offline) return
     fetchLikedTracks()
-    if (peekCache(cacheKey)) return
-    let cancelled = false
+    if (onlineInfo) return
+    const controller = new AbortController()
     setLoading(true)
     setError(null)
-    fetchPage(0)
-      .then(({ data }) => {
-        if (cancelled) return
+    fetchPage(0, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return
         const nextInfo = { source: data.source, kind: data.kind, title: data.title, cover_url: data.cover_url, total: data.total }
         setInfo(nextInfo)
         setTracks(data.tracks)
         setNextOffset(data.next_offset)
-        setSkipped(data.skipped)
+        setSkipped(data.skipped || 0)
         usePlayerStore.getState().prefetchTracks(data.tracks, 3)
       })
       .catch((err) => {
-        if (!cancelled) setError(err.response?.data?.detail || 'Не удалось открыть ссылку')
+        if (controller.signal.aborted) return
+        const detail = err.response?.data?.detail
+        setError(typeof detail === 'string' && detail ? detail : 'Не удалось открыть ссылку')
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!controller.signal.aborted) setLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
-  }, [url, offline])
+    return () => controller.abort()
+  }, [url, offline, retry])
 
   // Кэш страницы: возврат назад не должен заново подбирать треки.
   useEffect(() => {
@@ -129,42 +147,36 @@ function LinkPlaylist() {
   }, [info, tracks, nextOffset, skipped, loading, offline])
 
   // Хвост коллекции — когда до конца отрисованного списка доскроллили.
-  const [moreSentinel, setMoreSentinel] = useState(null)
-  const loadMoreRef = useRef(null)
-  loadMoreRef.current = async () => {
-    if (loadingMore || nextOffset == null) return
+  useEffect(() => () => moreRequest.current?.abort(), [offline])
+  const loadMore = async () => {
+    if (moreRequest.current || nextOffset == null) return
+    const controller = new AbortController()
+    moreRequest.current = controller
     setLoadingMore(true)
+    setLoadMoreError(false)
     try {
-      const { data } = await fetchPage(nextOffset)
+      const data = await fetchPage(nextOffset, controller.signal)
+      if (controller.signal.aborted) return
       setTracks((prev) => {
         const known = new Set(prev.map((t) => t.id))
         return [...prev, ...data.tracks.filter((t) => !known.has(t.id))]
       })
       setNextOffset(data.next_offset)
-      setSkipped((n) => n + data.skipped)
+      setSkipped((n) => n + (data.skipped || 0))
     } catch (err) {
+      if (controller.signal.aborted) return
       console.error('Link page load error:', err)
-      toast.error('Не удалось догрузить треки')
-      setNextOffset(null)
+      setLoadMoreError(true)
     } finally {
+      moreRequest.current = null
       setLoadingMore(false)
     }
   }
-  const allVisible = visibleTracks.length >= tracks.length
-  useEffect(() => {
-    if (!moreSentinel || !allVisible || nextOffset == null || loadingMore) return
-    // Новый наблюдатель на каждую догрузку: он сразу сообщает текущее
-    // состояние, и короткая страница, не вытолкнувшая маячок из вида, тянет
-    // следующую без прокрутки.
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) loadMoreRef.current()
-      },
-      { rootMargin: '600px' },
-    )
-    observer.observe(moreSentinel)
-    return () => observer.disconnect()
-  }, [moreSentinel, allVisible, nextOffset, loadingMore])
+  const loadMoreSentinel = useInfiniteScroll(loadMore, {
+    enabled: visibleTracks.length >= tracks.length && nextOffset != null && !loadingMore && !loadMoreError,
+    rootMargin: '600px',
+    itemCount: nextOffset,
+  })
 
   const queuePager = () =>
     nextOffset != null
@@ -221,11 +233,15 @@ function LinkPlaylist() {
     return <Spinner page label="Подбираем треки..." />
   }
 
-  if ((!offline && error) || !info) {
+  if (!offline && (error || !info)) {
+    return <PageLoadError title={error || 'Не удалось открыть ссылку'} onRetry={() => setRetry((value) => value + 1)} />
+  }
+
+  if (!info) {
     return (
       <div className="page-container">
         <div className="empty-playlist">
-          <p>{offline ? 'В этой подборке нет скачанных треков' : error || 'Не удалось открыть ссылку'}</p>
+          <p>В этой подборке нет скачанных треков</p>
         </div>
       </div>
     )
@@ -330,8 +346,14 @@ function LinkPlaylist() {
           )
         )}
         <div ref={tracksSentinelRef} aria-hidden="true" />
-        <div ref={setMoreSentinel} aria-hidden="true" />
+        <div ref={loadMoreSentinel} aria-hidden="true" />
         {loadingMore && <Spinner label="Подбираем треки..." />}
+        {nextOffset != null && loadMoreError && (
+          <div className="load-more-wrapper" role="alert">
+            <p>Не удалось догрузить треки</p>
+            <button type="button" className="btn btn--secondary" onClick={loadMore}>Повторить</button>
+          </div>
+        )}
       </div>
       <TrackContextMenu menu={trackMenu.menu} menuRef={trackMenu.menuRef} onClose={trackMenu.close} />
     </div>

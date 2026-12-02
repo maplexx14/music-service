@@ -4152,15 +4152,16 @@ async def _compute_flow(
     schedule_matches=False в предрасчёте — матчи источников аудио поставит
     выдача (payload["matched"]): порцию для того, кто сейчас не слушает, могут
     так и не забрать, а матч Soulseek качает файл на диск.
-    pool_limit — сколько кандидатов отобрать в предрасчёте: пул на несколько выдач,
-    из которого каждая берёт ``limit`` под сигналы сессии (app/flow_session.py).
+    pool_limit — сколько кандидатов оставить для отбора порции. Предрасчёт
+    держит пул на несколько выдач. При живом открытии запас позволяет
+    заменить повтор артиста перед отдачей ``limit`` треков.
     session — сигналы сессии от клиента (параметр sess) для живой выдачи.
     rescue — выход из серии скипов: пул как у предрасчёта, порцию из него
     выбирает flow_session.rescue_order. preload — прогрев с главной (см.
     get_flow).
     """
     precompute = mode == "precompute"
-    if rescue and not precompute and not pool_limit:
+    if not precompute and not pool_limit and (rescue or not exclude):
         pool_limit = pool_size(limit)
     request_limit = limit
     if pool_limit:

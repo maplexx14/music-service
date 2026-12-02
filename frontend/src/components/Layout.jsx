@@ -316,6 +316,11 @@ function Layout({ renderRoutes }) {
     return { rect, cell: rect.width / MOBILE_NAV.length }
   }
   const navIndexAt = (clientX, { rect, cell }) => {
+    const items = navRef.current?.querySelectorAll('.mobile-nav-global-item')
+    if (items?.length) {
+      const hit = Array.from(items).findIndex((item) => clientX < item.getBoundingClientRect().right)
+      return hit < 0 ? items.length - 1 : hit
+    }
     return Math.min(MOBILE_NAV.length - 1, Math.max(0, Math.floor((clientX - rect.left) / cell)))
   }
   const releaseNavPill = () => {
@@ -482,13 +487,15 @@ function Layout({ renderRoutes }) {
                 className={`mobile-nav-global-item ${isLit ? 'active' : ''}`}
                 aria-current={isActive ? 'page' : undefined}
                 aria-label={label}
+                title={label}
                 onPointerEnter={() => prefetchRouteChunk(to)}
                 onPointerDown={() => prefetchRouteChunk(to)}
                 onClick={(event) => handleNavClick(event, to)}
               >
-                <span className="mobile-nav-global-icon">
+                <span className="mobile-nav-global-icon" aria-hidden="true">
                   <Icon size={22} strokeWidth={2.25} />
                 </span>
+                <span className="mobile-nav-global-label">{label}</span>
               </Link>
             )
           })}
