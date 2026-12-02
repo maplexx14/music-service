@@ -142,3 +142,36 @@ def test_novel_cap_keeps_familiar_artists_in_the_portion():
     only_new = [item for item in pool if item["novel"]]
     chosen, _liked = _compose(only_new, SlateRules(limit=6, discovery_target=2, novel_max=2))
     assert len(chosen) == 6  # заменить нечем — потолок мягкий
+
+
+def test_filler_replaces_repeated_artists_without_changing_recommendation_classes():
+    pool = [
+        {"id": i, "artist": "known", "novel": False,
+         "liked": i == 0, "fresh": False, "probe": False}
+        for i in range(5)
+    ] + [
+        {"id": 10, "artist": "new", "novel": True,
+         "liked": False, "fresh": False, "probe": False},
+        {"id": 11, "artist": "fresh", "novel": False,
+         "liked": False, "fresh": True, "probe": False},
+    ] + [
+        {"id": 20 + i, "artist": f"other{i}", "novel": False,
+         "liked": False, "fresh": False, "probe": False}
+        for i in range(4)
+    ]
+    chosen, liked = _compose(pool, SlateRules(limit=5, liked_target=1, fresh_cap=1))
+    assert [item["id"] for item in chosen] == [0, 20, 21, 22, 23]
+    assert liked == [pool[0]]
+
+
+def test_filler_keeps_repeats_when_only_other_recommendation_classes_are_available():
+    pool = [
+        {"id": i, "artist": "known", "novel": False,
+         "liked": False, "fresh": False, "probe": False}
+        for i in range(3)
+    ] + [
+        {"id": 10, "artist": "new", "novel": True,
+         "liked": False, "fresh": False, "probe": False}
+    ]
+    chosen, _liked = _compose(pool, SlateRules(limit=3, fresh_cap=1))
+    assert chosen == pool[:3]

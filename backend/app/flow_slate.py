@@ -148,4 +148,31 @@ def compose_slate(
             fresh_used += 1
         filler.append(item)
     tail = fresh_overflow + novel_overflow + capped_overflow
-    return (reserved + filler + tail)[: rules.limit], liked_selection
+    remaining = max(0, rules.limit - len(reserved))
+    # Diversify the actual portion before truncating the ranked candidates.
+    # Same-class replacements preserve novelty, fresh-cluster and genre caps
+    # without scaling the portion's quotas to a larger session pool.
+    selected_filler = filler[:remaining]
+    spare = list(filler[remaining:])
+    seen_artists = {artist_of(item) for item in reserved}
+
+    def kind(item):
+        return (
+            is_novel(item), in_fresh_cluster(item),
+            bool(capped and capped(item)),
+        )
+
+    for position, item in enumerate(selected_filler):
+        artist = artist_of(item)
+        if artist and artist in seen_artists:
+            taken = seen_artists | {artist_of(other) for other in selected_filler}
+            replacement = next((
+                other for other in spare
+                if kind(other) == kind(item) and artist_of(other) not in taken
+            ), None)
+            if replacement is not None:
+                spare.remove(replacement)
+                selected_filler[position] = replacement
+                artist = artist_of(replacement)
+        seen_artists.add(artist)
+    return (reserved + selected_filler + tail)[: rules.limit], liked_selection
