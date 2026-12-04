@@ -17,6 +17,7 @@ import PlayerView from './Player'
 import ToastView from './Toast'
 import PushPrompt from './PushPrompt'
 import RatePrompt from './RatePrompt'
+import ReplyNotification from './ReplyNotification'
 import { syncPushSubscription, trackPushOpen } from '../services/push'
 import { isAndroidApp, runAppAction } from '../services/androidApp'
 import { preloadInIdle } from '../services/preloadQueue'
@@ -440,6 +441,7 @@ function Layout({ renderRoutes }) {
         <Player />
       </MeterProfiler>
       <ToastContainer />
+      <ReplyNotification />
       {isAuthenticated && <PushPrompt />}
       {isAuthenticated && <RatePrompt />}
       {!isAuthenticated && <GuestAccessDialog />}

@@ -1,16 +1,18 @@
 """«Связь с разработчиком» и «Оценить сервис»: что юзеры пишут и как
 оценивают сервис из настроек, и разбор этого в админке."""
 from typing import Any, Dict, List, Optional
+from datetime import datetime, timezone
+import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.identifiers import UUIDString
-from app.database import get_db
+from app.database import get_db, SessionLocal
 from app.dependencies import get_current_active_user, get_current_admin_user
-from app.models import DeveloperMessage, ServiceRating, User
+from app.models import DeveloperMessage, DeveloperMessageReply, ServiceRating, User
 from app.rate_limit import limiter
 
 router = APIRouter()
@@ -34,6 +36,10 @@ def _snapshot(row: DeveloperMessage) -> dict:
         "context": row.context,
         "is_read": row.is_read,
         "created_at": row.created_at,
+        "replies": [
+            {"id": reply.id, "message": reply.message, "created_at": reply.created_at, "is_read": reply.is_read}
+            for reply in sorted(row.replies, key=lambda reply: (reply.created_at, reply.id))
+        ],
         "user": {
             "id": user.id,
             "username": user.username,
@@ -72,12 +78,90 @@ def list_messages(
 ) -> List[dict]:
     rows = (
         db.query(DeveloperMessage)
-        .options(joinedload(DeveloperMessage.user))
+        .options(joinedload(DeveloperMessage.user), selectinload(DeveloperMessage.replies))
         .order_by(DeveloperMessage.created_at.desc(), DeveloperMessage.id.desc())
         .limit(limit)
         .all()
     )
     return [_snapshot(row) for row in rows]
+
+
+@router.get("/mine")
+def my_messages(
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    rows = (db.query(DeveloperMessage)
+            .options(selectinload(DeveloperMessage.replies))
+            .filter(DeveloperMessage.user_id == current_user.id)
+            .order_by(DeveloperMessage.created_at.desc(), DeveloperMessage.id.desc())
+            .limit(limit).all())
+    return [{key: value for key, value in _snapshot(row).items() if key not in {"context", "user"}} for row in rows]
+
+
+@router.post("/{message_id}/reply", status_code=status.HTTP_201_CREATED)
+def reply_to_message(
+    message_id: UUIDString,
+    payload: MessageCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user),
+):
+    text = payload.message.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="Ответ пустой")
+    row = db.query(DeveloperMessage).filter(DeveloperMessage.id == message_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Сообщение не найдено")
+    db.add(DeveloperMessageReply(parent=row, message=text, created_at=datetime.now(timezone.utc)))
+    row.is_read = True
+    db.commit()
+    db.refresh(row)
+    background_tasks.add_task(notify_reply, row.user_id, row.id)
+    return _snapshot(row)
+
+
+def notify_reply(user_id: str, message_id: str):
+    from app.push import send_to_user
+    try:
+        with SessionLocal() as db:
+            send_to_user(db, user_id, {
+                "title": "Разработчик ответил вам",
+                "body": "Откройте переписку, чтобы прочитать ответ.",
+                "url": "/settings/feedback",
+                "tag": f"feedback-{message_id}",
+            })
+    except Exception:
+        logging.getLogger(__name__).exception("Could not send feedback reply push")
+
+
+@router.get("/notifications")
+def reply_notifications(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    count = (db.query(DeveloperMessageReply).join(DeveloperMessage)
+             .filter(DeveloperMessage.user_id == current_user.id, DeveloperMessageReply.is_read.is_(False)).count())
+    return {"unread": count}
+
+
+class RepliesRead(BaseModel):
+    ids: List[UUIDString] = Field(..., max_length=500)
+
+
+@router.post("/replies/read")
+def read_replies(
+    payload: RepliesRead,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    own_messages = db.query(DeveloperMessage.id).filter(DeveloperMessage.user_id == current_user.id)
+    db.query(DeveloperMessageReply).filter(
+        DeveloperMessageReply.id.in_(payload.ids), DeveloperMessageReply.message_id.in_(own_messages)
+    ).update({"is_read": True}, synchronize_session=False)
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/{message_id}/read")

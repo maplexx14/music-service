@@ -288,6 +288,7 @@ function userStatus(user, activity, nowPlaying) {
 // админ не отметит прочитанным.
 function DeveloperMessages({ onCount }) {
   const [items, setItems] = useState([])
+  const [drafts, setDrafts] = useState({})
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState(null)
 
@@ -312,6 +313,22 @@ function DeveloperMessages({ onCount }) {
 
   const unread = items.filter((item) => !item.is_read).length
 
+  const sendReply = async (event, item) => {
+    event.preventDefault()
+    const message = (drafts[item.id] || '').trim()
+    if (!message || busyId) return
+    setBusyId(item.id)
+    try {
+      const response = await api.post(`/feedback/${item.id}/reply`, { message })
+      setItems((prev) => prev.map((row) => row.id === item.id ? response.data : row))
+      setDrafts((prev) => ({ ...prev, [item.id]: '' }))
+    } catch (error) {
+      console.error('Error replying to developer message:', error)
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   useEffect(() => {
     onCount?.(unread)
   }, [unread])
@@ -335,6 +352,21 @@ function DeveloperMessages({ onCount }) {
                 </div>
                 {item.context?.userAgent && (
                   <div className="admin-censor-meta">{item.context.userAgent}</div>
+                )}
+                {item.replies?.map((reply) => (
+                  <div key={reply.id} className="admin-message-reply">
+                    <div className="admin-censor-meta">Ответ разработчика · {formatLastSeen(reply.created_at)}</div>
+                    <div className="admin-message-text">{reply.message}</div>
+                  </div>
+                ))}
+                {item.user && (
+                  <form className="admin-message-form" onSubmit={(event) => sendReply(event, item)}>
+                    <textarea className="field" aria-label={`Ответ пользователю ${item.user.username}`} placeholder="Ответ пользователю" rows={3} maxLength={4000} required
+                      value={drafts[item.id] || ''} onChange={(event) => setDrafts((prev) => ({ ...prev, [item.id]: event.target.value }))} />
+                    <button type="submit" className="admin-refresh" disabled={busyId !== null || !(drafts[item.id] || '').trim()}>
+                      {busyId === item.id ? 'Отправка…' : 'Отправить ответ'}
+                    </button>
+                  </form>
                 )}
               </div>
               {!item.is_read && (

@@ -1,0 +1,4 @@
+.contact-history { margin-top: 24px; }
+.contact-thread { padding: 16px 0; border-top: 1px solid var(--border-color, rgba(255,255,255,.1)); }
+.contact-message { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-primary); }
+.contact-reply { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--text-secondary); }

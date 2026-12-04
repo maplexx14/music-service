@@ -424,6 +424,18 @@ class DeveloperMessage(Base):
     user = relationship("User")
 
 
+class DeveloperMessageReply(Base):
+    __tablename__ = "developer_message_replies"
+
+    id = Column(Uuid(as_uuid=False), default=new_uuid, server_default=func.gen_random_uuid(), primary_key=True)
+    message_id = Column(Uuid(as_uuid=False), ForeignKey("developer_messages.id", ondelete="CASCADE"), nullable=False, index=True)
+    message = Column(Text, nullable=False)
+    is_read = Column(Boolean, nullable=False, default=False, server_default="false")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    parent = relationship("DeveloperMessage", backref="replies")
+
+
 class ServiceRating(Base):
     """Оценка довольства сервисом из настроек («Оценить сервис»).
 
