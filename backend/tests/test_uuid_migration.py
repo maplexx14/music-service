@@ -49,6 +49,10 @@ def _upgrade(connection):
 def _legacy_metadata():
     metadata = sa.MetaData()
     for table in Base.metadata.sorted_tables:
+        # Replies were introduced in 0039, after integer IDs were migrated.
+        # They never existed with integer IDs on an upgrade from 0036.
+        if table.name == "developer_message_replies":
+            continue
         table.to_metadata(metadata)
     for table in metadata.tables.values():
         for column in table.c:
@@ -114,7 +118,7 @@ def test_existing_data_relations_and_player_snapshot_survive(postgres):
                   for name, table in legacy.tables.items()}
         _upgrade(postgres)
 
-        tables = Base.metadata.tables
+        tables = {name: Base.metadata.tables[name] for name in legacy.tables}
         user_id = postgres.scalar(sa.select(tables["users"].c.id).where(tables["users"].c.username == "owner"))
         tracks = dict(postgres.execute(sa.select(tables["tracks"].c.external_id, tables["tracks"].c.id)).all())
         playlist_id = postgres.scalar(sa.select(tables["playlists"].c.id))
@@ -180,3 +184,34 @@ def test_fresh_uuid_schema_is_unchanged(postgres):
         ).returning(users.c.id)).scalar_one()
         _upgrade(postgres)
         assert postgres.scalar(sa.select(users.c.id)) == before
+
+
+def test_developer_replies_are_created_as_uuid_after_legacy_upgrade(postgres):
+    with postgres.begin():
+        legacy = _legacy_metadata()
+        legacy.create_all(postgres)
+        _seed_legacy(postgres, legacy)
+        _upgrade(postgres)
+        for filename in ("0039_developer_message_replies.py", "0040_reply_notifications.py"):
+            path = _path.parent / filename
+            spec = importlib.util.spec_from_file_location(filename.removesuffix(".py"), path)
+            revision = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(revision)
+            with Operations.context(MigrationContext.configure(postgres)):
+                revision.upgrade()
+
+        columns = {column["name"]: column for column in sa.inspect(postgres).get_columns("developer_message_replies")}
+        assert isinstance(columns["id"]["type"], sa.Uuid)
+        assert isinstance(columns["message_id"]["type"], sa.Uuid)
+        messages = Base.metadata.tables["developer_messages"]
+        replies = Base.metadata.tables["developer_message_replies"]
+        message_id = postgres.scalar(sa.select(messages.c.id))
+        reply_id = postgres.scalar(sa.text(
+            "INSERT INTO developer_message_replies (message_id, message) "
+            "VALUES (:message_id, 'Reply') RETURNING id"
+        ), {"message_id": message_id})
+        assert reply_id.version == 4
+        reply = postgres.execute(sa.select(replies)).mappings().one()
+        assert reply["message_id"] == message_id and reply["is_read"] is False
+        postgres.execute(messages.delete().where(messages.c.id == message_id))
+        assert postgres.scalar(sa.select(sa.func.count()).select_from(replies)) == 0

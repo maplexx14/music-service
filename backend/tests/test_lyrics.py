@@ -135,3 +135,51 @@ def test_concurrent_lyrics_share_work_when_one_listener_disconnects(monkeypatch,
 
     asyncio.run(run())
     assert calls == [True]
+
+
+def test_cache_reads_are_shared_before_lookup_and_survive_listener_cancellation(monkeypatch):
+    import asyncio
+    from starlette.requests import Request
+
+    async def run():
+        cache_started = asyncio.Event()
+        release_cache = asyncio.Event()
+        reads = []
+        lookups = []
+
+        async def read(key):
+            reads.append(key)
+            cache_started.set()
+            await release_cache.wait()
+            return None
+
+        async def write(*args, **kwargs):
+            pass
+
+        async def lookup(*args):
+            lookups.append(args)
+            return {"plain": "shared"}
+
+        monkeypatch.setattr(lyrics, "get_cache_async", read)
+        monkeypatch.setattr(lyrics, "set_cache_async", write)
+        monkeypatch.setattr(lyrics, "_lookup", lookup)
+        request = Request({"type": "http", "method": "GET", "path": "/api/lyrics", "headers": []})
+        get = lyrics.get_lyrics.__wrapped__
+        first = asyncio.create_task(get(request, "Cache race", "Song", 0))
+        await asyncio.wait_for(cache_started.wait(), 1)
+        second = asyncio.create_task(get(request, "Cache race", "Song", 0))
+        try:
+            await asyncio.sleep(0)  # Let the second listener join the pending cache read.
+            assert reads == ["lyrics:v1:cache race|song|0"]
+            first.cancel()
+            await asyncio.gather(first, return_exceptions=True)
+            release_cache.set()
+            assert await asyncio.wait_for(second, 1) == {"synced": None, "plain": "shared"}
+            assert len(lookups) == 1
+        finally:
+            release_cache.set()
+            first.cancel()
+            second.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+
+    asyncio.run(run())

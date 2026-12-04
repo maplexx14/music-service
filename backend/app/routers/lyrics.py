@@ -41,6 +41,15 @@ _lyrics_inflight: dict[str, asyncio.Task] = {}
 
 
 async def _lookup_and_cache(key: str, artist: str, title: str, duration: int) -> dict:
+    # Share cache reads too: a waiter must not start a new lookup based on a
+    # cache miss read before the previous task finished and cached its result.
+    cached = await get_cache_async(key)
+    if cached is not None:
+        return cached
+    if await get_cache_async(key + ":failed"):
+        raise HTTPException(
+            status_code=502, detail="lyrics provider unavailable", headers={"Retry-After": str(FAILURE_TTL)}
+        )
     try:
         found = await asyncio.wait_for(_lookup(artist, title, duration), LOOKUP_BUDGET)
     except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as error:
@@ -121,13 +130,6 @@ async def get_lyrics(
 ):
     """Текст трека: {"synced": LRC | null, "plain": str | null}."""
     key = f"lyrics:v1:{artist.strip().lower()}|{title.strip().lower()}|{duration}"
-    cached = await get_cache_async(key)
-    if cached is not None:
-        return cached
-    if await get_cache_async(key + ":failed"):
-        raise HTTPException(
-            status_code=502, detail="lyrics provider unavailable", headers={"Retry-After": str(FAILURE_TTL)}
-        )
     task = _lyrics_inflight.get(key)
     if task is None:
         task = asyncio.create_task(_lookup_and_cache(key, artist.strip(), title.strip(), duration))
