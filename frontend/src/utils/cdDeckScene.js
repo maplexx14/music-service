@@ -183,9 +183,11 @@ export async function createCdDeckScene(canvas, options = {}) {
   }
 }
 
-async function buildCdDeckScene(canvas, { onError, softwareRendering = false, onDiscOverlayChange, onFramingChange, onAction, onDiscChange, playbackElement, mapPointer, presentation = 'default', appearance = DEFAULT_CD_APPEARANCE, signal } = {}, load) {
+async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRendering = false, onDiscOverlayChange, onFramingChange, onAction, onDiscChange, playbackElement, mapPointer, presentation = 'default', appearance = DEFAULT_CD_APPEARANCE, signal } = {}, load) {
   let initializing = true
   let disposed = false
+  let contextLost = false
+  let hasCachedFrame = false
   const canvasStyle = canvas.style.cssText
   load.onCleanup(() => { disposed = true; canvas.style.cssText = canvasStyle })
   await load.checkpoint(true)
@@ -1314,7 +1316,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     const duration = state.duration || state.currentTrack?.duration || 0
     return duration > 0 ? clamp(time / duration, 0, 1) : 0
   }
-  function canRender() { return !disposed && active && inViewport && !document.hidden }
+  function canRender() { return !disposed && !contextLost && active && inViewport && !document.hidden }
   function canAnimateControls() { return controlMotionEnabled && canRender() && !cachedRendering && !powerSave && !reduced.matches }
   function stopReaction() {
     if (carouselActive || carouselCamera) restoreCarousel()
@@ -1875,7 +1877,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
   }
   function canUseSoftwareFrames() {
     const thetaOffset = view.theta - initialView.theta
-    return !initialPlayback && !seekFocus.value && !seekFocusMotion && !lidMotion && !viewMotion && !reactionMotion &&
+    return Boolean(staticContext) && !initialPlayback && !seekFocus.value && !seekFocusMotion && !lidMotion && !viewMotion && !reactionMotion &&
       Math.abs(Math.atan2(Math.sin(thetaOffset), Math.cos(thetaOffset))) < 1e-7 &&
       Math.abs(view.phi - initialView.phi) < 1e-7
   }
@@ -1891,7 +1893,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     if (playbackElement && cachedRendering && presentation !== 'setup') {
       let volumeMapping = null
       const status = softwareFrames?.status()
-      const cropped = frameWidth > 0 && canUseSoftwareFrames() && (!carouselActive || volumeCarouselActive) &&
+      const cropped = !contextLost && frameWidth > 0 && canUseSoftwareFrames() && (!carouselActive || volumeCarouselActive) &&
         !softwareFrames?.camera && !status?.playing && !status?.pending
       if (cropped) {
         volumeMapping = playbackVolume ? cdCssCameraMatrix(camera, target, frameWidth, frameHeight, staticCanvas.offsetLeft) : null
@@ -1956,7 +1958,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
   }
   function render(frameAt = performance.now()) {
     frame = 0
-    if (!canRender()) return
+    if (!canRender() || !frameWidth || !frameHeight) return
     const immediate = immediateFrame || needsFullRender
     const movingBeforeFrame = Boolean(seekFocusMotion || lidMotion || viewMotion || reactionMotion || controlsMoveScene())
     // A moving chassis uses every vsync, including on low-core devices.
@@ -2016,12 +2018,17 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
         renderer.render(scene, camera)
       }
       if (cachedRendering) {
-        if (canUseSoftwareFrames()) {
-          // Resolve MSAA and supersampling once. Moving a visible WebGL canvas
-          // forces expensive presentation even without another scene render.
+        if (mobile && renderer.getContext().isContextLost()) return
+        const useCachedFrame = canUseSoftwareFrames()
+        // Keep a mobile chassis frame even before playback starts. A lost
+        // WebGL context can then leave the last rendered player on screen.
+        if (useCachedFrame || (mobile && staticContext && !hasCachedFrame)) {
           staticContext.clearRect(0, 0, staticCanvas.width, staticCanvas.height)
           staticContext.imageSmoothingQuality = 'high'
           staticContext.drawImage(canvas, 0, 0, staticCanvas.width, staticCanvas.height)
+          hasCachedFrame = true
+        }
+        if (useCachedFrame) {
           canvas.style.display = 'none'
           if (!softwareFrames?.camera && !carouselCamera) staticCanvas.style.visibility = ''
         } else {
@@ -2052,6 +2059,11 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
         if (glassDirty && discScissor && !lidMotion && !viewMotion && !reactionMotion && lastRenderAt - lastViewChangeAt > 100) cacheGlass()
         restingPose = captureRestingPose()
       }
+    }
+    if (onFirstFrame) {
+      const notifyReady = onFirstFrame
+      onFirstFrame = null
+      notifyReady()
     }
     if (!cachedRendering && !moving) {
       restingLightingReady = !lightingDirty
@@ -2160,6 +2172,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
   }
   let resizeKey = ''
   function resize() {
+    if (contextLost) return
     // Layout dimensions do not shrink during the entrance transform. Using
     // its animated bounds would leave the canvas permanently undersized.
     const size = measureCanvas(powerSave)
@@ -2178,6 +2191,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
       const staticRatio = cachedRendering ? Math.min(window.devicePixelRatio || 1, pixelRatio) : pixelRatio
       staticCanvas.width = Math.round(width * staticRatio)
       staticCanvas.height = Math.round(height * staticRatio)
+      hasCachedFrame = false
       Object.assign(staticCanvas.style, { width: `${width}px`, height: `${height}px`, marginLeft: canvas.style.marginLeft })
       Object.assign(canvas.style, { left: '0', top: '0', height: `${height}px`, display: 'none' })
       discCutout = false
@@ -2205,7 +2219,27 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     else invalidate()
     syncPlaybackMotion()
   }
-  const onContextLost = (event) => { event.preventDefault(); onError?.() }
+  const onContextLost = (event) => {
+    event.preventDefault()
+    if (!mobile || !hasCachedFrame) {
+      onError?.()
+      return
+    }
+    contextLost = true
+    cancelRender()
+    spin.setEnabled(false)
+    softwareFrames?.suspend()
+    syncPlaybackMotion()
+    canvas.style.display = 'none'
+    staticCanvas.style.visibility = ''
+  }
+  const onContextRestored = () => {
+    if (!contextLost) return
+    contextLost = false
+    renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled
+    resize()
+    invalidate()
+  }
   const onReducedMotion = () => {
     spin.setEnabled(canRender() && !powerSave && !reduced.matches)
     finishControls()
@@ -2226,10 +2260,12 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
   document.addEventListener('visibilitychange', onVisibility)
   reduced.addEventListener('change', onReducedMotion)
   canvas.addEventListener('webglcontextlost', onContextLost)
+  canvas.addEventListener('webglcontextrestored', onContextRestored)
   load.onCleanup(() => {
     document.removeEventListener('visibilitychange', onVisibility)
     reduced.removeEventListener('change', onReducedMotion)
     canvas.removeEventListener('webglcontextlost', onContextLost)
+    canvas.removeEventListener('webglcontextrestored', onContextRestored)
     onDiscOverlayChange?.(null)
   })
   if (cachedRendering && presentation !== 'setup') {
@@ -2735,7 +2771,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     setActive(value) {
       active = value
       if (staticCanvas) staticCanvas.style.display = active ? 'block' : 'none'
-      if (!active) canvas.style.display = 'none'
+      if (!active || contextLost) canvas.style.display = 'none'
       else if (cachedRendering) canvas.style.display = canUseSoftwareFrames() ? 'none' : 'block'
       if (!active) hideSoftwareControls()
       spin.setEnabled(canRender() && !powerSave && !reduced.matches)
@@ -2903,6 +2939,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
       document.removeEventListener('visibilitychange', onVisibility)
       reduced.removeEventListener('change', onReducedMotion)
       canvas.removeEventListener('webglcontextlost', onContextLost)
+      canvas.removeEventListener('webglcontextrestored', onContextRestored)
       onDiscOverlayChange?.(null)
       key.shadow.map?.dispose()
       resources.forEach((resource) => resource.dispose())

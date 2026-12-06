@@ -591,6 +591,15 @@
   box-shadow: none;
 }
 
+.hero-section.is-mobile-hero .wave-title--initial {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.12));
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.26), 0 3px 0 rgba(0, 0, 0, 0.24), 0 8px 18px rgba(0, 0, 0, 0.3);
+}
+
+.hero-section.is-mobile-hero .wave-title--initial:active:not(:disabled) {
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.26), 0 2px 5px rgba(0, 0, 0, 0.22);
+}
+
 /* Стартовая кнопка на тёмном фоне: мягкое свечение вместо грязной тени и
    светлое кольцо, чтобы круг отделялся от фона. Треугольник сдвинут вправо
    на 2px: визуальный центр play сидит левее геометрического. */

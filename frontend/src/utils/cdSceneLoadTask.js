@@ -24,6 +24,7 @@ export function createCdSceneLoadTask(signal, { budget = 8, now = () => performa
     async waitForGpu(renderer) {
       check()
       const gl = renderer.getContext()
+      if (gl.isContextLost()) throw new Error('CD player WebGL context was lost during loading')
       const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
       if (!fence) return
       try {

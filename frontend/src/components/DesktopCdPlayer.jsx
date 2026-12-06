@@ -502,6 +502,7 @@ function SoftwareDiscOverlay({ geometry, geometryRef, coverSrc, coverSettled, tr
 function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHandlers, presentation = 'default', interactive = true, onReady }) {
   const setupPreview = presentation === 'setup'
   const mobile = presentation === 'mobile'
+  const [sceneAttempt, setSceneAttempt] = useState(0)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
   const preview = usePlayerStore((s) => s.flowPreview || s.flowPreload)
@@ -519,7 +520,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   // The user may disable lite mode even without hardware acceleration. Keep
   // the deck on its software-safe renderer in that case: full WebGL effects
   // can lose the context and would replace the chassis with the disc fallback.
-  const safeRendering = liteMode || isSoftwareRendering()
+  const safeRendering = liteMode || isSoftwareRendering() || (mobile && sceneAttempt > 0)
   const cachedRendering = !setupPreview || safeRendering
   const canvasRef = useRef(null)
   const sceneRef = useRef(null)
@@ -638,6 +639,8 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   useEffect(() => {
     mountedRef.current = true
     let disposed = false
+    let failed = false
+    setModelStatus('loading')
     let api = null
     let unsubscribe = null
     const sceneLoad = new AbortController()
@@ -738,7 +741,9 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       })
     }
     const fallback = () => {
-      if (disposed) return
+      if (disposed || failed) return
+      failed = true
+      sceneLoad.abort()
       cancelAnimationFrame(discOverlayFrameRef.current)
       discOverlayFrameRef.current = 0
       pendingDiscOverlayRef.current = null
@@ -853,6 +858,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
         signal: sceneLoad.signal,
         appearance: latestRef.current.appearance,
         onError: fallback,
+        onFirstFrame: mobile ? () => { if (!disposed && !failed) setModelStatus('ready') } : undefined,
         softwareRendering: safeRendering,
         presentation,
         playbackElement: motionRef.current,
@@ -872,7 +878,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
         onAction: animateBody,
         onDiscChange: (_direction, _previous, next) => navigation.request(next),
       })
-      if (disposed) { api.dispose(); api = null; return }
+      if (disposed || failed) { api.dispose(); api = null; return }
       sceneApiRef.current = api
       const latest = latestRef.current
       api.setActive(latest.screenActive)
@@ -887,7 +893,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
           api?.setState(state, latestRef.current.busy)
         }
       })
-      setModelStatus('ready')
+      if (!mobile) setModelStatus('ready')
     }).catch(fallback)
     return () => {
       mountedRef.current = false
@@ -905,7 +911,13 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       sceneApiRef.current = null
       hero?.style.removeProperty('--cd-source-center-y')
     }
-  }, [safeRendering, cachedRendering, presentation, mobile])
+  }, [safeRendering, cachedRendering, presentation, mobile, sceneAttempt])
+
+  useEffect(() => {
+    if (!mobile || !screenActive || modelStatus !== 'fallback' || sceneAttempt !== 0) return undefined
+    const retry = window.setTimeout(() => setSceneAttempt(1), 250)
+    return () => window.clearTimeout(retry)
+  }, [mobile, screenActive, modelStatus, sceneAttempt])
 
   useEffect(() => { if (modelStatus === 'ready' || modelStatus === 'fallback') onReady?.() }, [modelStatus, onReady])
   useEffect(() => { sceneApiRef.current?.setCover(coverSrc) }, [coverSrc])
@@ -1184,7 +1196,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
             <div ref={sceneRef} className={`cd-deck-scene${interacting ? ' is-interacting' : ''}${!screenActive ? ' is-inactive' : ''}${safeRendering ? ' is-static' : ''}`} role="group" data-swipe-ignore={mobile ? "" : undefined} aria-label={mobile ? 'Мобильный CD-проигрыватель. Свайп влево — следующий трек, вправо — предыдущий. Кнопки на корпусе управляют воспроизведением; удерживайте и вращайте диск для перемотки трека.' : setupPreview ? 'Предпросмотр вашего CD-проигрывателя. Используйте стрелки, чтобы повернуть. Home — исходный ракурс.' : safeRendering ? '3D-проигрыватель. Кнопка Play/Pause на корпусе, Enter или пробел — включить, приостановить или продолжить воспроизведение.' : '3D-проигрыватель. Кнопка Play/Pause на корпусе, Enter или пробел — включить, приостановить или продолжить воспроизведение. Используйте стрелки, чтобы повернуть. Поворот диска перематывает трек. Home — исходный ракурс.'} aria-busy={deckBusy || undefined} tabIndex={!mobile && modelStatus === 'ready' && interactive ? 0 : -1} onPointerDownCapture={startInteraction} onPointerMove={moveInteraction} onPointerUp={finishInteraction} onPointerCancel={finishInteraction} onLostPointerCapture={finishInteraction} onKeyDown={keyRotation} onKeyUp={() => sceneApiRef.current?.setControlMotionEnabled(true)} onDoubleClick={safeRendering || !interactive || mobile ? undefined : resetRotation}>
               {/* Disposing a scene releases its WebGL context. A layout change
                   must create a fresh canvas before initializing the next scene. */}
-              <canvas key={`${presentation}:${safeRendering ? 'software' : 'hardware'}`} ref={canvasRef} className={`cd-deck-canvas${modelStatus === 'ready' ? ' is-ready' : ''}`} aria-hidden="true" />
+              <canvas key={`${presentation}:${safeRendering ? 'software' : 'hardware'}:${sceneAttempt}`} ref={canvasRef} className={`cd-deck-canvas${modelStatus === 'ready' ? ' is-ready' : ''}`} aria-hidden="true" />
               <span ref={pointerPlaneRef} className="cd-deck-pointer-plane" aria-hidden="true"><span /><span /><span /><span /></span>
               {cachedRendering && modelStatus === 'ready' && <SoftwareDiscOverlay geometry={discOverlay} geometryRef={discGeometryRef} coverSrc={coverSrc} coverSettled={coverSettled} trackKey={track?.id} active={screenActive} powerSave={powerSave} gestureRef={softwareDiscApiRef} swipeRef={discSwipeRef} lid={appearance.lid} softwareRendering={safeRendering} mobile={mobile} sceneApiRef={sceneApiRef} onArtworkChange={() => sceneApiRef.current?.refreshDiscArtwork()} />}
               {mobile && modelStatus === 'ready' && (!cachedRendering || coverSrc) && <span

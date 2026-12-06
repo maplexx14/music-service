@@ -11,17 +11,39 @@ function environment(online) {
   let reloads = 0
   const caches = { keys: async () => [...names], delete: async (key) => names.delete(key) }
   const context = vm.createContext({
-    navigator: { onLine: online }, caches, Date, console,
+    navigator: { onLine: online }, caches, Date,
     isOffline: () => !online,
+    useOffline: () => !online,
+    PageLoadError: () => {},
+    createElement: (_component, props) => props,
     lazy: (factory) => ({ factory }),
+    console: { error() {} },
     sessionStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     location: { reload: () => { reloads++ } },
     window: { caches, location: { reload: () => { reloads++ } }, addEventListener() {} },
     document: {}, setTimeout() {},
   })
-  vm.runInContext(source.replace(/\r\n/g, '\n').replace(/^import .+\n/gm, '').replace(/\bexport /g, '') + '\nthis.reloadForStaleBuild = reloadForStaleBuild;', context)
+  vm.runInContext(source.replace(/\r\n/g, '\n').replace(/^import .+\n/gm, '').replace(/\bexport /g, '') + '\nthis.reloadForStaleBuild = reloadForStaleBuild; this.lazyScreen = lazyScreen;', context)
   return { context, names, storage, reloads: () => reloads }
 }
+
+test('a failing lazy screen leaves the document and offline shell running', async () => {
+  for (const online of [true, false]) {
+    const app = environment(online)
+    const screen = app.context.lazyScreen(() => Promise.reject(new TypeError('Failed to fetch dynamically imported module')))
+    await screen.preload()
+    const { default: unavailable } = await screen.factory()
+    assert.equal(typeof unavailable, 'function')
+    assert.equal(typeof unavailable().onRetry, online ? 'function' : 'undefined')
+    assert.equal(app.reloads(), 0)
+    assert.ok(app.names.has('bolt-shell-v12'))
+    assert.ok(app.names.has('bolt-offline-v1'))
+    if (online) {
+      await unavailable().onRetry()
+      assert.equal(app.reloads(), 1)
+    }
+  }
+})
 
 test('a missing page chunk offline preserves the shell, downloads and current document', async () => {
   const app = environment(false)

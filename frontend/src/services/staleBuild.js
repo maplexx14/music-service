@@ -1,19 +1,10 @@
-import { lazy } from 'react'
+import { createElement, lazy } from 'react'
+import PageLoadError from '../components/PageLoadError'
+import { useOffline } from '../hooks/useOffline'
 import { isOffline } from './connectivity'
 
-// Восстановление после «устаревшей сборки». SW на медленной сети отдаёт
-// каркас (index.html) из Cache Storage, а тот может ссылаться на хэшированные
-// чанки прошлого деплоя, которых на сервере уже нет (404). Без обработки
-// lazy-страница падает, React размонтирует дерево — на iOS-PWA это чёрный
-// экран (фон html #000) без единой подсказки.
-//
-// Лечение: выбрасываем кэш каркаса SW (кэши обложек не трогаем) и один раз
-// перезагружаемся — навигация уйдёт в сеть за свежим index.html. Флаг в
-// sessionStorage не даёт зациклиться, если чанк не грузится по другой
-// причине (сеть пропала): вторая ошибка за минуту уже не перезагружает.
-// Дубль этой логики (без импорта — бандл может не загрузиться вовсе) есть
-// инлайн-скриптом в index.html; ключ флага общий.
-
+// Explicit recovery for a shell that references assets from an older build.
+// Keep downloads and covers; the boot script shares the reload timestamp.
 const RELOAD_KEY = 'bolt-stale-reload-at'
 const RELOAD_WINDOW_MS = 60000
 
@@ -45,36 +36,31 @@ async function dropShellCache() {
 }
 
 // true — перезагрузка запущена; false — уже пробовали, показываем ошибку.
-export async function reloadForStaleBuild() {
-  if (isOffline()) return false
-  if (recentlyReloaded()) return false
+export async function reloadForStaleBuild({ force = false } = {}) {
+  if (isOffline() || (!force && recentlyReloaded())) return false
   markReload()
   await dropShellCache()
   window.location.reload()
   return true
 }
 
-export function isChunkLoadError(error) {
-  const message = String(error?.message || error || '')
-  return /dynamically imported module|Importing a module script failed|Failed to fetch|error loading dynamically|Unable to preload|Load failed/i.test(
-    message,
-  )
+function UnavailableScreen() {
+  const offline = useOffline()
+  return createElement(PageLoadError, {
+    title: 'Не удалось открыть экран',
+    hint: offline ? 'Подключитесь к интернету, чтобы открыть этот экран.' : 'Обновите приложение, чтобы загрузить экран, или откройте другую вкладку.',
+    retryLabel: 'Обновить приложение',
+    onRetry: offline ? undefined : () => reloadForStaleBuild({ force: true }),
+  })
 }
 
-// React.lazy с перезагрузкой при пропавшем чанке. Пока перезагрузка идёт,
-// промис не резолвится — Suspense держит спиннер вместо вспышки ошибки.
-// preload() — заранее скачать чанк: первый переход на экран тогда не ждёт
-// сеть и анимация стартует сразу. Ошибку глотаем — lazy повторит загрузку
-// сам и обработает её как обычно.
-export function lazyWithReload(factory) {
-  const component = lazy(() =>
-    factory().catch(async (error) => {
-      if (isChunkLoadError(error) && (await reloadForStaleBuild())) {
-        return new Promise(() => {})
-      }
-      throw error
-    }),
-  )
-  component.preload = () => factory().catch(() => {})
-  return component
+export function lazyScreen(load) {
+  const screen = lazy(() => load().catch(error => {
+    console.error('[lazyScreen]', error)
+    // The shell and audio are already running. A failing route must stay
+    // within its own screen, including when a hidden tab is preloaded.
+    return { default: UnavailableScreen }
+  }))
+  screen.preload = () => load().catch(() => {})
+  return screen
 }

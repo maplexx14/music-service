@@ -604,7 +604,7 @@ function Home({ guest = false } = {}) {
         </div>
         <div
           ref={heroRef}
-          className={`hero-section${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showHeroPlayer ? ' has-solid-backdrop' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
+          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showHeroPlayer ? ' has-solid-backdrop' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
           // Палитра обложки для фона потока.
           style={{
             '--hero-c1': heroColors[0],

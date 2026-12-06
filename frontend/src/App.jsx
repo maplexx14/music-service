@@ -9,7 +9,7 @@ import Spinner from './components/Spinner'
 import api from './services/api'
 import useNowPlayingReporter from './hooks/useNowPlayingReporter'
 import { createAppHistory, notifyRouteCommitted, safeNextPath } from './services/navigation'
-import { lazyWithReload } from './services/staleBuild'
+import { lazyScreen } from './services/staleBuild'
 import { canReplayPlayerSetup, needsOnboarding, needsPlayerFlow, onboardingDestination } from './services/onboarding'
 import { offerHandoff } from './services/sessionHandoff'
 import Downloads from './pages/Downloads'
@@ -32,26 +32,26 @@ if (typeof window !== 'undefined' && window.launchQueue?.setConsumer) {
   })
 }
 
-const Login = lazyWithReload(() => import('./pages/Login'))
-const Register = lazyWithReload(() => import('./pages/Register'))
-const VerifyEmail = lazyWithReload(() => import('./pages/VerifyEmail'))
-const ForgotPassword = lazyWithReload(() => import('./pages/ForgotPassword'))
-const ResetPassword = lazyWithReload(() => import('./pages/ResetPassword'))
-const PreferencesOnboarding = lazyWithReload(() => import('./pages/PreferencesOnboarding'))
-const PlayerSetup = lazyWithReload(() => import('./pages/PlayerSetup'))
-const Home = lazyWithReload(() => import('./pages/Home'))
-const Search = lazyWithReload(() => import('./pages/Search'))
-const Playlists = lazyWithReload(() => import('./pages/Playlists'))
-const PlaylistDetail = lazyWithReload(() => import('./pages/PlaylistDetail'))
-const ExternalPlaylist = lazyWithReload(() => import('./pages/ExternalPlaylist'))
-const LinkPlaylist = lazyWithReload(() => import('./pages/LinkPlaylist'))
-const Album = lazyWithReload(() => import('./pages/Album'))
-const Artist = lazyWithReload(() => import('./pages/Artist'))
-const Track = lazyWithReload(() => import('./pages/Track'))
-const LikedSongs = lazyWithReload(() => import('./pages/LikedSongs'))
-const UploadTrack = lazyWithReload(() => import('./pages/UploadTrack'))
-const Settings = lazyWithReload(() => import('./pages/Settings'))
-const Admin = lazyWithReload(() => import('./pages/Admin'))
+const Login = lazyScreen(() => import('./pages/Login'))
+const Register = lazyScreen(() => import('./pages/Register'))
+const VerifyEmail = lazyScreen(() => import('./pages/VerifyEmail'))
+const ForgotPassword = lazyScreen(() => import('./pages/ForgotPassword'))
+const ResetPassword = lazyScreen(() => import('./pages/ResetPassword'))
+const PreferencesOnboarding = lazyScreen(() => import('./pages/PreferencesOnboarding'))
+const PlayerSetup = lazyScreen(() => import('./pages/PlayerSetup'))
+const Home = lazyScreen(() => import('./pages/Home'))
+const Search = lazyScreen(() => import('./pages/Search'))
+const Playlists = lazyScreen(() => import('./pages/Playlists'))
+const PlaylistDetail = lazyScreen(() => import('./pages/PlaylistDetail'))
+const ExternalPlaylist = lazyScreen(() => import('./pages/ExternalPlaylist'))
+const LinkPlaylist = lazyScreen(() => import('./pages/LinkPlaylist'))
+const Album = lazyScreen(() => import('./pages/Album'))
+const Artist = lazyScreen(() => import('./pages/Artist'))
+const Track = lazyScreen(() => import('./pages/Track'))
+const LikedSongs = lazyScreen(() => import('./pages/LikedSongs'))
+const UploadTrack = lazyScreen(() => import('./pages/UploadTrack'))
+const Settings = lazyScreen(() => import('./pages/Settings'))
+const Admin = lazyScreen(() => import('./pages/Admin'))
 
 function UploadScreen() {
   const offline = useOffline()

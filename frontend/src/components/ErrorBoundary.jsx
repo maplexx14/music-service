@@ -1,5 +1,5 @@
 import { Component } from 'react'
-import { isChunkLoadError, reloadForStaleBuild } from '../services/staleBuild'
+import { reloadForStaleBuild } from '../services/staleBuild'
 
 // Корневой предохранитель: без него любое исключение при рендере размонтирует
 // всё дерево, и на iOS-PWA остаётся чёрный экран без выхода (нет адресной
@@ -13,17 +13,9 @@ export default class ErrorBoundary extends Component {
 
   componentDidCatch(error) {
     console.error('[ErrorBoundary]', error)
-    if (isChunkLoadError(error)) reloadForStaleBuild()
   }
 
-  handleReload = () => {
-    try {
-      sessionStorage.removeItem('bolt-stale-reload-at')
-    } catch {
-      // ignore
-    }
-    reloadForStaleBuild()
-  }
+  handleReload = () => reloadForStaleBuild({ force: true })
 
   render() {
     if (!this.state.error) return this.props.children
