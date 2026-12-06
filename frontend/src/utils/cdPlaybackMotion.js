@@ -1,9 +1,9 @@
 import { CD_SKIP_MAX_ANGLE, cdVolumeSkipKeyframes, createCdSoftwareSkip } from './cdSkipMotion.js'
 
-export const CD_PLAYBACK_MOTION_PERIOD = 18000
-export const CD_PLAYBACK_MOTION_ANGLE = 20
-export const CD_PLAYBACK_MOTION_LEFT_ANGLE = 12
-export const CD_PLAYBACK_MOTION_PITCH = 14
+export const CD_PLAYBACK_MOTION_PERIOD = 15000
+export const CD_PLAYBACK_MOTION_ANGLE = 10
+export const CD_PLAYBACK_MOTION_LEFT_ANGLE = 6
+export const CD_PLAYBACK_MOTION_PITCH = 7
 
 function playbackYaw(offset) {
   const wave = Math.sin(offset * Math.PI * 2)
@@ -18,7 +18,7 @@ export function cdPlaybackMotionKeyframes(perspective = 1100) {
     const offset = index / 120
     const yaw = index === 120 ? 0 : playbackYaw(offset)
     const pitch = index === 120 ? 0 : Math.sin(offset * Math.PI * 4) * CD_PLAYBACK_MOTION_PITCH
-    const roll = index === 120 ? 0 : -Math.sin(offset * Math.PI * 2) * 1.2
+    const roll = index === 120 ? 0 : -Math.sin(offset * Math.PI * 2) * 0.6
     return {
       offset,
       transform: 'perspective(' + perspective + 'px) rotateY(' + yaw.toFixed(5) + 'deg) rotateX(' + pitch.toFixed(5) + 'deg) rotateZ(' + roll.toFixed(5) + 'deg)',
@@ -31,7 +31,7 @@ export function cdPlaybackTransformAt(elapsed, perspective = 1100) {
   const index = Math.floor(phase), mix = phase - index
   const angles = offset => offset === 1 ? [0, 0, 0] : [playbackYaw(offset),
     Math.sin(offset * Math.PI * 4) * CD_PLAYBACK_MOTION_PITCH,
-    -Math.sin(offset * Math.PI * 2) * 1.2]
+    -Math.sin(offset * Math.PI * 2) * 0.6]
   const start = angles(index / 120), end = angles((index + 1) / 120)
   const [yaw, pitch, roll] = start.map((value, axis) => {
     const a = Number(value.toFixed(5)), b = Number(end[axis].toFixed(5))

@@ -246,6 +246,7 @@ const Grainient = ({
   rippleFrom = null,
   rippleStrength = 0,
   rippleFrequency = 14,
+  rippleOnly = false,
   // Меняется, когда источник появляется/исчезает (диска нет без трека) —
   // повод перемерить его положение.
   rippleKey = null,
@@ -589,6 +590,13 @@ const Grainient = ({
       // Экспоненциальное сглаживание вместо лерпа с фиксированным шагом:
       // длительность перехода теперь не зависит ни от частоты монитора, ни от
       // капа FPS, ни от просадок.
+      if (rippleOnly) {
+        rippleTime += deltaTime * idle.rippleSpeed;
+        program.uniforms.uRippleTime.value = rippleTime;
+        renderer.render({ scene: mesh });
+        return;
+      }
+
       mixFactor = lerp(mixFactor, 1, 1 - Math.exp(-deltaTime * MIX_RATE));
 
       const currentTimeSpeed = idle.timeSpeed + (playing.timeSpeed - idle.timeSpeed) * mixFactor;
@@ -723,6 +731,7 @@ const Grainient = ({
     rippleFrom,
     rippleStrength,
     rippleFrequency,
+    rippleOnly,
     // color1..color3 здесь сознательно НЕ в зависимостях: эффект строит
     // WebGL-контекст и программу, а цвета пишутся в юниформы отдельным
     // эффектом ниже — смена цвета не должна пересобирать контекст.

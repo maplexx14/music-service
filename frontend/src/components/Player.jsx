@@ -11,7 +11,8 @@ import {
   trackLikeKey,
   usePlayerStore,
 } from '../store/playerStore'
-import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, Volume2, ThumbsDown, ListPlus, Download, AlignLeft, ShieldCheck, MoreHorizontal } from '@/components/icons'
+import { Volume2, ThumbsDown, ShieldCheck, MoreHorizontal } from '@/components/icons'
+import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, ListPlus, Download, AlignLeft } from './icons/PlayerIcons'
 import LikeHeart from './LikeHeart'
 import OfflineDownloadButton from './OfflineDownloadButton'
 import api from '../services/api'

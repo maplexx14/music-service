@@ -32,7 +32,7 @@ export function animateIcon(icon) {
 
 function controlAt(target) {
   const control = target instanceof Element ? target.closest(CONTROLS) : null
-  if (!control || control.closest(':disabled, [aria-disabled="true"], .disabled')) return null
+  if (!control || control.closest(':disabled, [aria-disabled="true"], .disabled, [data-icon-motion="off"]')) return null
   return control
 }
 

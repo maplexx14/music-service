@@ -5,12 +5,17 @@ import { finishAppBoot } from '../src/services/appBoot.js'
 function environment(t) {
   const previousWindow = globalThis.window
   const previousObserver = globalThis.MutationObserver
-  const state = { content: false, pageLoading: false, deckLoading: false }
+  const state = { content: false, pageLoading: false, deckLoading: false, deckRevealed: true }
   const frames = new Map(), timers = new Map()
   let id = 0, notify, hidden = 0, disconnected = false
   const screen = {
     get firstElementChild() { return state.content ? {} : null },
-    querySelector: () => state.pageLoading || state.deckLoading ? {} : null,
+    querySelectorAll() {
+      const loaders = []
+      if (state.pageLoading) loaders.push({ closest: () => null })
+      if (state.deckLoading) loaders.push({ closest: () => state.deckRevealed ? null : {} })
+      return loaders
+    },
   }
   const root = { querySelector: () => screen }
   globalThis.MutationObserver = class {
@@ -60,6 +65,19 @@ test('a page that suspends again before the next paint keeps the splash', (t) =>
   app.paint()
   assert.equal(app.hidden, 0)
   app.update({ pageLoading: false })
+  app.paint()
+  app.paint()
+  assert.equal(app.hidden, 1)
+})
+
+test('a CD player revealed during startup keeps the splash until its scene is ready', (t) => {
+  const app = environment(t)
+  app.update({ content: true, deckLoading: true, deckRevealed: false })
+  app.paint()
+  app.update({ deckRevealed: true })
+  app.paint()
+  assert.equal(app.hidden, 0)
+  app.update({ deckLoading: false })
   app.paint()
   app.paint()
   assert.equal(app.hidden, 1)

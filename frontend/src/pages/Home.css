@@ -206,29 +206,6 @@
   background: var(--hero-c3);
 }
 
-/* Свечение из-под проигрывателя — отдельным слоем: градиент сам не
-   анимируется, а непрозрачность — да, поэтому свечение проявляется плавно,
-   а не рывком при смене класса. */
-.hero-solid::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  transition: opacity 700ms cubic-bezier(0.22, 0.61, 0.36, 1);
-  background:
-    radial-gradient(ellipse 36% 30% at 50% 100%, var(--hero-c1) 0%, transparent 100%),
-    radial-gradient(ellipse 52% 26% at 50% 100%, var(--hero-c2) 0%, transparent 100%);
-}
-.hero-section.has-desktop-deck .hero-solid::before { opacity: 1; }
-
-/* Мобильный проигрыватель: тот же свет из-под стопки дисков, шире по экрану. */
-.hero-section.has-mobile-deck .hero-solid::before {
-  opacity: 1;
-  background:
-    radial-gradient(ellipse 80% 34% at 50% 58%, var(--hero-c1) 0%, transparent 100%),
-    radial-gradient(ellipse 90% 30% at 50% 100%, var(--hero-c2) 0%, transparent 100%);
-}
-
 /* Проигрыватель собран заранее и скрыт; по показу выезжает снизу. */
 .hero-deck-reveal {
   position: absolute;
@@ -243,10 +220,10 @@
   transform: none;
   transition: transform 720ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 480ms ease;
 }
+.hero-deck-reveal.is-restored { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .hero-deck-reveal,
-  .hero-deck-reveal.is-revealed,
-  .hero-solid::before { transition: none; transform: none; }
+  .hero-deck-reveal.is-revealed { transition: none; transform: none; }
 }
 
 .hero-grainient-static {
@@ -403,6 +380,21 @@
   transition: background-color 160ms var(--ease-out), transform 160ms var(--ease-out);
 }
 
+.flow-start-button {
+  background: linear-gradient(180deg, #202025, #17171b);
+  border-color: rgba(255, 255, 255, 0.08);
+  border-top-color: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04),
+    0 2px 4px rgba(0, 0, 0, 0.2), 0 5px 12px rgba(0, 0, 0, 0.3);
+  transition: background-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.flow-start-button:active:not(:disabled) {
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.035);
+}
+
 .flow-start-button svg,
 .wave-settings-link svg {
   flex-shrink: 0;
@@ -418,7 +410,10 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .flow-start-button:hover:not(:disabled),
+  .flow-start-button:hover:not(:disabled) {
+    background: linear-gradient(180deg, #26262c, #1c1c21);
+  }
+
   .wave-settings-link:hover {
     background: rgba(0, 0, 0, 0.5);
   }
@@ -556,11 +551,20 @@
   background: var(--brand-accent-fill);
 }
 
+.wave-title--initial {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.035));
+  box-shadow: none;
+}
+
 @media (hover: hover) and (pointer: fine) {
   .wave-title--initial:hover,
   .wave-gif-button--initial:hover,
   .wave-gif-button--initial:hover .wave-gif-icon {
     background: color-mix(in srgb, var(--brand-accent-fill) 82%, #fff);
+  }
+
+  .wave-title--initial:hover {
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.035));
   }
 }
 
@@ -568,6 +572,10 @@
 .wave-gif-button--initial:active,
 .wave-gif-button--initial:active .wave-gif-icon {
   background: color-mix(in srgb, var(--brand-accent-fill) 72%, #000);
+}
+
+.wave-title--initial:active {
+  box-shadow: none;
 }
 
 /* Стартовая кнопка на тёмном фоне: мягкое свечение вместо грязной тени и

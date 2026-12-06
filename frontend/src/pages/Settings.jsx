@@ -9,7 +9,6 @@ import GenreSelect from '../components/GenreSelect'
 import ArtistSelect from '../components/ArtistSelect'
 import api from '../services/api'
 import EmailChangeSettings from '../components/EmailChangeSettings'
-import EmailTwoFactorSettings from '../components/EmailTwoFactorSettings'
 import TrustedDevices from '../components/TrustedDevices'
 import PushSettings from '../components/PushSettings'
 import AndroidDownload from '../components/AndroidDownload'
@@ -455,7 +454,7 @@ function Settings({ guest = false } = {}) {
   // Телефон, корень: только меню.
   if (!active || guest) {
     return (
-      <div className="page-container">
+      <div className="page-container settings-page">
         <div className="settings-header">
           <h1>Настройки</h1>
         </div>
@@ -472,7 +471,7 @@ function Settings({ guest = false } = {}) {
   })
 
   return (
-    <div className="page-container">
+    <div className="page-container settings-page">
       <div className="settings-header">
         {/* На телефоне заголовок экрана — название раздела: «Настройки» уже
             остались в меню позади. */}
@@ -651,8 +650,8 @@ function Settings({ guest = false } = {}) {
                   <div>
                     <div className="settings-label">Качество звука</div>
                     <div className="settings-hint">
-                      64 кбит/с — вдвое меньше трафика. Смена применится со следующего
-                      трека: играющий не перезагружается, чтобы не рвать звук
+                      64 кбит/с расходует вдвое меньше трафика. Новое качество
+                      применится со следующего трека.
                     </div>
                   </div>
                   <div className="settings-seg" role="group" aria-label="Качество звука">
@@ -674,8 +673,7 @@ function Settings({ guest = false } = {}) {
                   <div>
                     <div className="settings-label">Запоминать плеер</div>
                     <div className="settings-hint">
-                      При следующем открытии продолжить с того же трека и места. Очередь
-                      хранится 48 часов
+                      Продолжать с того же места при открытии. Очередь хранится 48 часов.
                     </div>
                   </div>
                   <label className="settings-toggle">
@@ -755,7 +753,7 @@ function Settings({ guest = false } = {}) {
                   <div className="settings-gif">
                     {waveGif ? (
                       <div className="settings-gif-preview">
-                        <img src={waveGif} alt="Wave gif" />
+                        <img src={waveGif} alt="GIF для потока" />
                         <button type="button" onClick={handleGifClear}>
                           Убрать
                         </button>
@@ -787,7 +785,6 @@ function Settings({ guest = false } = {}) {
                   фактор, потом устройства — доверенное устройство как раз то,
                   что второй фактор позволяет пропускать при входе. */}
               <EmailChangeSettings />
-              <EmailTwoFactorSettings />
               <TrustedDevices />
             </div>
           )}

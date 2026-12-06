@@ -5,7 +5,7 @@ export function playbackLabel(state) {
   const path = context.path || ''
   if (!state.currentTrack || kind === 'flow') return 'поток'
   if (kind === 'offline' || path === '/downloads') return 'Скачанные'
-  if (kind === 'liked' || context.liked || path === '/liked') return 'Понравившиеся'
+  if (kind === 'liked' || context.liked || path === '/liked') return 'Любимое'
   if (context.title?.trim()) return context.title.trim()
 
   // Старые снимки плеера сохраняли путь, но ещё не сохраняли имя подборки.

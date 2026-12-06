@@ -208,7 +208,7 @@ function LikedSongs({ guest = false } = {}) {
   // загруженном треке: для плеера это выглядело как конец списка. Пейджер
   // говорит плееру, откуда дотянуть хвост самому, не дожидаясь прокрутки.
   const queuePager = () => offline ? null : ({ url: '/playlists/me/liked', total: totalTracks })
-  const playOptions = { context: { kind: 'liked', title: 'Понравившиеся' } }
+  const playOptions = { context: { kind: 'liked', title: 'Любимое' } }
 
   const handlePlay = () => {
     if (playlist.tracks && playlist.tracks.length > 0) {
@@ -307,7 +307,7 @@ function LikedSongs({ guest = false } = {}) {
           )}
           <div className="artist-hero-info">
             <div className="artist-kicker">Плейлист</div>
-            <h1 className="artist-name" style={titleFitStyle(playlist.name)}>{playlist.name}</h1>
+            <h1 className="artist-name" style={titleFitStyle('Любимое')}>Любимое</h1>
             {playlist.description && (
               <p className="playlist-hero-description">{playlist.description}</p>
             )}

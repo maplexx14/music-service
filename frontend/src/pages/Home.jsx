@@ -229,7 +229,6 @@ function Home({ guest = false } = {}) {
   // всё время воспроизведения.
   const isPlaying = usePlayerStore((s) => s.isPlaying)
   const [playerRevealed, setPlayerRevealed] = useState(false)
-  const showHeroPlayer = playerRevealed || isPlaying
   useEffect(() => {
     if (isPlaying) setPlayerRevealed(true)
   }, [isPlaying])
@@ -247,6 +246,9 @@ function Home({ guest = false } = {}) {
   const heroRef = useRef(null)
   const mobileHero = mobileViewport || narrowHero
   const cdDisc = useUiSettingsStore((s) => s.vinylDisc)
+  // После нового запуска PWA плеер восстанавливает выбранный трек на паузе.
+  const restoredCdPlayer = isStandalone && cdDisc && hasCurrentTrack && !isPlaying && !playerRevealed
+  const showHeroPlayer = playerRevealed || isPlaying || restoredCdPlayer
   // Сцена проигрывателя собирается заранее, в скрытом слое: к моменту показа
   // она уже готова и не заставляет ждать после нажатия.
   const [deckWarm, setDeckWarm] = useState(false)
@@ -607,6 +609,7 @@ function Home({ guest = false } = {}) {
             '--hero-c1': heroColors[0],
             '--hero-c2': heroColors[1],
             '--hero-c3': heroColors[2],
+            '--cd-ambient-accent': (coverColors || DEFAULT_HERO_COLORS)[1],
           }}
         >
           <div className="hero-grainient">
@@ -614,7 +617,7 @@ function Home({ guest = false } = {}) {
               <div className="hero-solid" />
             ) : liteMode ? (
               <HeroHearts />
-            ) : !showHeroPlayer || isSoftwareRendering() || (isIOS && isStandalone) ? (
+            ) : isSoftwareRendering() || (hasCurrentTrack && isIOS && isStandalone) ? (
               <div className="hero-grainient-static" />
             ) : (
               <Suspense fallback={<div className="hero-grainient-static" />}>
@@ -644,15 +647,16 @@ function Home({ guest = false } = {}) {
                   renderScale={0.4}
                   rippleFrom=".home-page .wave-center > button"
                   rippleStrength={1.2}
+                  rippleOnly
                   rippleKey={currentTrackId != null ? 1 : 0}
-                  active={isPlaying}
+                  active={screenActive && (!hasCurrentTrack || isPlaying)}
                 />
               </Suspense>
             )}
           </div>
           {cdDisc ? (
             <div
-              className={`hero-deck-reveal${showHeroPlayer ? ' is-revealed' : ''}`}
+              className={`hero-deck-reveal${showHeroPlayer ? ' is-revealed' : ''}${restoredCdPlayer ? ' is-restored' : ''}`}
               inert={showHeroPlayer ? undefined : ''}
               aria-hidden={showHeroPlayer ? undefined : true}
             >

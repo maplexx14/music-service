@@ -27,6 +27,7 @@ import { usePowerSave } from '../hooks/usePowerSave'
 import HeroDisc from './HeroDisc'
 import CdQueueMotion from './CdQueueMotion'
 import CdQueueDisc from './CdQueueDisc'
+import CdAmbient from './CdAmbient'
 import './DesktopCdPlayer.css'
 
 const SOFTWARE_DISC_SIZE = 512
@@ -643,7 +644,9 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
     const hero = sceneRef.current?.closest('.hero-section')
     const stage = sceneRef.current?.closest('.cd-deck-stage')
     const header = hero?.parentElement.querySelector('.mobile-header')
+    let sourceFrame = null
     const positionSource = ({ y }) => {
+      sourceFrame = { y }
       if (disposed || !hero || !stage) return
       const heroTop = hero.getBoundingClientRect().top
       const headerBounds = header?.getBoundingClientRect()
@@ -653,6 +656,12 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       const center = `${((headerBottom + chassisTop) / 2 - heroTop).toFixed(3)}px`
       if (hero.style.getPropertyValue('--cd-source-center-y') !== center) hero.style.setProperty('--cd-source-center-y', center)
     }
+    const sourceObserver = mobile && hero && stage ? new ResizeObserver(() => {
+      if (sourceFrame) positionSource(sourceFrame)
+    }) : null
+    sourceObserver?.observe(hero)
+    sourceObserver?.observe(stage)
+    if (header) sourceObserver?.observe(header)
     const queueDiscOverlay = (geometry) => {
       if (disposed) return
       discGeometryRef.current = geometry
@@ -884,6 +893,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       mountedRef.current = false
       disposed = true
       sceneLoad.abort()
+      sourceObserver?.disconnect()
       clearTimeout(dragRef.current?.holdTimer)
       cancelAnimationFrame(discOverlayFrameRef.current)
       discOverlayFrameRef.current = 0
@@ -1163,6 +1173,9 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       {!setupPreview && !mobile && <QueueDiscs snapshot={queueSnapshot} held={queueHeld} generation={queueGeneration} playedRecords={playedRecordsRef.current} onCommit={onQueueCommit} />}
       {!setupPreview && mobile && <div className="cd-hidden-queue" aria-hidden="true" inert="">
         <QueueDiscs snapshot={queueSnapshot} held={queueHeld} generation={queueGeneration} playedRecords={playedRecordsRef.current} onCommit={onQueueCommit} />
+      </div>}
+      {!setupPreview && <div className="cd-deck-ambient-stage">
+        <CdAmbient paused={!screenActive || powerSave || liteMode} />
       </div>}
       <div className="cd-deck-stage">
         <span ref={seekPointerPlaneRef} className="cd-deck-pointer-plane cd-deck-seek-plane" aria-hidden="true"><span /><span /><span /><span /></span>

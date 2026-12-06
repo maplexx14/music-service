@@ -4,8 +4,8 @@
 
 .settings-header h1 {
   font-family: var(--font-display);
-  font-size: 32px;
-  font-weight: 800;
+  font-size: clamp(28px, 3vw, 34px);
+  font-weight: 700;
   color: var(--text-primary);
   margin-bottom: 6px;
   letter-spacing: -0.01em;
@@ -23,7 +23,7 @@
 .settings-layout {
   display: grid;
   grid-template-columns: 260px minmax(0, 600px);
-  gap: 24px;
+  gap: 32px;
   align-items: start;
 }
 
@@ -51,7 +51,7 @@
   min-height: 56px;
   padding: 8px 12px;
   border-radius: var(--radius-lg);
-  color: var(--text-secondary);
+  color: var(--text-primary);
   text-decoration: none;
   touch-action: manipulation;
   transition: background-color var(--duration-fast) var(--ease-out),
@@ -63,7 +63,7 @@
   outline-offset: -2px;
 }
 
-/* Активный пункт — тот же фиолетовый, что у капсулы «Главная / История». */
+/* Выбор совпадает с нейтральной подсветкой основной навигации. */
 .settings-menu-item.active {
   background: var(--settings-pill);
   color: var(--text-primary);
@@ -75,13 +75,10 @@
   place-items: center;
   width: 36px;
   height: 36px;
-  border-radius: 12px;
-  background: var(--brand-accent-soft);
-  color: var(--brand-accent-text);
+  color: var(--text-secondary);
 }
 
 .settings-menu-item.active .settings-menu-icon {
-  background: rgba(255, 255, 255, 0.16);
   color: var(--text-primary);
 }
 
@@ -109,10 +106,8 @@
 
 .settings-menu-hint {
   font-size: var(--text-sm);
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  color: var(--settings-muted);
+  line-height: 1.45;
 }
 
 .settings-menu-item.active .settings-menu-hint {
@@ -124,7 +119,7 @@
 .settings-menu-chevron {
   display: none;
   flex: none;
-  color: var(--text-disabled);
+  color: var(--settings-muted);
 }
 
 .settings-menu-item:active {
@@ -143,22 +138,26 @@
    палитра фирменная, а не от обложки. */
 .settings-profile {
   --hero-c1: #8A6FC4;
-  --hero-c2: #5B3A9E;
-  --hero-c3: #2A1A4F;
+  --hero-c2: #302638;
+  --hero-c3: #19161e;
   position: relative;
   isolation: isolate;
   overflow: hidden;
   display: flex;
   align-items: center;
   gap: 14px;
-  min-height: 104px;
+  min-height: 116px;
   margin-bottom: 16px;
-  padding: 20px 16px;
+  padding: 24px 16px;
   border-radius: 20px;
 }
 
 .settings-profile .hero-hearts {
   z-index: -1;
+}
+
+.settings-profile .hero-heart {
+  opacity: 0.18;
 }
 
 .settings-profile-avatar {
@@ -169,7 +168,7 @@
   height: 56px;
   border-radius: 50%;
   object-fit: cover;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85), 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3);
 }
 
 .settings-profile-text {
@@ -179,21 +178,16 @@
 .settings-profile-name {
   font-family: var(--font-display);
   font-size: var(--text-md);
-  font-weight: 800;
+  font-weight: 700;
   color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  overflow-wrap: anywhere;
 }
 
 .settings-profile-email {
   margin-top: 4px;
   font-size: var(--text-sm);
   color: rgba(255, 255, 255, 0.72);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 
@@ -219,7 +213,6 @@ button.settings-menu-item {
 }
 
 .settings-menu-danger .settings-menu-icon {
-  background: rgba(255, 107, 107, 0.12);
   color: var(--status-danger);
 }
 
@@ -335,7 +328,7 @@ button.settings-menu-item {
   }
 
   .settings-profile-name {
-    font-size: 20px;
+    font-size: 24px;
   }
 
   /* Разделитель от текста, а не от края — как в системных списках
@@ -360,20 +353,24 @@ button.settings-menu-item {
   white-space: nowrap;
 }
 
-/* Палитра раздела: почти чёрная поверхность с градиентным 1px-кольцом и
-   фиолетовая «таблетка» выбора — как у капсулы «Главная / История» и нижней
-   навигации, а не серые плашки общего вида. */
-.page-container:has(> .settings-header) {
-  --settings-surface: #0d0d12;
-  --settings-pill: #5B3A9E;
-  --settings-ring: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.05));
+.settings-page {
+  --settings-surface: #171719;
+  --settings-pill: #3a3a3c;
+  --settings-muted: #a1a1a6;
+  --settings-ring: rgba(255, 255, 255, 0.08);
+  max-width: 1440px;
+  margin-inline: auto;
+}
+
+.settings-content {
+  min-width: 0;
 }
 
 .settings-card {
   position: relative;
   background: var(--settings-surface, var(--surface-1));
   border-radius: 20px;
-  padding: 22px;
+  padding: 24px;
   max-width: 600px;
 }
 
@@ -426,7 +423,7 @@ button.settings-menu-item {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 0;
+  padding: 18px 0;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
@@ -436,15 +433,21 @@ button.settings-menu-item {
 
 .settings-label {
   color: var(--text-primary);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
+  line-height: 1.4;
+}
+
+.settings-row > div:first-child {
+  min-width: 0;
 }
 
 .settings-hint {
-  color: var(--text-tertiary);
-  font-size: 12px;
+  color: var(--settings-muted);
+  font-size: 13px;
   margin-top: 4px;
   max-width: 360px;
+  line-height: 1.5;
 }
 
 .settings-control {
@@ -481,20 +484,27 @@ button.settings-menu-item {
 
 .settings-toggle {
   position: relative;
-  width: 46px;
-  height: 26px;
+  flex: 0 0 51px;
+  width: 51px;
+  height: 44px;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 .settings-toggle input {
   opacity: 0;
-  width: 0;
-  height: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
 }
 
 .settings-toggle-slider {
   position: absolute;
+  pointer-events: none;
   cursor: pointer;
-  inset: 0;
+  inset: 6px 0 7px;
   background: var(--surface-3);
   border-radius: 999px;
   transition: background var(--duration-base) var(--ease-out);
@@ -503,8 +513,8 @@ button.settings-menu-item {
 .settings-toggle-slider::before {
   content: '';
   position: absolute;
-  height: 20px;
-  width: 20px;
+  height: 25px;
+  width: 25px;
   left: 3px;
   top: 3px;
   border-radius: 50%;
@@ -528,6 +538,11 @@ button.settings-menu-item {
   transform: translateX(20px);
 }
 
+.settings-toggle input:disabled + .settings-toggle-slider {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .settings-gif {
   display: flex;
   flex-direction: column;
@@ -545,6 +560,8 @@ button.settings-menu-item {
   font-weight: 600;
   cursor: pointer;
   text-align: center;
+  position: relative;
+  min-height: 44px;
   transition: background-color var(--duration-fast) var(--ease-out);
 }
 
@@ -555,7 +572,18 @@ button.settings-menu-item {
 }
 
 .settings-gif-upload input {
-  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.settings-gif-upload:focus-within,
+.settings-seg-btn:focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 3px;
 }
 
 .settings-gif-preview {
@@ -742,7 +770,7 @@ button.settings-menu-item {
 
 .settings-row-quality .settings-seg-btn {
   flex: 1;
-  min-height: 40px;
+  min-height: 44px;
 }
 
 .settings-seg {
@@ -765,7 +793,8 @@ button.settings-menu-item {
   font-family: var(--font-display);
   font-size: 13px;
   font-weight: 600;
-  white-space: nowrap;
+  min-width: 0;
+  white-space: normal;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   transition: background var(--duration-fast) var(--ease-out),
@@ -887,7 +916,26 @@ button.settings-menu-item {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .settings-tabs::before {
+  .settings-tabs::before,
+  .settings-toggle-slider,
+  .settings-toggle-slider::before,
+  .settings-menu-item,
+  .settings-seg-btn {
     transition: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .settings-card {
+    padding: 20px;
+  }
+
+  .settings-row:has(.settings-gif),
+  .settings-row:has(> button) {
+    flex-wrap: wrap;
+  }
+
+  .settings-row:has(.settings-gif) > .settings-label {
+    flex-basis: 100%;
   }
 }

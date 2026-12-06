@@ -1,7 +1,8 @@
 import { getTrackDbId } from '../utils/identifiers'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronDown, Download, SkipBack, SkipForward, Play, Pause, Shuffle, Repeat1, ThumbsDown, AlignLeft, Share, Clapperboard, Maximize2, Minimize2, ListPlus } from '@/components/icons'
+import { ChevronDown, ThumbsDown, Share, Maximize2, Minimize2 } from '@/components/icons'
+import { Download, SkipBack, SkipForward, Play, Pause, Shuffle, Repeat1, AlignLeft, ListPlus } from './icons/PlayerIcons'
 import LikeHeart from './LikeHeart'
 import OfflineDownloadButton from './OfflineDownloadButton'
 import {
@@ -28,7 +29,6 @@ import { beginCloseMorph, isCoverMorphActive, subscribeCoverMorph } from '../uti
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress'
 import { holdHeavyAnimations, morphTransition } from '../services/navigation'
 import LyricsPanel from './LyricsPanel'
-import DemoMode, { enterDemoFullscreen } from './DemoMode'
 import ArtistLink from './ArtistLink'
 import './FullScreenPlayer.css'
 
@@ -275,8 +275,6 @@ function FullScreenPlayer() {
   // прячутся, внизу остаётся узкая полоса с названием и плеем.
   const [lyricsExpanded, setLyricsExpanded] = useState(false)
   const expanded = lyricsMode && lyricsExpanded
-  // Демо-режим: караоке для записи экрана, поверх плеера (см. DemoMode).
-  const [demoMode, setDemoMode] = useState(false)
   const gestureRef = useRef(null)
   const stripRef = useRef(null)
   // Смещение карусели в момент, когда свайп переключил трек: с него новая
@@ -450,8 +448,8 @@ function FullScreenPlayer() {
     // Новое касание посреди доезда к соседу — переключаем сразу, жест дальше
     // идёт уже от нового трека.
     flushCarouselSwitch()
-    // Протяжка ползунка перемотки — не свайп карусели и не закрытие плеера.
-    if (e.target.closest?.('[role="slider"]')) {
+    // Кнопки и ползунок обрабатывают касания независимо от свайпа плеера.
+    if (e.target.closest?.('[role="slider"], button, a')) {
       gestureRef.current = null
       return
     }
@@ -809,6 +807,7 @@ function FullScreenPlayer() {
   return (
     <div
       className={`fullscreen-player${isClosing ? ' is-closing' : ''}${lyricsMode ? ' has-lyrics' : ''}${hasHero ? ' has-hero' : ''}${heroUrl ? ' has-cover-info' : ''}${expanded ? ' lyrics-expanded' : ''}`}
+      data-icon-motion="off"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -891,12 +890,6 @@ function FullScreenPlayer() {
                 className="fullscreen-artist"
                 onNavigate={closeFullScreen}
               />
-              {/* Открытие волны подписано: незнакомое воспринимается как
-                  находка, а не как промах. Высота подписи и так меняется —
-                  название бывает в одну и в две строки. */}
-              {shownTrack.recommendation_reason === 'new_artist' && (
-                <div className="fullscreen-reason">новый для вас артист</div>
-              )}
             </div>
             {heroUrl && (
               <div className="fullscreen-info-side">
@@ -950,9 +943,11 @@ function FullScreenPlayer() {
           aria-pressed={isDisliked}
           aria-label={isDisliked ? 'Убрать отметку «не нравится»' : 'Не нравится'}
         >
-          <ThumbsDown size={22} fill={isDisliked ? 'currentColor' : 'none'} />
+          <ThumbsDown size={24} fill={isDisliked ? 'currentColor' : 'none'} />
         </button>
-        {/* Перемотка и плей — одна капсула, как мини-плеер. */}
+
+
+        {/* Основные действия воспроизведения. */}
         <div className="fullscreen-transport">
           <button className="fullscreen-icon" onClick={handleSkipBack} aria-label="Назад">
             <SkipBack size={26} fill="currentColor" />
@@ -964,6 +959,8 @@ function FullScreenPlayer() {
             <SkipForward size={26} fill="currentColor" />
           </button>
         </div>
+
+
         <button
           type="button"
           className={`fullscreen-icon fullscreen-like ${isLiked ? 'active' : ''}`}
@@ -979,13 +976,14 @@ function FullScreenPlayer() {
       <div className="fullscreen-tools">
         <button
           type="button"
-          className={`fullscreen-tool ${isRepeatOne ? 'active' : ''}`}
-          onClick={toggleRepeatOne}
-          aria-pressed={isRepeatOne}
-          aria-label={isRepeatOne ? 'Выключить повтор трека' : 'Повторять трек'}
+          className={`fullscreen-tool ${isShuffle ? 'active' : ''}`}
+          onClick={toggleShuffle}
+          aria-pressed={isShuffle}
+          aria-label={isShuffle ? 'Выключить случайный порядок' : 'Случайный порядок'}
         >
-          <Repeat1 size={22} />
+          <Shuffle size={22} />
         </button>
+
         <button
           type="button"
           className={`fullscreen-tool${lyricsMode ? ' active' : ''}`}
@@ -1008,19 +1006,6 @@ function FullScreenPlayer() {
         >
           <ListPlus size={22} />
         </button>
-        <button
-          type="button"
-          className="fullscreen-tool"
-          onClick={() => {
-            enterDemoFullscreen()
-            setDemoMode(true)
-          }}
-          disabled={!syncedLines.length}
-          aria-label="Демо-режим"
-          title={syncedLines.length ? 'Демо-режим для видео' : 'Нужен синхронный текст'}
-        >
-          <Clapperboard size={22} />
-        </button>
         <OfflineDownloadButton track={currentTrack} className="fullscreen-tool" />
         {isExternalTrack && currentTrack.download_allowed && currentTrack.download_url && (
           <a
@@ -1039,18 +1024,18 @@ function FullScreenPlayer() {
             <Download size={22} />
           </a>
         )}
+
         <button
           type="button"
-          className={`fullscreen-tool ${isShuffle ? 'active' : ''}`}
-          onClick={toggleShuffle}
-          aria-pressed={isShuffle}
-          aria-label={isShuffle ? 'Выключить случайный порядок' : 'Случайный порядок'}
+          className={`fullscreen-tool ${isRepeatOne ? 'active' : ''}`}
+          onClick={toggleRepeatOne}
+          aria-pressed={isRepeatOne}
+          aria-label={isRepeatOne ? 'Выключить повтор трека' : 'Повторять трек'}
         >
-          <Shuffle size={22} />
+          <Repeat1 size={22} />
         </button>
       </div>
 
-      {demoMode && <DemoMode onExit={() => setDemoMode(false)} />}
     </div>
   )
 }

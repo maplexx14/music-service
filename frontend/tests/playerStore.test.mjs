@@ -447,7 +447,7 @@ for (const synchronous of [false, true]) {
 
 for (const scenario of [
   { source: 'flow', path: '/', label: 'поток' },
-  { source: null, path: '/liked', context: { kind: 'liked', title: 'Понравившиеся' }, label: 'Понравившиеся' },
+  { source: null, path: '/liked', context: { kind: 'liked', title: 'Понравившиеся' }, label: 'Любимое' },
   { source: null, path: `/playlists/${uuid(42)}`, context: { kind: 'playlist', title: 'Вечерний плейлист' }, label: 'Вечерний плейлист' },
   { source: 'artist', path: '/artists/Muse', context: { title: 'Muse' }, label: 'Muse' },
   { source: 'album', path: '/albums/deezer/42', context: { title: 'Название альбома' }, label: 'Название альбома' },
@@ -489,7 +489,7 @@ test('shuffle captures the playlist name and originating page before awaiting mo
 test('legacy contexts identify flow, liked and encoded artist pages without using the song artist', () => {
   const currentTrack = { artist: 'Different Artist' }
   assert.equal(playbackLabel({ currentTrack, source: 'flow' }), 'поток')
-  assert.equal(playbackLabel({ currentTrack, playContext: { path: '/liked' } }), 'Понравившиеся')
+  assert.equal(playbackLabel({ currentTrack, playContext: { path: '/liked' } }), 'Любимое')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: `/artists/${encodeURIComponent('Король и Шут')}` } }), 'Король и Шут')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: '/artists/%E0' } }), '%E0')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: '/search' } }), 'Поиск')

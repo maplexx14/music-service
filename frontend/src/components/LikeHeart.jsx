@@ -133,6 +133,7 @@ function BrandLikeHeart({ liked = false, size = 24, className = '', burst = fals
     const dash = dashRef.current
     const fill = fillRef.current
     const reveal = revealRef.current
+    if (base?.closest('[data-icon-motion="off"]')) return undefined
     if (wasLiked || !bolt || !dash || !fill || !reveal) return undefined
     if (!burst && performance.now() - clickedAtRef.current > CLICK_WINDOW) return undefined
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined

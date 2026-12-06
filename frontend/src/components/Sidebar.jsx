@@ -51,7 +51,7 @@ function Sidebar({ isCollapsed, onToggleCollapse }) {
     { path: '/', icon: Home, label: 'Главная' },
     { path: '/search', icon: Search, label: 'Поиск' },
     { path: '/playlists', icon: Library, label: 'Медиатека' },
-    { path: '/liked', icon: Heart, label: 'Понравившиеся' },
+    { path: '/liked', icon: Heart, label: 'Любимое' },
     ...(user?.is_admin ? [{ path: '/admin', icon: Shield, label: 'Админ' }] : []),
   ]
 

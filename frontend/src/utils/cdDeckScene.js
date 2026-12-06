@@ -1547,12 +1547,12 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
     if (output === camera) { glassDirty = true; lightingDirty = true }
     // Fit the mobile deck and its floor shadow by adjusting distance while
     // keeping the same lens and resting angle as desktop.
-    const mobileFramingScale = 1.02
+    const mobileFramingScale = 1.13
     const baseRadius = presentation === 'setup'
       ? 0.78 + Math.max(2.82, 2.62 / output.aspect) / Math.tan(output.fov * Math.PI / 360)
       : mobile
       ? 0.78 + mobileFramingScale * Math.max(2.88, 2.64 / output.aspect) / Math.tan(output.fov * Math.PI / 360)
-      : Math.max(11.1, 12.2 / output.aspect)
+      : Math.max(11.1, 12.2 / output.aspect) * 1.18
     const radius = baseRadius / ((1 + clamp(pose.zoom, -0.12, 0.16)) * (1 + focus * 0.12))
     const viewTheta = view.theta + pose.theta
     const theta = Math.atan2(Math.sin(viewTheta), Math.cos(viewTheta)) * (1 - focus)
