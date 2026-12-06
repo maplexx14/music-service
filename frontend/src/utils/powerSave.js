@@ -1,9 +1,7 @@
-// Режим энергосбережения устройства. Прямо о нём не сообщает ни Safari, ни
-// Chrome, но оба в нём урезают requestAnimationFrame ровно до 30 Гц: iOS и
-// macOS — в «Режиме энергосбережения», Chrome — в Energy Saver. Это и ловим:
-// короткий замер интервалов rAF на старте, при возврате на экран и изредка,
-// пока страница видна, — режим включают и не уходя из приложения (Пункт
-// управления, системный запрос на 20% заряда).
+// Вкладки Safari и Chrome могут ограничивать rAF до 30 Гц в энергосбережении.
+// Замеряем интервалы после запуска, при возврате и периодически, пока вкладка
+// видна. В установленном приложении и на Android такая частота встречается
+// и без энергосбережения, поэтому там браузер сам выбирает частоту анимаций.
 //
 // Класс `power-save` на <html> и onPowerSaveChange гасят то, что крутится всё
 // время, пока играет музыка: WebGL-фон главной встаёт на статичный кадр,
@@ -15,7 +13,7 @@
 // кадров (главный поток стабильно занят), — ему облегчение тоже на пользу.
 
 import { diag } from './playerDiag'
-import { isAndroid } from '../services/navigation'
+import { isAndroid, isStandalone } from '../services/navigation'
 
 const CLASS_NAME = 'power-save'
 // Результат на сессию вкладки, как детект GPU (utils/gpu.js): перезагрузка
@@ -91,10 +89,7 @@ function sample() {
     sampling = false
     const capped = intervals.filter((ms) => ms >= CAPPED_MIN_MS && ms <= CAPPED_MAX_MS).length
     const fast = intervals.filter((ms) => ms < FAST_FRAME_MS).length
-    // На Android с адаптивными экранами (Vivo, Xiaomi, Samsung) развёртка в
-    // покое падает до 30 Гц динамически — это нормальная работа дисплея,
-    // а не системный режим энергосбережения. Не считаем rAF30 режимом энергосбережения на Android.
-    if (!isAndroid && capped >= intervals.length * CAPPED_SHARE) setActive(true, 'raf30')
+    if (capped >= intervals.length * CAPPED_SHARE) setActive(true, 'raf30')
     else if (fast >= intervals.length * FAST_SHARE) setActive(false, 'raf')
   }
   requestAnimationFrame(tick)
@@ -114,6 +109,14 @@ export function onPowerSaveChange(cb) {
 export function installPowerSaveWatch() {
   if (installed || typeof window === 'undefined') return
   installed = true
+  if (isStandalone || isAndroid) {
+    try {
+      sessionStorage.removeItem(CACHE_KEY)
+    } catch {
+      // Хранилище может быть недоступно.
+    }
+    return
+  }
   // До первого рендера, как класс no-gpu.
   if (readCached()) {
     active = true

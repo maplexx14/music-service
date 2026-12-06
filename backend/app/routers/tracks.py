@@ -131,10 +131,8 @@ def get_tracks(
 # оно идёт через наш прокси. Поэтому http(s)-обложки отдаются через тот же
 # origin, что и приложение: /api/tracks/cover-proxy?url=….
 #
-# Fetch идёт через метаданный прокси (soundcloud.soundcloud_proxy — см.
-# комментарий там о том, почему именно он, а не платный stream-прокси),
-# результат кэшируется в Redis на сутки: обложка — маленький иммутабельный
-# файл, а список/флоу показывают один и тот же URL многими страницами.
+# Fetch идёт через метаданный прокси, если настроен. При сбое прокси пробуем
+# сам CDN напрямую. Успешный результат кэшируется в Redis на сутки.
 #
 # Роут обязан стоять ВЫШЕ /{track_id}: FastAPI матчит пути по порядку
 # объявления, иначе "cover-proxy" уходит в track_id как строка → 422.
@@ -222,14 +220,12 @@ def _is_allowed_cover_url(url: str) -> bool:
 _cover_http: Optional[httpx.AsyncClient] = None
 _cover_http_proxy: Optional[str] = None
 _cover_http_lock = asyncio.Lock()
+_cover_direct_http: Optional[httpx.AsyncClient] = None
 
 
-async def _get_cover_http() -> httpx.AsyncClient:
+async def _get_cover_http(proxy: Optional[str]) -> httpx.AsyncClient:
     global _cover_http, _cover_http_proxy
 
-    from app.routers.soundcloud import soundcloud_proxy
-
-    proxy = soundcloud_proxy()
     proxy_key = proxy or ""
     if _cover_http is not None and _cover_http_proxy == proxy_key:
         return _cover_http
@@ -257,6 +253,28 @@ async def _get_cover_http() -> httpx.AsyncClient:
     return _cover_http
 
 
+def _get_direct_cover_http() -> httpx.AsyncClient:
+    global _cover_direct_http
+
+    if _cover_direct_http is None:
+        _cover_direct_http = httpx.AsyncClient(
+            timeout=httpx.Timeout(_COVER_READ_TIMEOUT, connect=_COVER_CONNECT_TIMEOUT),
+            follow_redirects=True,
+            trust_env=False,
+        )
+    return _cover_direct_http
+
+
+async def _request_cover(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    resp = await client.get(url)
+    for fallback in _ytimg_fallbacks(url) if resp.status_code == 404 else ():
+        resp = await client.get(fallback)
+        if resp.status_code != 404:
+            break
+    resp.raise_for_status()
+    return resp
+
+
 # Single-flight: стартовая загрузка страницы — залп из десятков обложек, и до
 # прогрева Redis-кэша каждая дёргала CDN отдельно (плюс параллельный запрос
 # извлечения цвета темы). Одна задача на cache_key: конкурентные запросы
@@ -270,14 +288,21 @@ async def _fetch_cover_to_cache(url: str, cache_key: str) -> Response:
     Выполняется единой задачей на cache_key (см. _cover_inflight): все
     конкурентные запросы того же URL await'ят её вместо параллельного fetch.
     """
+    from app.routers.soundcloud import soundcloud_proxy
+
+    proxy = soundcloud_proxy()
     try:
-        client = await _get_cover_http()
-        resp = await client.get(url)
-        for fallback in _ytimg_fallbacks(url) if resp.status_code == 404 else ():
-            resp = await client.get(fallback)
-            if resp.status_code != 404:
-                break
-        resp.raise_for_status()
+        try:
+            resp = await _request_cover(await _get_cover_http(proxy), url)
+        except httpx.RequestError:
+            if not proxy:
+                raise
+            resp = await _request_cover(_get_direct_cover_http(), url)
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if not proxy or (code < 500 and code not in (403, 407, 408, 429)):
+                raise
+            resp = await _request_cover(_get_direct_cover_http(), url)
         body = resp.content
         if len(body) > _COVER_PROXY_MAX_BYTES:
             raise ValueError("cover too large")

@@ -74,6 +74,30 @@ def test_failed_fetch_502_and_negative_cache(client):
     mocked.assert_not_called()
 
 
+@pytest.mark.parametrize("status", [None, 502])
+def test_proxy_failure_retries_direct_and_caches_cover(client, status):
+    url = f"https://i1.sndcdn.com/artworks-{uuid.uuid4().hex}-t300x300.jpg"
+    calls = []
+
+    async def get(http_client, target, **kwargs):
+        calls.append((http_client, target))
+        if http_client is tracks._cover_direct_http:
+            return _ok_response()
+        if status is None:
+            raise httpx.ConnectTimeout("proxy timed out")
+        return httpx.Response(status, request=httpx.Request("GET", target))
+
+    with patch("app.routers.soundcloud.soundcloud_proxy", return_value="http://proxy.example"), patch.object(
+        httpx.AsyncClient, "get", get
+    ):
+        first = client.get("/api/tracks/cover-proxy", params={"url": url})
+        second = client.get("/api/tracks/cover-proxy", params={"url": url})
+
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content == b"\xff\xd8fakejpeg"
+    assert calls == [(tracks._cover_http, url), (tracks._cover_direct_http, url)]
+
+
 def test_oversized_cover_rejected(client):
     url = "https://i.ytimg.com/vi/big/hqdefault.jpg"
     req = httpx.Request("GET", url)

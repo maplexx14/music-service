@@ -4,10 +4,11 @@ import test from 'node:test'
 import vm from 'node:vm'
 import { transform } from 'esbuild'
 
-const [playerSource, engineSource, recoverySource, androidSource, bridgeSource] = await Promise.all([
+const [playerSource, engineSource, recoverySource, trackSource, androidSource, bridgeSource] = await Promise.all([
   readFile(new URL('../src/components/Player.jsx', import.meta.url), 'utf8'),
   readFile(new URL('../src/services/audioEngine.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/services/playbackRecovery.js', import.meta.url), 'utf8'),
+  readFile(new URL('../src/services/trackSource.js', import.meta.url), 'utf8'),
   readFile(new URL('../src/services/androidApp.js', import.meta.url), 'utf8'),
   readFile(new URL('../../android/app/src/main/assets/bridge.js', import.meta.url), 'utf8'),
 ])
@@ -16,7 +17,9 @@ const noop = () => {}
 
 // Run the real Player effects, audio engine and APK bridge with controllable
 // media events. UI imports are stubs; no browser or device is needed.
-async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = false, trackIds = [1, 2, 3, 4] } = {}) {
+async function mountPlayer({
+  apk = true, ios = false, desktop = false, legacy = false, trackIds = [1, 2, 3, 4], streamUrl, fetch,
+} = {}) {
   let now = 0
   let dirty = true
   let hookIndex = 0
@@ -87,6 +90,7 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
     }
     resetLoad() {
       this.readyState = 0
+      this.error = null
       this.currentTime = 0
       this.duration = NaN
       this.paused = true
@@ -128,7 +132,7 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
       this.emit('ended')
     }
   }
-  const queue = trackIds.map((id) => ({ id, title: `Track ${id}`, duration: 180 }))
+  const queue = trackIds.map((id) => ({ id, title: `Track ${id}`, duration: 180, stream_url: streamUrl?.(id) }))
   const state = {
     currentTrack: queue[0], queue, isPlaying: true, volume: 1, duration: 180, currentTime: 0,
     likedTrackIds: [], dislikedTrackIds: [], pendingLikeKeys: [],
@@ -185,7 +189,7 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
     },
   }
   const context = vm.createContext({
-    window, document, navigator, Audio, URL, Blob, console,
+    window, document, navigator, Audio, URL, Blob, AbortController, fetch, console,
     performance: { now: () => now },
     Date: class extends Date { static now() { return now } },
     setTimeout: schedule, setInterval: schedule,
@@ -200,6 +204,7 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
     '../services/connectivity': { isOffline: () => navigator.onLine === false },
     './connectivity': { isOffline: () => navigator.onLine === false },
     '../store/authStore': { useAuthStore: (selector) => selector({ user: null }) },
+    '../store/toastStore': { toast: { error: noop } },
     '../hooks/useTrackCarousel': { useTrackCarousel: () => ({ handlers: {}, swipedRef: { current: false } }) },
     '../hooks/useLyrics': { useLyrics: () => ({ syncedLines: [], plainText: '' }) },
     '../utils/media': { resolveCoverUrl: () => '', preloadCover: async () => {} },
@@ -207,15 +212,8 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
     '../utils/playerDiag': { snapshotAudio: () => ({}), playWithDiag: (audio) => audio.play() },
     '../services/playerPersist': { takeRestorePosition: () => 0 },
     '../services/api': { default: { post: async () => ({ data: {} }) } },
-    '../config': { API_URL: '/api', SERVER_URL: window.location.origin },    // Прогрев резолвит адрес через эти два модуля: сначала скачанная копия,
-    // иначе онлайновый URL. Без заглушек priming получал undefined и молчал.
-    '../services/trackSource': {
-      onlineTrackUrl: (track) => {
-        if (!track) return undefined
-        if (track.stream_url) return track.stream_url
-        return track.id ? `/api/tracks/${track.id}/stream` : undefined
-      },
-    },
+    '../config': { API_URL: '/api', SERVER_URL: window.location.origin },
+    '../utils/identifiers': { isUuid: () => false },
     '../services/offlineTracks': {
       offlineAudioUrl: () => null,
       // Стабильный объект: новый на каждый вызов превращал эффекты в цикл.
@@ -233,7 +231,11 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
   const cached = new Map()
   async function link(name) {
     if (cached.has(name)) return cached.get(name)
-    const source = name === '../services/audioEngine' ? engineSource : name === '../services/playbackRecovery' ? recoverySource : name === '../services/androidApp' ? androidSource : null
+    const source = name === '../services/audioEngine' ? engineSource
+      : name === '../services/playbackRecovery' ? recoverySource
+      : name === '../services/trackSource' ? trackSource
+      : name === '../services/androidApp' ? androidSource
+      : null
     const exportNames = new Set([...(importNames.get(name) || []), ...Object.keys(overrides[name] || {})])
     const exports = Object.fromEntries([...exportNames].map((key) => [key, noop]))
     Object.assign(exports, overrides[name])
@@ -262,6 +264,15 @@ async function mountPlayer({ apk = true, ios = false, desktop = false, legacy = 
   return {
     state, messages, document, window, navigator, engine, actions, flush,
     elapse: (ms) => { now += ms },
+    fireTimeout: (delay) => {
+      const entry = [...timers].find(([, timer]) => timer.delay === delay)
+      assert.ok(entry, `No timer scheduled for ${delay} ms`)
+      const [id, timer] = entry
+      now += delay
+      timers.delete(id)
+      timer.callback()
+      flush()
+    },
     watchdog: () => {
       for (const timer of [...timers.values()]) if (timer.delay === 3000) timer.callback()
       flush()
@@ -385,6 +396,69 @@ test('APK recovers a stalled background load without reopening the activity', as
   assert.equal(audio.paused, false)
   audio.start()
   assert.equal(app.window.__boltAndroid, true)
+  app.cleanup()
+})
+
+test('a successful probe after a media error retries the original format and eventually skips', async () => {
+  const probes = []
+  const app = await mountPlayer({
+    apk: false,
+    ios: true,
+    streamUrl: (id) => `/api/ytdlp/stream/track${id}?fmt=adts&quality=low`,
+    fetch: async (url) => {
+      probes.push(url)
+      return { status: 206 }
+    },
+  })
+  const audio = app.engine.getActive()
+  const fail = () => {
+    audio.error = { code: 3 }
+    audio.emit('error')
+  }
+
+  fail()
+  fail()
+  await new Promise(setImmediate)
+  assert.equal(probes.length, 1)
+  app.fireTimeout(900)
+  const retryUrl = new URL(audio.src)
+  assert.equal(retryUrl.pathname, '/api/ytdlp/stream/track1')
+  assert.equal(retryUrl.searchParams.has('fmt'), false)
+  assert.equal(retryUrl.searchParams.has('quality'), false)
+  assert.equal(retryUrl.searchParams.has('_media_retry'), true)
+
+  audio.emit('canplay')
+  fail()
+  await new Promise(setImmediate)
+  app.fireTimeout(1800)
+  audio.emit('canplay')
+  fail()
+  app.flush()
+  assert.equal(probes.length, 2)
+  assert.equal(app.state.currentTrack.id, 2)
+  assert.equal(new URL(app.engine.getActive().src).pathname, '/api/ytdlp/stream/track2')
+  app.cleanup()
+})
+
+test('changing tracks aborts a pending media probe before it can skip the new track', async () => {
+  let finishProbe
+  let probeSignal
+  const app = await mountPlayer({
+    apk: false,
+    fetch: (_url, { signal }) => {
+      probeSignal = signal
+      return new Promise((resolve) => { finishProbe = resolve })
+    },
+  })
+  const audio = app.engine.getActive()
+  audio.error = { code: 4 }
+  audio.emit('error')
+  app.actions.get('nexttrack')()
+  app.flush()
+  assert.equal(probeSignal.aborted, true)
+  finishProbe({ status: 404 })
+  await new Promise(setImmediate)
+  assert.equal(app.state.currentTrack.id, 2)
   app.cleanup()
 })
 

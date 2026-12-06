@@ -14,3 +14,18 @@ export function onlineTrackUrl(track) {
   if (track.file_path) return `${SERVER_URL}${track.file_path.startsWith('/') ? '' : '/'}${track.file_path}`
   return undefined
 }
+
+export function retryTrackUrl(source, useOriginalFormat) {
+  const url = new URL(source)
+  const api = new URL(API_URL, window.location.href)
+  if (url.origin !== api.origin || !url.pathname.startsWith(api.pathname.replace(/\/$/, '') + '/')) {
+    return source
+  }
+
+  if (useOriginalFormat) {
+    if (url.searchParams.get('fmt') === 'adts') url.searchParams.delete('fmt')
+    if (url.searchParams.get('quality') === 'low') url.searchParams.delete('quality')
+  }
+  url.searchParams.set('_media_retry', String(Date.now()))
+  return url.href
+}

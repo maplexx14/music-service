@@ -1,5 +1,5 @@
 import { getTrackDbId } from '../utils/identifiers'
-import { onlineTrackUrl } from '../services/trackSource'
+import { onlineTrackUrl, retryTrackUrl } from '../services/trackSource'
 import { offlineAudioUrl, useOfflineTracks } from '../services/offlineTracks'
 import { isOffline } from '../services/connectivity'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -72,6 +72,15 @@ const PROBE_TIMEOUT_MS = 6000
 // Трек стартовал заново, снова не успевал — и так до «не удалось
 // воспроизвести». Ждём дольше; мёртвый URL всё равно ловится событием error.
 const EXTERNAL_START_STALL_MS = 25000
+
+function cancelAudioRetry(ref) {
+  const retry = ref.current
+  if (!retry) return
+  ref.current = null
+  clearTimeout(retry.timer)
+  retry.controller?.abort()
+}
+
 // За сколько секунд до конца трека начинать прогрев следующего во второй
 // <audio>, если текущий ещё не докачан целиком. Запас должен покрывать
 // холодный резолв на бэке (yt-dlp — единицы секунд) плюс загрузку первых
@@ -471,24 +480,16 @@ function PlayerInner() {
 
   const lastRecordedTrackIdRef = useRef(null)
   const recommendationImpressionRef = useRef(null)
-  // Токен актуальности источника (см. эффект ниже) — защита от того,
-  // что устаревший (для уже пропущенного трека) fetch применит свой результат
-  // позже, чем актуальный.
-  const resolveTokenRef = useRef({})
-  // Счётчик тихих ретраев текущего трека и хендл отложенного повтора —
-  // при ошибке внешнего трека не скипаем сразу, а даём 1-2 попытки.
+  // Один проверочный запрос или таймер повтора на текущий источник.
   const retryCountRef = useRef(0)
-  const retryTimeoutRef = useRef(null)
+  const audioRetryRef = useRef(null)
   // «Беззвучный старт»: трек, начавший играть в скрытой вкладке, может идти
   // без звука (конвейер работает, currentTime тикает, аудиовыход не
   // подключён) — из JS это состояние НЕ детектируется. Лечит seek. Флаг
   // помечает рискованный старт; nudge-ref — один авто-seek на трек.
   const silentStartRiskRef = useRef(false)
   const bgNudgeForRef = useRef(null)
-  // Кап перезапусков зависшей загрузки по событиям stalled/suspend: каждый
-  // kick качает трек с нуля — на честно медленной сети бесконечные рестарты
-  // сделали бы только хуже. Сбрасывается на 'playing' и на смене трека.
-  const stallKickCountRef = useRef(0)
+  const startupNudgedRef = useRef(false)
   // Момент последней паузы активного элемента (0 — играет). По нему ▶ на
   // системном виджете решает, нужна ли перезагрузка (LONG_PAUSE_RELOAD_MS).
   const pausedAtRef = useRef(0)
@@ -832,6 +833,11 @@ function PlayerInner() {
     let lastTickSecond = -1
     const updateTime = () => {
       if (!isLive()) return
+      if ((retryCountRef.current || audioRetryRef.current) &&
+          audio.currentTime >= 1 && !audio.seeking && !audio.paused && !audio.error) {
+        retryCountRef.current = 0
+        cancelAudioRetry(audioRetryRef)
+      }
       maybeRecordPlay(audio)
       const sec = Math.floor(audio.currentTime)
       if (sec === lastTickSecond) return
@@ -906,10 +912,11 @@ function PlayerInner() {
     }
     const isStalledStart = () =>
       !recovery?.isRestoring() &&
-      !audio.paused &&
-      audio.currentTime === 0 &&
+      (!audio.paused || audio.networkState === audio.NETWORK_LOADING) &&
+      (audio.currentTime === 0 || (startupNudgedRef.current && audio.currentTime < 0.05)) &&
       Date.now() - lastProgressAt > stallGraceMs()
     const kickStalled = () => {
+      if (audioRetryRef.current) return
       // Микро-seek лечит замерший конвейер в Chromium, но в WebKit он его
       // ЛОМАЕТ — ровно как описано в handlePlaying ниже: перемотка по свежему
       // потоку (Opus/WebM от yt-dlp, без индекса перемотки) заставляет
@@ -922,7 +929,9 @@ function PlayerInner() {
         syncSystemPlaybackState('paused')
         return
       }
-      if (audio.readyState >= audio.HAVE_CURRENT_DATA) {
+      if (audio.readyState >= audio.HAVE_CURRENT_DATA && !audio.paused && !startupNudgedRef.current) {
+        startupNudgedRef.current = true
+        noteProgress()
         try {
           audio.currentTime = 0.01
         } catch {
@@ -941,10 +950,7 @@ function PlayerInner() {
         syncSystemPlaybackState('paused')
         return
       }
-      // WebView в APK разрешает play() без жеста. Фоновый сервис держит
-      // процесс на время загрузки, поэтому зависший запрос можно перезапустить.
-      audio.load()
-      playWithDiag(audio, 'kickStalled:load')
+      audioErrorRef.current?.({ stalled: true })
     }
     // Вкладка снова видима — догоняем прогресс-бар и возобновляем воспроизведение,
     // если должно было играть. На мобильных браузерах audio может быть приостановлен
@@ -1024,13 +1030,10 @@ function PlayerInner() {
       if (!isLive()) return
       if (!usePlayerStore.getState().isPlaying) return
       if (!isStalledStart()) return
-      if (stallKickCountRef.current >= 3) return // дальше — вотчдог/пользователь
-      stallKickCountRef.current += 1
       kickStalled()
     }
     const handlePlaying = () => {
       if (!isLive()) return
-      stallKickCountRef.current = 0
       syncSystemPlaybackState('playing')
       // Старт в скрытой вкладке — риск беззвучного воспроизведения.
       // Сразу пробуем авто-seek (то же, что ручной тык в прогресс-бар):
@@ -1106,7 +1109,7 @@ function PlayerInner() {
       // Естественные переходы (ended) не страдали: у доигравшего трека
       // progress приходил незадолго до конца, lastProgressAt был свежий.
       noteProgress()
-      stallKickCountRef.current = 0
+      startupNudgedRef.current = false
     }
     const handleEnded = () => {
       // Доигравший СТАРЫЙ элемент (его оставили заряженным на «предыдущий
@@ -1195,13 +1198,12 @@ function PlayerInner() {
       if (!isLive()) return
       if (recovery?.tick()) return
       const { isPlaying: playing } = usePlayerStore.getState()
-      if (!playing || !audio.src || audio.ended) {
+      if (!playing || !audio.src || audio.ended || audioRetryRef.current) {
         stalledTicks = 0
         return
       }
-      if (audio.paused && audio.currentTime === 0) {
-        stalledTicks = 0
-        playWithDiag(audio, 'watchdog:retry')
+      if (audio.error) {
+        audioErrorRef.current?.()
         return
       }
       if (isStalledStart()) {
@@ -1212,6 +1214,7 @@ function PlayerInner() {
         }
       } else {
         stalledTicks = 0
+        if (audio.paused && audio.currentTime === 0) playWithDiag(audio, 'watchdog:retry')
       }
     }, 3000)
 
@@ -1222,16 +1225,13 @@ function PlayerInner() {
     // currentTrack и пересоздаётся каждый рендер, а этот эффект
     // переподписывается заметно реже — прямая ссылка застревала бы на треке,
     // который был текущим в момент подписки.
-    const handleElementError = (event) => {
+    const handleElementError = () => {
       if (!isLive()) return
-      audioErrorRef.current?.(event)
+      audioErrorRef.current?.()
     }
     const handleSourceCanPlay = () => {
       if (!isLive()) return
-      // Раз дошли до canplay — источник рабочий, ретраи для этой сессии
-      // трека больше не нужны, скрываем спиннер.
-      retryCountRef.current = 0
-      setIsBuffering(false)
+      if (!audioRetryRef.current) setIsBuffering(false)
       if (usePlayerStore.getState().isPlaying && audio.paused) {
         playWithDiag(audio, 'listener:canplay')
       }
@@ -1355,7 +1355,7 @@ function PlayerInner() {
     // подмены (currentTime у нового элемента как раз ноль) — вотчдог принял бы
     // нормальный старт за стойл и дёрнул kickStalled на живом треке.
     noteProgress()
-    stallKickCountRef.current = 0
+    startupNudgedRef.current = false
     updateDuration()
     syncPositionState()
 
@@ -1403,12 +1403,14 @@ function PlayerInner() {
   // имеет HTTP Range/Content-Range, поэтому iOS считает его неперематываемым и
   // отключает системную шкалу времени и часть remote-команд.
   useEffect(() => {
-    resolveTokenRef.current = {}
-    setAudioSource({
-      trackId: currentTrack?.id ?? null,
-      url: resolveRawUrl(currentTrack, isExternalTrack),
-    })
-  }, [currentTrack, isExternalTrack, offlineReady])
+    const trackId = currentTrack?.id ?? null
+    const url = resolveRawUrl(currentTrack)
+    setAudioSource((previous) =>
+      previous?.trackId === trackId && sameStream(previous.retryOf, url)
+        ? previous
+        : { trackId, url }
+    )
+  }, [currentTrack, offlineReady])
 
   // src на <audio> ставим императивно и ТОЛЬКО при реальном изменении, а не
   // JSX-атрибутом. Причина: handleEnded и хендлеры системного виджета
@@ -1440,6 +1442,7 @@ function PlayerInner() {
     // подхватит следующий трек.
     const srcChanged = audio.src !== abs && !sameStream(audio.src, abs)
     if (srcChanged) {
+      cancelAudioRetry(audioRetryRef)
       // Активный элемент начинает загрузку с нуля — handoff прошлой подмены
       // (если он ещё идёт) больше не про этот элемент, см. dropHandoff.
       dropHandoff()
@@ -1856,24 +1859,19 @@ function PlayerInner() {
 
   // Reload audio when track changes
   useEffect(() => {
+    cancelAudioRetry(audioRetryRef)
+    retryCountRef.current = 0
+    startupNudgedRef.current = false
+    setIsBuffering(false)
     const audio = audioRef.current
     if (!audio || !currentTrack) return
 
-    // Новый трек — сбрасываем счётчик ретраев и отменяем висящий отложенный
-    // повтор от предыдущего трека.
-    retryCountRef.current = 0
-    stallKickCountRef.current = 0
     // Трек сменился — отложенный переход (если он был) больше не актуален:
     // он относился к предыдущей позиции в очереди. Вместе с ним отпускаем и
     // мост аудиосессии, иначе тишина осталась бы играть вечно.
     pendingAdvanceRef.current = false
     endSoftPause(softPausedElRef, { pause: false })
     engine.releaseSession()
-    if (retryTimeoutRef.current) {
-      clearTimeout(retryTimeoutRef.current)
-      retryTimeoutRef.current = null
-    }
-    setIsBuffering(false)
 
     // Очередь могла перестроиться (пользователь выбрал другой список/трек), и
     // заряженный в движке трек больше не следующий. Такой прогрев не только
@@ -1899,9 +1897,7 @@ function PlayerInner() {
   // Отменяем висящий ретрай при размонтировании.
   useEffect(() => {
     return () => {
-      if (retryTimeoutRef.current) {
-        clearTimeout(retryTimeoutRef.current)
-      }
+      cancelAudioRetry(audioRetryRef)
       clearTimeout(swapVerifyTimerRef.current)
       clearTimeout(swapReleaseTimerRef.current)
       clearTimeout(heavyCoverTimerRef.current)
@@ -2003,6 +1999,8 @@ function PlayerInner() {
         playWithDiag(audio, 'effect:isPlaying')
       }
     } else {
+      cancelAudioRetry(audioRetryRef)
+      setIsBuffering(false)
       // Мягкую паузу (см. handlers.pause) настоящей не заменяем.
       if (softPausedElRef.current !== audio) audio.pause()
       // Пауза из интерфейса — такой же явный отказ, как ⏸ на виджете (см.
@@ -2602,22 +2600,25 @@ function PlayerInner() {
     })
   }
 
-  // Ошибка <audio> у внешнего трека: только подтверждённый бэком 404 означает,
-  // что трек действительно недоступен. 503/сетевой обрыв/таймаут CDN и ошибка
-  // декодирования не должны показываться пользователю как «трек недоступен».
-  // Для временных сбоев даём MAX_TRACK_RETRIES тихих попыток: перечитываем src через
-  // audio.load(), показывая спиннер, и только когда попытки исчерпаны —
-  // сдаёмся и переходим к следующему треку.
-  const handleAudioError = () => {
+  const handleAudioError = async ({ stalled = false } = {}) => {
     const audio = audioRef.current
     const trackAtError = currentTrack
-    console.error('Audio element error:', audio?.error)
-    console.error('Track:', trackAtError)
-    console.error('Audio src:', audio?.src)
+    const atError = usePlayerStore.getState()
+    const source = audio?.src
+    if (!source || !trackAtError || !atError.isPlaying ||
+        atError.currentTrack?.id !== trackAtError.id || audioRetryRef.current) return
 
-    if (!audio?.src) return
+    const retry = { controller: null, timer: null }
+    audioRetryRef.current = retry
+    const stillCurrent = () => {
+      const state = usePlayerStore.getState()
+      return audioRetryRef.current === retry && engine.getActive() === audio && audio.src === source &&
+        state.isPlaying && state.currentTrack?.id === trackAtError.id &&
+        state.currentIndex === atError.currentIndex && state.playContext === atError.playContext
+    }
 
     const giveUp = (unavailable = false) => {
+      cancelAudioRetry(audioRetryRef)
       setIsBuffering(false)
       toast.error(
         unavailable
@@ -2627,68 +2628,53 @@ function PlayerInner() {
       nextTrack('error')
     }
 
-    if (retryCountRef.current >= MAX_TRACK_RETRIES) {
-      giveUp()
+    if (retryCountRef.current >= MAX_TRACK_RETRIES) return giveUp()
+    setIsBuffering(true)
+
+    let status
+    if (!stalled) {
+      // Range нужен только для отличия 404 от временного сбоя. При зависании
+      // без ошибки не открываем ещё один запрос к тому же потоку.
+      retry.controller = new AbortController()
+      retry.timer = setTimeout(() => retry.controller.abort(), PROBE_TIMEOUT_MS)
+      try {
+        const response = await fetch(source, {
+          headers: { Range: 'bytes=0-1' },
+          signal: retry.controller.signal,
+        })
+        status = response.status
+        response.body?.cancel().catch(() => {})
+      } catch {
+        // Сетевой отказ или таймаут допускает повтор.
+      } finally {
+        clearTimeout(retry.timer)
+      }
+    }
+
+    if (!stillCurrent()) {
+      if (audioRetryRef.current === retry) cancelAudioRetry(audioRetryRef)
       return
     }
+    if (status === 404) return giveUp(true)
 
-    // Быстрый пробный запрос — если бэк прямо сейчас отвечает 404 (трек
-    // окончательно недоступен), ретраить бессмысленно, скипаем сразу вместо
-    // того чтобы жечь все попытки на заведомо мёртвый трек. Range 0-1 вместо
-    // HEAD: /stream/ отдаёт StreamingResponse, а у неё нет автоматического
-    // укорачивания тела под HEAD, так что HEAD рискует утянуть весь файл.
-    const scheduleRetry = () => {
-      retryCountRef.current += 1
-      setIsBuffering(true)
-      retryTimeoutRef.current = setTimeout(() => {
-        // Трек могли сменить, пока ждали — не трогаем уже неактуальный <audio>.
-        if (usePlayerStore.getState().currentTrack?.id !== trackAtError?.id) return
-        const el = audioRef.current
-        if (!el) return
-        // Повтор с новым URL обходит закэшированный сетевой ответ и заставляет
-        // backend заново разрешить временный URL внешнего провайдера.
-        const rawRetryUrl = resolveRawUrl(trackAtError, isExternalTrack)
-        if (rawRetryUrl) {
-          const retryUrl = new URL(rawRetryUrl, window.location.href)
-          if (!offlineAudioUrl(trackAtError)) retryUrl.searchParams.set('_media_retry', String(Date.now()))
-          setAudioSource({ trackId: trackAtError?.id ?? null, url: retryUrl.href })
-        } else {
-          el.load()
-        }
-      }, RETRY_DELAY_MS * retryCountRef.current)
+    // Ответ 2xx на Range подтверждает наличие байтов, но декодировать их
+    // браузер уже не смог. На нашем API повторяем с исходным форматом.
+    const attempt = ++retryCountRef.current
+    const useOriginalFormat = (status >= 200 && status < 300) || (stalled && attempt === MAX_TRACK_RETRIES)
+    const retrySource = () => {
+      const shouldRetry = stillCurrent()
+      if (audioRetryRef.current === retry) cancelAudioRetry(audioRetryRef)
+      if (!shouldRetry) return
+      const url = stalled && !useOriginalFormat ? source : retryTrackUrl(source, useOriginalFormat)
+      if (url === source) {
+        audio.load()
+        playWithDiag(audio, 'error:retry')
+      } else {
+        setAudioSource({ trackId: trackAtError.id, url, retryOf: resolveRawUrl(trackAtError) })
+      }
     }
-
-    // Проба живёт до PROBE_TIMEOUT_MS. Если за это время пользователь переключил
-    // трек, её вердикт относится к прошлому: giveUp() промотал бы уже новый,
-    // исправно играющий трек.
-    const stillCurrent = () =>
-      usePlayerStore.getState().currentTrack?.id === trackAtError?.id && audioRef.current === audio
-
-    const controller = new AbortController()
-    const probeTimer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
-    fetch(audio.src, { headers: { Range: 'bytes=0-1' }, signal: controller.signal })
-      .then((res) => {
-        clearTimeout(probeTimer)
-        res.body?.cancel().catch(() => {})
-        if (!stillCurrent()) return
-        if (res.status === 404) {
-          giveUp(true)
-          return
-        }
-        // 2xx/3xx: URL живой, бэкенд отвечает валидным аудио.
-        // НЕ делаем retry — он убьёт текущий <audio> load и создаст
-        // бесконечный цикл: probe OK → retry → new src → error → probe OK → ...
-        if (res.status < 400) return
-        // 4xx/5xx: CDN URL мог протухнуть или сервер упал —
-        // новый URL может восстановить поток.
-        scheduleRetry()
-      })
-      .catch(() => {
-        clearTimeout(probeTimer)
-        if (!stillCurrent()) return
-        // Запрос не прошёл (сеть/CORS/таймаут) — пробуем с другим URL.
-        scheduleRetry()
-      })
+    if (stalled) retrySource()
+    else retry.timer = setTimeout(retrySource, RETRY_DELAY_MS * attempt)
   }
   audioErrorRef.current = handleAudioError
 
