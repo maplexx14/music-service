@@ -493,6 +493,84 @@
   color: var(--text-secondary);
 }
 
+.search-recents-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.search-recents-header h2 {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+
+.search-recents button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.search-recents-header button {
+  min-height: 44px;
+}
+
+.search-recents-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.search-recents-list li {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+
+.search-recents-list li:hover {
+  background: var(--surface-1);
+}
+
+.search-recents .search-recent-query {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  padding: 12px;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.search-recent-query svg {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.search-recent-query span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-recent-remove {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+}
+
+.search-recents button:focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
 .search-placeholder h2 {
   font-size: var(--text-2xl);
   font-weight: 600;

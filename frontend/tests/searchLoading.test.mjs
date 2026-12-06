@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import { transform } from 'esbuild'
 import { createStore } from 'zustand/vanilla'
 import { icons } from './helpers/icons.mjs'
+import { parseMusicLink, linkPagePath } from '../src/utils/musicLinks.js'
 
 const compile = async (path, loader) => {
   const source = await readFile(new URL(`../src/${path}`, import.meta.url), 'utf8')
@@ -101,7 +102,7 @@ async function mountSearch(initial = {}, props = {}) {
     '../utils/media': { resolveCoverUrl: (url) => url, handleCoverError: noop },
     '../utils/artists': { artistPath: (name) => `/artists/${name}` },
     '../utils/format': { formatDuration: () => '' },
-    '../utils/musicLinks': { parseMusicLink: () => null, linkPagePath: noop },
+    '../utils/musicLinks': { parseMusicLink, linkPagePath },
   }
   const searchParams = new URLSearchParams()
   for (const component of ['Spinner', 'ArtistLink', 'Carousel', 'SourceIcon', 'SearchTrackTable']) {
@@ -162,6 +163,41 @@ async function mountSearch(initial = {}, props = {}) {
     },
   }
 }
+
+test('recent queries repeat searches, deduplicate, remove and clear independently of results', async () => {
+  const app = await mountSearch({ query: '' })
+  for (let i = 0; i < 12; i++) app.state().rememberQuery(`Query ${i}`)
+  app.state().rememberQuery('  QUERY 5  ')
+  assert.equal(app.state().recentQueries.length, 10)
+  assert.equal(app.state().recentQueries[0], 'QUERY 5')
+  assert.equal(app.state().recentQueries.filter((q) => q.toLowerCase() === 'query 5').length, 1)
+  app.state().clearSearch()
+  await app.settle()
+  assert.equal(app.hasClass('search-recents'), true)
+  app.nodes((node) => node.props?.className === 'search-recent-query')[0].props.onClick()
+  await app.settle()
+  assert.equal(app.state().query, 'QUERY 5')
+  app.state().removeRecentQuery('QUERY 5')
+  assert.equal(app.state().recentQueries.includes('QUERY 5'), false)
+  app.state().clearRecentQueries()
+  assert.equal(app.state().recentQueries.length, 0)
+  app.state().rememberQuery('Private query')
+  app.state().resetSearch()
+  assert.equal(app.state().recentQueries.length, 0)
+})
+
+test('recent queries save after a typing pause and exclude music links and guests', async () => {
+  const app = await mountSearch()
+  assert.equal(app.state().recentQueries.length, 0)
+  await app.start()
+  assert.equal(app.state().recentQueries[0], 'Muse')
+  const guest = await mountSearch({}, { guest: true })
+  await guest.start()
+  assert.equal(guest.state().recentQueries.length, 0)
+  const link = await mountSearch({ query: 'https://open.spotify.com/track/1234567890123456789012' })
+  await link.start()
+  assert.equal(link.state().recentQueries.length, 0)
+})
 
 for (const last of endpoints) {
   test(`all results stay hidden until ${last} finishes last`, async () => {

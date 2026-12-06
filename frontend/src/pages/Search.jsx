@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
-import { Download, MoreHorizontal } from '@/components/icons'
+import { Download, MoreHorizontal, History, X } from '@/components/icons'
 import { usePlayerStore, trackIntentHandlers } from '../store/playerStore'
 import { useSearchStore } from '../store/searchStore'
 import api from '../services/api'
@@ -140,6 +140,10 @@ function Search({ guest = false } = {}) {
   // размонтирует страницу, и локальный useState обнулял запрос вместе с выдачей.
   const query = useSearchStore((state) => state.query)
   const setQuery = useSearchStore((state) => state.setQuery)
+  const recentQueries = useSearchStore((state) => state.recentQueries)
+  const rememberQuery = useSearchStore((state) => state.rememberQuery)
+  const removeRecentQuery = useSearchStore((state) => state.removeRecentQuery)
+  const clearRecentQueries = useSearchStore((state) => state.clearRecentQueries)
   const onlineResults = useSearchStore((state) => state.results)
   const onlineResultsQuery = useSearchStore((state) => state.resultsQuery)
   const offlineData = offlineCollections(offlineState)
@@ -175,6 +179,12 @@ function Search({ guest = false } = {}) {
   // Вставленная ссылка Spotify/Deezer/Яндекса — не запрос, а то, что надо
   // открыть: каталог по ней искать бессмысленно.
   const musicLink = useMemo(() => parseMusicLink(query), [query])
+
+  useEffect(() => {
+    if (guest || !query.trim() || musicLink) return
+    const timer = window.setTimeout(() => rememberQuery(query), 1200)
+    return () => window.clearTimeout(timer)
+  }, [query, musicLink, guest, rememberQuery])
 
   // /search?q=… — сюда Android-оболочка приносит текст из «Поделиться».
   // Ссылку на трек или коллекцию сразу открываем, остальное — запрос.
@@ -607,6 +617,7 @@ function Search({ guest = false } = {}) {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return
+            if (!guest && !musicLink) rememberQuery(query)
             e.currentTarget.blur()
             if (musicLink) navigate(linkPagePath(query))
           }}
@@ -831,7 +842,29 @@ function Search({ guest = false } = {}) {
         </div>
       )}
 
-      {!query && (
+      {!query.trim() && !guest && recentQueries.length > 0 && (
+        <section className="search-recents" aria-labelledby="search-recents-title">
+          <div className="search-recents-header">
+            <h2 id="search-recents-title">Недавние запросы</h2>
+            <button type="button" onClick={clearRecentQueries}>Очистить</button>
+          </div>
+          <ul className="search-recents-list">
+            {recentQueries.map((recent) => (
+              <li key={recent}>
+                <button type="button" className="search-recent-query" onClick={() => { rememberQuery(recent); setQuery(recent) }}>
+                  <History size={20} aria-hidden="true" />
+                  <span>{recent}</span>
+                </button>
+                <button type="button" className="search-recent-remove" aria-label={`Удалить запрос «${recent}»`} onClick={() => removeRecentQuery(recent)}>
+                  <X size={18} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {!query.trim() && (guest || recentQueries.length === 0) && (
         <div className="search-placeholder">
           <h2>Найдите любимую музыку</h2>
           <p>Ищите треки, плейлисты и исполнителей — или вставьте ссылку Spotify, Deezer, Яндекс Музыки</p>

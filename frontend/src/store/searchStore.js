@@ -13,6 +13,7 @@ function restoredSearch() {
   if (!saved || typeof saved.query !== 'string') return {}
   return {
     query: saved.query.slice(0, 2000),
+    recentQueries: Array.isArray(saved.recentQueries) ? [...new Set(saved.recentQueries.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim().slice(0, 2000)))].slice(0, 10) : [],
     filter: ['all', 'top', 'library', 'ytmusic', 'soundcloud', 'deezer', 'spotify'].includes(saved.filter) ? saved.filter : 'all',
     results: saved.results && Array.isArray(saved.results.tracks) && Array.isArray(saved.results.playlists) ? saved.results : emptyResults,
     resultsQuery: typeof saved.resultsQuery === 'string' ? saved.resultsQuery : '',
@@ -29,6 +30,7 @@ function restoredSearch() {
 // результаты — возврат начинался с пустого экрана и повторного поиска.
 const useSearchStore = create((set) => ({
   query: '',
+  recentQueries: [],
   results: emptyResults,
   // Строка, по которой получена results: пока идёт набор, query уже новая, а
   // выдача старая — топ медиатеки считается по её собственному запросу.
@@ -46,6 +48,13 @@ const useSearchStore = create((set) => ({
   filter: 'all',
 
   setQuery: (query) => set({ query }),
+  rememberQuery: (query) => {
+    const value = query.trim().slice(0, 2000)
+    if (!value) return
+    set((state) => ({ recentQueries: [value, ...state.recentQueries.filter((q) => q.toLowerCase() !== value.toLowerCase())].slice(0, 10) }))
+  },
+  removeRecentQuery: (query) => set((state) => ({ recentQueries: state.recentQueries.filter((q) => q !== query) })),
+  clearRecentQueries: () => set({ recentQueries: [] }),
   setFilter: (filter) => set({ filter }),
 
   // Старт нового запроса: внешние секции дорисовываются позже и не должны
@@ -85,6 +94,7 @@ const useSearchStore = create((set) => ({
   resetSearch: () =>
     set({
       query: '',
+      recentQueries: [],
       filter: 'all',
       results: emptyResults,
       resultsQuery: '',
@@ -99,8 +109,8 @@ const useSearchStore = create((set) => ({
 }))
 
 useSearchStore.subscribe((state) => {
-  const { query, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery } = state
-  writeUiSession('search', { version: SEARCH_CACHE_VERSION, query, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery, savedAt: Date.now() })
+  const { query, recentQueries, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery } = state
+  writeUiSession('search', { version: SEARCH_CACHE_VERSION, query, recentQueries, filter, results, resultsQuery, externalTracks, externalPlaylists, providerTracks, artists, cachedQuery, savedAt: Date.now() })
 })
 
 // Стор живёт на уровне модуля и переживает конец сессии — без сброса запрос и
