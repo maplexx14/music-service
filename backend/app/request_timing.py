@@ -6,8 +6,6 @@ import logging
 import os
 import time
 import threading
-import sys
-import traceback
 from collections import defaultdict
 from functools import wraps
 
@@ -32,36 +30,12 @@ class _Spans:
 
 async def monitor_event_loop():
     global loop_lag_ms
-    # The coroutine can only report a stall AFTER it ends. Capture the loop
-    # thread while blocked too, without logging request data or local values.
-    heartbeat = time.perf_counter()
-    loop_thread = threading.get_ident()
-    stopped = threading.Event()
-
-    def watch():
-        reported_at = 0.0
-        while not stopped.wait(0.5):
-            now = time.perf_counter()
-            lag = now - heartbeat
-            if lag < 2 or now - reported_at < 10:
-                continue
-            frame = sys._current_frames().get(loop_thread)
-            if frame is not None:
-                logger.warning("event_loop_blocked_ms=%.0f\n%s", lag * 1000,
-                               "".join(traceback.format_stack(frame, limit=20)))
-                reported_at = now
-
-    threading.Thread(target=watch, name="event-loop-watchdog", daemon=True).start()
-    try:
-        while True:
-            started = time.perf_counter()
-            heartbeat = started
-            await asyncio.sleep(0.5)
-            loop_lag_ms = max(0.0, (time.perf_counter() - started - 0.5) * 1000)
-            if loop_lag_ms >= 200:
-                logger.warning("event_loop_lag_ms=%.0f", loop_lag_ms)
-    finally:
-        stopped.set()
+    while True:
+        started = time.perf_counter()
+        await asyncio.sleep(0.5)
+        loop_lag_ms = max(0.0, (time.perf_counter() - started - 0.5) * 1000)
+        if loop_lag_ms >= 200:
+            logger.warning("event_loop_lag_ms=%.0f", loop_lag_ms)
 
 
 def note_span(name: str, elapsed: float) -> None:

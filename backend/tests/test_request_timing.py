@@ -1,10 +1,8 @@
 import asyncio
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 from app.cache import get_cache, get_cache_async
 from app.request_timing import RequestTimingMiddleware, run_blocking
-from app.request_timing import monitor_event_loop
 
 
 def test_server_timing_includes_sync_cache_and_executor_stages_without_query_values(caplog):
@@ -31,19 +29,3 @@ def test_server_timing_includes_sync_cache_and_executor_stages_without_query_val
         assert f"{name};dur=" in header
     assert "private-query" not in caplog.text
     assert '"path": "/api/search"' in caplog.text
-
-
-def test_watchdog_captures_blocking_stack_before_loop_recovers(caplog):
-    async def main():
-        monitor = asyncio.create_task(monitor_event_loop())
-        await asyncio.sleep(0)
-        try:
-            # Deliberately block this loop, as synchronous disk/Redis I/O did.
-            time.sleep(2.6)
-            assert "event_loop_blocked_ms=" in caplog.text
-            assert "test_request_timing.py" in caplog.text
-        finally:
-            monitor.cancel()
-            await asyncio.gather(monitor, return_exceptions=True)
-
-    asyncio.run(main())

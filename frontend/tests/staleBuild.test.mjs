@@ -19,24 +19,9 @@ function environment(online) {
     window: { caches, location: { reload: () => { reloads++ } }, addEventListener() {} },
     document: {}, setTimeout() {},
   })
-  vm.runInContext(source.replace(/\r\n/g, '\n').replace(/^import .+\n/gm, '').replace(/\bexport /g, '') + '\nthis.reloadForStaleBuild = reloadForStaleBuild; this.isChunkLoadError = isChunkLoadError;', context)
+  vm.runInContext(source.replace(/\r\n/g, '\n').replace(/^import .+\n/gm, '').replace(/\bexport /g, '') + '\nthis.reloadForStaleBuild = reloadForStaleBuild;', context)
   return { context, names, storage, reloads: () => reloads }
 }
-
-test('API network errors do not trigger a document reload', () => {
-  const app = environment(true)
-  for (const message of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.']) {
-    assert.equal(app.context.isChunkLoadError(new Error(message)), false)
-  }
-  for (const message of [
-    'Failed to fetch dynamically imported module: https://boltmusic.lat/assets/Home-old.js',
-    'Importing a module script failed.',
-    'error loading dynamically imported module',
-    'Unable to preload CSS for /assets/Home-old.css',
-  ]) {
-    assert.equal(app.context.isChunkLoadError(new Error(message)), true)
-  }
-})
 
 test('a missing page chunk offline preserves the shell, downloads and current document', async () => {
   const app = environment(false)
