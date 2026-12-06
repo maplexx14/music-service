@@ -495,7 +495,7 @@ function Layout({ renderRoutes }) {
                 onClick={(event) => handleNavClick(event, to)}
               >
                 <span className="mobile-nav-global-icon" aria-hidden="true">
-                  <Icon size={24} strokeWidth={2.25} />
+                  <Icon size={22} strokeWidth={2.25} />
                 </span>
                 <span className="mobile-nav-global-label">{label}</span>
               </Link>

@@ -259,6 +259,7 @@ function Home({ guest = false } = {}) {
   }, [cdDisc])
   const showCdPlayer = cdDisc && showHeroPlayer
   const mobileDeck = mobileHero && showCdPlayer
+  const staticMobileBackdrop = mobileHero && ((!playerRevealed && !isPlaying) || (isIOS && isStandalone))
   // Обложку разбираем и в облегчённом режиме: там фон — сердца (HeroHearts),
   // и они тоже красятся в тон трека. Разбор — один thumb на трек, дёшево.
   const coverColors = useCoverColors(currentCoverUrl)
@@ -617,7 +618,7 @@ function Home({ guest = false } = {}) {
               <div className="hero-solid" />
             ) : liteMode ? (
               <HeroHearts />
-            ) : isSoftwareRendering() || (hasCurrentTrack && isIOS && isStandalone) ? (
+            ) : staticMobileBackdrop || isSoftwareRendering() || (hasCurrentTrack && isIOS && isStandalone) ? (
               <div className="hero-grainient-static" />
             ) : (
               <Suspense fallback={<div className="hero-grainient-static" />}>
@@ -647,9 +648,9 @@ function Home({ guest = false } = {}) {
                   renderScale={0.4}
                   rippleFrom=".home-page .wave-center > button"
                   rippleStrength={1.2}
-                  rippleOnly
+                  rippleOnly={!mobileHero}
                   rippleKey={currentTrackId != null ? 1 : 0}
-                  active={screenActive && (!hasCurrentTrack || isPlaying)}
+                  active={screenActive && (isPlaying || (!mobileHero && !hasCurrentTrack))}
                 />
               </Suspense>
             )}

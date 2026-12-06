@@ -1174,7 +1174,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       {!setupPreview && mobile && <div className="cd-hidden-queue" aria-hidden="true" inert="">
         <QueueDiscs snapshot={queueSnapshot} held={queueHeld} generation={queueGeneration} playedRecords={playedRecordsRef.current} onCommit={onQueueCommit} />
       </div>}
-      {!setupPreview && <div className="cd-deck-ambient-stage">
+      {!setupPreview && !mobile && <div className="cd-deck-ambient-stage">
         <CdAmbient paused={!screenActive || powerSave || liteMode} />
       </div>}
       <div className="cd-deck-stage">
