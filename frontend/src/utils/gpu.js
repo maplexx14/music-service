@@ -8,13 +8,6 @@
 const CACHE_KEY = 'no-gpu'
 const SOFTWARE_RENDERER = /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic|mesa offscreen|lavapipe/i
 
-// iOS shares its GPU process with media playback. Keep the cached chassis
-// instead of baking dozens of WebGL surfaces and opening a second presenter.
-export function supportsCdVolume(navigatorInfo = typeof navigator === 'undefined' ? {} : navigator) {
-  return !(/iPad|iPhone|iPod/.test(navigatorInfo.userAgent || '') ||
-    (navigatorInfo.platform === 'MacIntel' && navigatorInfo.maxTouchPoints > 1))
-}
-
 let cached = null
 
 function detect() {

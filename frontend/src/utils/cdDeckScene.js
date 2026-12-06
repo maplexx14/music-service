@@ -19,7 +19,6 @@ import { createCdSoftwareFrames } from './cdSoftwareFrames.js'
 import { createCdPlaybackMotion, cdPlaybackMotionKeyframes } from './cdPlaybackMotion.js'
 import { CD_SKIP_MAX_ANGLE } from './cdSkipMotion.js'
 import { createCdGpuVolume } from './cdGpuVolume.js'
-import { supportsCdVolume } from './gpu.js'
 import { cdPlaybackVolumeFaces, cdCssCameraMatrix, cdCssCameraDelta, cdCssPlaneMatrix, cdCssMatrixTransform, cdRayFromCssVolume, createCdPlaybackVolume } from './cdPlaybackVolume.js'
 import { freezeCdSceneTransforms } from './cdSceneTransforms.js'
 import { canBatchCdSurface, createCdSurfaceBatch, updateCdSurfaceBatch } from './cdSurfaceBatch.js'
@@ -240,7 +239,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
   let gpuEnvelopeKey = '', gpuEnvelope
   // Use the bounded multisampled presenter on desktop Chromium too. Separate
   // CSS 3D walls can expose unsmoothed seams at grazing angles.
-  if (cachedRendering && !softwareRendering && presentation !== 'setup' && supportsCdVolume()) {
+  if (cachedRendering && !softwareRendering && presentation !== 'setup') {
     gpuProjectionNode = document.createElement('span')
     gpuProjectionNode.className = 'cd-deck-gpu-projection'
     canvas.parentElement.append(gpuProjectionNode)
@@ -2267,7 +2266,7 @@ async function buildCdDeckScene(canvas, { onError, softwareRendering = false, on
       new Vector3(2.335, 0.13, PLAYBACK_SURFACE_Z), new Vector3(-2.335, 0.13, PLAYBACK_SURFACE_Z)]
     // Software playback already has a chassis bitmap beneath the native disc
     // animation. The player's disc exchange can use those same surfaces.
-    if (supportsCdVolume() && (!softwareRendering || !onDiscChange)) playbackVolume = createCdPlaybackVolume({
+    if (!softwareRendering || !onDiscChange) playbackVolume = createCdPlaybackVolume({
       parent: canvas.parentElement, renderer, scene,
       faces: [...cdPlaybackVolumeFaces([-2.46, DECK_STANDING_Y - 2.685, 0.01], [2.46, DECK_STANDING_Y + 2.685, PLAYBACK_SURFACE_Z], 0.18),
         { name: 'panel', corners: panelCorners }],

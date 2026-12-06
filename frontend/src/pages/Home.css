@@ -56,6 +56,27 @@
   content: none;
 }
 
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .home-tabs {
+    background: #0a0a0e;
+    border: none;
+  }
+
+  .home-tabs::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+}
+
 .home-tabs::before {
   content: '';
   position: absolute;
