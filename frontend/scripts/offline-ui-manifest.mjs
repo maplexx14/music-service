@@ -1,7 +1,7 @@
 // Keep lazy player modules lazy at runtime, but include their files in the
 // service worker's self-contained shell before committing a new index.html.
 export function offlineUiAssets(bundle) {
-  const roots = ['pages/Home.jsx', 'pages/Playlists.jsx', 'pages/PlaylistDetail.jsx', 'pages/ExternalPlaylist.jsx', 'pages/LinkPlaylist.jsx', 'pages/Track.jsx', 'pages/LikedSongs.jsx', 'pages/Search.jsx', 'pages/Artist.jsx', 'pages/Album.jsx', 'components/FullScreenPlayer.jsx', 'utils/cdDeckScene.js', 'components/Grainient.jsx']
+  const roots = ['main.jsx', 'pages/Home.jsx', 'pages/Playlists.jsx', 'pages/PlaylistDetail.jsx', 'pages/ExternalPlaylist.jsx', 'pages/LinkPlaylist.jsx', 'pages/Track.jsx', 'pages/LikedSongs.jsx', 'pages/Search.jsx', 'pages/Artist.jsx', 'pages/Album.jsx', 'components/FullScreenPlayer.jsx', 'utils/cdDeckScene.js', 'components/Grainient.jsx']
   const files = new Set(['/cd-player-frames/manifest.json'])
   const visited = new Set()
   const visit = (name) => {

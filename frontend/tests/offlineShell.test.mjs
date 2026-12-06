@@ -7,6 +7,10 @@ import { offlineUiAssets } from '../scripts/offline-ui-manifest.mjs'
 test('offline player manifest includes transitive modules, styles and artwork without unrelated pages', () => {
   const chunk = (name, facade, imports = [], css = [], assets = []) => ({ type: 'chunk', fileName: name, facadeModuleId: facade, imports, viteMetadata: { importedCss: new Set(css), importedAssets: new Set(assets) } })
   const files = offlineUiAssets({
+    'mobile-main.js': chunk('mobile-main.js', 'C:/app/mobile-december/src/main.jsx', ['mobile-runtime.js'], ['mobile-main.css']),
+    'desktop-main.js': chunk('desktop-main.js', 'C:/app/src/main.jsx', ['desktop-runtime.js'], ['desktop-main.css']),
+    'mobile-runtime.js': chunk('mobile-runtime.js', ''),
+    'desktop-runtime.js': chunk('desktop-runtime.js', ''),
     'home.js': chunk('home.js', 'C:/app/src/pages/Home.jsx', ['deck.js', 'shared.js'], ['home.css']),
     'deck.js': chunk('deck.js', 'C:/app/src/components/DesktopCdPlayer.jsx', ['shared.js'], ['deck.css'], ['cover.webp']),
     'scene.js': chunk('scene.js', 'C:/app/src/utils/cdDeckScene.js', ['shared.js']),
@@ -22,6 +26,7 @@ test('offline player manifest includes transitive modules, styles and artwork wi
   assert.equal(files.includes('/admin.js'), false)
   assert.ok(files.includes('/assets/cdGeometry.worker-test.js'))
   assert.ok(files.includes('/assets/fflate.module-test.js'))
+  for (const name of ['mobile-main.js', 'desktop-main.js', 'mobile-runtime.js', 'desktop-runtime.js', 'mobile-main.css', 'desktop-main.css']) assert.ok(files.includes('/' + name), name)
 })
 
 const sw = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8')
