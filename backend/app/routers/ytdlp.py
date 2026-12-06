@@ -1901,13 +1901,15 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 
 def _cached_file(video_id: str) -> Optional[str]:
     """Путь к готовому кэш-файлу трека (любое расширение) или None."""
-    for path in glob.glob(os.path.join(CACHE_DIR, f"{video_id}.*")):
-        if (
-            not path.endswith(".part")
-            and not path.endswith(".warm")
-            and os.path.getsize(path) > 0
-        ):
-            return path
+    # An exact lookup must not scan thousands of unrelated cache entries on
+    # every prefetch poll. A different worker may evict a file at any time.
+    for ext in (*MEDIA_TYPES, ".mp4"):
+        path = os.path.join(CACHE_DIR, f"{video_id}{ext}")
+        try:
+            if os.path.getsize(path) > 0:
+                return path
+        except OSError:
+            continue
     return None
 
 
@@ -2074,7 +2076,7 @@ async def _warm_first_chunk(cache_id: str, url: str, ext: str) -> Optional[int]:
                         fh.write(chunk)
         os.replace(tmp_path, warm_path)
         ok = True
-        _enforce_cache_limit()
+        await asyncio.to_thread(_enforce_cache_limit)
         return total
     except (httpx.HTTPError, OSError) as exc:
         logger.info("first-chunk warm failed for %s: %s", cache_id, exc)
@@ -2618,7 +2620,9 @@ async def stream_cached_audio(
             # Дошли до конца файла без обрыва — фиксируем кэш атомарно.
             if tmp is not None and req_end is not None and pos > req_end:
                 tmp.flush()
-                os.fsync(tmp.fileno())
+                # This is a disposable cache, not durable user data. A power
+                # loss can be repaired by downloading again; fsync here can
+                # stall all streams on the worker when the disk is busy.
                 tmp.close()
                 tmp = None
                 os.replace(tmp_path, cache_final)
@@ -2628,7 +2632,7 @@ async def stream_cached_audio(
                     os.remove(warm_path)
                 except OSError:
                     pass
-                _enforce_cache_limit()
+                await asyncio.to_thread(_enforce_cache_limit)
         finally:
             await client.aclose()
             if tmp is not None:

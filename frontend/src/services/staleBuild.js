@@ -56,7 +56,9 @@ export async function reloadForStaleBuild() {
 
 export function isChunkLoadError(error) {
   const message = String(error?.message || error || '')
-  return /dynamically imported module|Importing a module script failed|Failed to fetch|error loading dynamically|Unable to preload|Load failed/i.test(
+  // A generic fetch failure can come from any API call. Reloading for it
+  // destroys the audio element and cannot repair the failing request.
+  return /dynamically imported module|Importing a module script failed|error loading dynamically|Unable to preload CSS/i.test(
     message,
   )
 }

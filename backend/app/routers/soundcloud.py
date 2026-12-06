@@ -1414,7 +1414,7 @@ async def _remux_hls_to_cache(cache_id: str, m3u8_url: str, ext: str) -> Optiona
             os.remove(part_path)
         except OSError:
             pass
-    _enforce_cache_limit()
+    await asyncio.to_thread(_enforce_cache_limit)
     return final_path
 
 

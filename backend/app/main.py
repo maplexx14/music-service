@@ -268,7 +268,7 @@ async def _archive_index_loop() -> None:
     async def _loop() -> None:
         while True:
             try:
-                if redis_client.set(lock_key, "1", nx=True, ex=max(60, interval - 60)):
+                if await asyncio.to_thread(redis_client.set, lock_key, "1", nx=True, ex=max(60, interval - 60)):
                     count = await asyncio.to_thread(external_archive.index_archive_paths)
                     logger.info("archive index: %d paths", count)
             except Exception:  # noqa: BLE001 — фон не должен умирать навсегда
@@ -323,7 +323,7 @@ async def _cooccurrence_rebuild_loop() -> None:
         while True:
             try:
                 # Атомарный try-acquire: SET NX EX. Если вернул 1 — этот воркер лидер.
-                is_leader = redis_client.set(lock_key, "1", nx=True, ex=lock_ttl)
+                is_leader = await asyncio.to_thread(redis_client.set, lock_key, "1", nx=True, ex=lock_ttl)
                 if is_leader:
                     await asyncio.to_thread(_rebuild_once)
                 # else: другой воркер уже лидер — ничего не делаем
@@ -393,7 +393,7 @@ async def _play_events_cleanup_loop() -> None:
     async def _loop() -> None:
         while True:
             try:
-                is_leader = redis_client.set(lock_key, "1", nx=True, ex=lock_ttl)
+                is_leader = await asyncio.to_thread(redis_client.set, lock_key, "1", nx=True, ex=lock_ttl)
                 if is_leader:
                     await asyncio.to_thread(_cleanup_once)
             except Exception:  # noqa: BLE001

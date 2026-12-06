@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var root: FrameLayout
     private lateinit var webView: WebView
+    private var rendererGone = false
     private lateinit var offlineView: View
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             runOnUiThread {
-                if (!isDestroyed && offlineView.visibility == View.VISIBLE) webView.reload()
+                if (!isDestroyed && !rendererGone && offlineView.visibility == View.VISIBLE) webView.reload()
             }
         }
     }
@@ -205,7 +206,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
+        if (!rendererGone) webView.saveState(outState)
     }
 
     // WebView.onPause()/pauseTimers() намеренно не вызываются: они ставят
@@ -240,12 +241,13 @@ class MainActivity : ComponentActivity() {
             stopService(Intent(this, PlaybackService::class.java))
         }
         root.removeView(webView)
-        webView.destroy()
+        if (!rendererGone) webView.destroy()
         super.onDestroy()
     }
 
     /** Высота статус-бара для страницы: CSS берёт её вместо env(safe-area-inset-top). */
     private fun pushSafeTop() {
+        if (rendererGone) return
         val url = webView.url ?: return
         if (!isOwnUrl(Uri.parse(url))) return
         webView.evaluateJavascript(
@@ -537,9 +539,15 @@ class MainActivity : ComponentActivity() {
 
         @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (rendererGone) return true
+            rendererGone = true
             // Рендер WebView упал или убит системой — пересоздаём экран, иначе
             // приложение упадёт следом.
             Log.w(TAG, "render process gone, crashed=${detail.didCrash()}")
+            // A dead WebView must be removed and destroyed before replacing
+            // the Activity; it cannot be reused by saveState/restoreState.
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+            view.destroy()
             PlayerHub.reset()
             recreate()
             return true
