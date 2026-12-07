@@ -67,7 +67,7 @@ def _patch_io(monkeypatch):
     monkeypatch.setattr(soulseek, "set_cache_async", _set)
     monkeypatch.setattr(soulseek, "SOULSEEK_USERNAME", "tester")
     monkeypatch.setattr(soulseek, "_slskd_available", lambda: True)
-    monkeypatch.setattr(soulseek, "_find_local_path", lambda _f: None)
+    monkeypatch.setattr(soulseek, "_find_local_paths", lambda _files: {})
     monkeypatch.setattr(soulseek, "_enqueue_download", lambda *a, **k: _noop())
     return cache
 

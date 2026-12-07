@@ -5,6 +5,7 @@ import os
 import random
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional, Tuple
 
 import aiofiles
@@ -15,6 +16,7 @@ from fastapi.responses import RedirectResponse, StreamingResponse
 from app.cache import get_cache_async, set_cache_async
 from app.schemas import ExternalTrackResponse
 from app import storage
+from app.request_timing import run_blocking
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +27,9 @@ SLSKD_API_KEY = os.getenv("SLSKD_API_KEY", "")
 SOULSEEK_USERNAME = os.getenv("SOULSEEK_USERNAME", "")
 DOWNLOADS_DIR = os.getenv("SLSKD_DOWNLOADS_DIR", "/app/slskd_downloads")
 INCOMPLETE_DIR = os.getenv("SLSKD_INCOMPLETE_DIR", "/app/slskd_incomplete")
+
+# Directory walks must not stop the API loop or occupy audio/cache workers.
+_local_files_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="soulseek-files")
 
 AUDIO_EXTENSIONS = (".mp3", ".flac", ".ogg", ".m4a", ".wav", ".opus")
 
@@ -337,7 +342,7 @@ async def find_soulseek_equivalent(
     from app.routers.aggregate import is_clean_edit
     from app.routers.soundcloud import _ScMatchCandidate, _is_exact_match
 
-    best: Optional[tuple] = None  # (rank, username, file)
+    candidates = []
     for response in responses:
         username = response.get("username") or ""
         if not username:
@@ -369,11 +374,17 @@ async def find_soulseek_equivalent(
             # через Soulseek, чтобы получить оригинал, а не её.
             if is_clean_edit(filename) and not is_clean_edit(want_title):
                 continue
-            # Уже скачанный файл — мгновенный стрим без пира вообще.
-            have_local = 1 if _find_local_path(filename) else 0
-            rank = (have_local, *_rank_key(response, file))
-            if best is None or rank > best[0]:
-                best = (rank, username, file)
+            candidates.append((response, username, file))
+
+    # Search results can contain hundreds of copies of the same recording.
+    # Walk each download tree once for the whole batch, outside the API loop.
+    local_paths = await _find_local_paths_async([file["filename"] for _, _, file in candidates])
+    best: Optional[tuple] = None  # (rank, username, file)
+    for response, username, file in candidates:
+        have_local = int(_basename(file["filename"]) in local_paths)
+        rank = (have_local, *_rank_key(response, file))
+        if best is None or rank > best[0]:
+            best = (rank, username, file)
 
     if best is None:
         await set_cache_async(key, {"token": None}, expire=_MATCH_MISS_TTL)
@@ -522,14 +533,35 @@ async def search_soulseek(
 
 def _find_local_path(filename: str) -> Optional[str]:
     """Ищет скачанный/скачиваемый файл по басенейму в downloads и incomplete."""
-    target = _basename(filename)
+    return _find_local_paths([filename]).get(_basename(filename))
+
+
+def _find_local_paths(filenames) -> dict[str, str]:
+    targets = {_basename(filename) for filename in filenames}
+    found = {}
+    if not targets:
+        return found
     for base in (DOWNLOADS_DIR, INCOMPLETE_DIR):
         if not os.path.isdir(base):
             continue
         for root, _dirs, files in os.walk(base):
-            if target in files:
-                return os.path.join(root, target)
-    return None
+            for name in targets.intersection(files):
+                found[name] = os.path.join(root, name)
+            targets.difference_update(found)
+            if not targets:
+                return found
+    return found
+
+
+async def _find_local_paths_async(filenames) -> dict[str, str]:
+    if not filenames:
+        return {}
+    return await run_blocking(_local_files_executor, "soulseek_files", _find_local_paths, filenames)
+
+
+async def _find_local_path_async(filename: str) -> Optional[str]:
+    paths = await _find_local_paths_async([filename])
+    return paths.get(_basename(filename))
 
 
 async def _enqueue_download(client: httpx.AsyncClient, username: str, filename: str, size: int):
@@ -600,7 +632,7 @@ async def _adopt_when_done(
                 return
             await asyncio.sleep(_ADOPT_POLL_INTERVAL)
 
-        path = _find_local_path(filename)
+        path = await _find_local_path_async(filename)
         if path and os.path.exists(path):
             await external_archive.adopt_local_file(source, external_id, path)
     except Exception:  # noqa: BLE001 — фон, воспроизведение важнее
@@ -665,7 +697,7 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
     # Критерий «докачан» — тот же `size`, по которому останавливается сам
     # стример ниже (`while sent < size`), так что новых допущений о размере
     # файла здесь не появляется.
-    ready_path = _find_local_path(filename)
+    ready_path = await _find_local_path_async(filename)
     if ready_path and size > 0 and os.path.getsize(ready_path) >= size:
         from app.routers.ytdlp import _serve_file
 
@@ -697,7 +729,7 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
     loop = asyncio.get_running_loop()
     deadline = loop.time() + STREAM_START_TIMEOUT
     while True:
-        path = _find_local_path(filename)
+        path = await _find_local_path_async(filename)
         if path and os.path.exists(path) and os.path.getsize(path) > 0:
             break
         finished = await _transfer_finished(client, username, filename)
@@ -722,7 +754,7 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
         idle = 0.0
         try:
             while sent < size:
-                path = _find_local_path(filename)
+                path = await _find_local_path_async(filename)
                 if path and os.path.exists(path):
                     current = os.path.getsize(path)
                     if current > sent:
@@ -742,7 +774,7 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
                     break
                 if finished is True:
                     # Дочитываем хвост после завершения.
-                    path = _find_local_path(filename)
+                    path = await _find_local_path_async(filename)
                     if path and os.path.exists(path):
                         current = os.path.getsize(path)
                         if current > sent:
