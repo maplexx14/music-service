@@ -161,6 +161,7 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       S3_BUCKET: ${S3_BUCKET:-}
+      S3_KEY_PREFIX: ${S3_KEY_PREFIX:-}
       S3_SSE_C_KEY: ${S3_SSE_C_KEY:-}
       # Дисковый кэш треков из внешнего S3 (storage.py) — в томе ytdlp_cache.
       # Потолок скромный, пока на диске живёт локальный MinIO (откат): после его

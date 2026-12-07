@@ -30,6 +30,7 @@ class ClientError(Exception):
 @pytest.fixture
 def external_s3(monkeypatch):
     monkeypatch.setattr(storage, "S3_BUCKET", "bms")
+    monkeypatch.setattr(storage, "S3_KEY_PREFIX", "")
     monkeypatch.setattr(storage, "_SSE_C_KEY", _KEY)
 
 
@@ -44,7 +45,9 @@ def _request(headers=None):
     return Request(scope)
 
 
-def test_locate_without_external_bucket_is_identity():
+def test_locate_without_external_bucket_is_identity(monkeypatch):
+    monkeypatch.setattr(storage, "S3_BUCKET", "")
+    monkeypatch.setattr(storage, "S3_KEY_PREFIX", "library/v2")
     assert storage.locate("music", "external/ytmusic/a.m4a") == ("music", "external/ytmusic/a.m4a")
 
 
@@ -53,23 +56,26 @@ def test_locate_maps_logical_bucket_to_prefix(external_s3):
     assert storage.locate("covers", "x.jpg") == ("bms", "covers/x.jpg")
 
 
-def test_find_music_object_strips_physical_prefix(external_s3, monkeypatch):
+@pytest.mark.parametrize("root", ["", "library/v2/"])
+def test_find_music_object_strips_physical_prefix(external_s3, monkeypatch, root):
     calls = []
+    monkeypatch.setattr(storage, "S3_KEY_PREFIX", root.rstrip("/"))
 
     class _Client:
         def list_objects(self, bucket, prefix, recursive):
             calls.append((bucket, prefix))
             # Низкий вариант сортируется раньше оригинала.
             return iter([
-                SimpleNamespace(object_name="music/external/ytmusic/vid.low.m4a"),
-                SimpleNamespace(object_name="music/external/ytmusic/vid.m4a"),
+                SimpleNamespace(object_name=f"{root}music/external/ytmusic/vid.low.m4a"),
+                SimpleNamespace(object_name=f"{root}music/external/ytmusic/vid.m4a"),
             ])
 
     monkeypatch.setattr(storage, "is_minio_backend", lambda: True)
     monkeypatch.setattr(storage, "_get_internal_client", lambda: _Client())
 
     assert storage.find_music_object("external/ytmusic/vid") == "minio://music/external/ytmusic/vid.m4a"
-    assert calls == [("bms", "music/external/ytmusic/vid.")]
+    assert calls == [("bms", f"{root}music/external/ytmusic/vid.")]
+    assert storage.locate("covers", "x.jpg") == ("bms", f"{root}covers/x.jpg")
 
 
 def test_archive_original_excludes_low_variant_and_longer_ids():

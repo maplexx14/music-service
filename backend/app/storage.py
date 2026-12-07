@@ -67,8 +67,10 @@ COVERS_BUCKET = os.getenv("MINIO_BUCKET_COVERS", "covers")
 # Внешнее S3 (bucket.ru): один физический бакет на всё, логические бакеты
 # music/covers становятся префиксами ключей. file_path в БД не меняется —
 # minio://music/<key> переводится в <S3_BUCKET>/music/<key> на каждом вызове.
+# S3_KEY_PREFIX позволяет разместить оба дерева под общим префиксом.
 # Пусто — логический бакет и есть физический (локальный MinIO).
 S3_BUCKET = os.getenv("S3_BUCKET", "").strip() if S3_ENDPOINT else ""
+S3_KEY_PREFIX = os.getenv("S3_KEY_PREFIX", "").strip().strip("/")
 
 # SSE-C: провайдер шифрует объекты нашим ключом и сам его не хранит — без
 # ключа байты на его дисках не прочитать. Ключ уходит с каждым запросом
@@ -114,7 +116,8 @@ def parse_object_path(file_path: str) -> tuple[str, str]:
 def locate(bucket: str, key: str) -> tuple[str, str]:
     """Логические (bucket, key) → физические, см. S3_BUCKET."""
     if S3_BUCKET:
-        return S3_BUCKET, f"{bucket}/{key}"
+        prefix = f"{S3_KEY_PREFIX}/" if S3_KEY_PREFIX else ""
+        return S3_BUCKET, f"{prefix}{bucket}/{key}"
     return bucket, key
 
 
