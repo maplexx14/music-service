@@ -1,9 +1,8 @@
-// Start the initial page and its renderer together, avoiding the waterfall
-// main bundle -> Home -> CD renderer. Other entry points keep their own chunks.
+// Home can paint before playback needs the CD renderer. The setup screen
+// uses it immediately to preview the player's appearance.
 export function preloadInitialScreen(pathname = window.location.pathname) {
   if (pathname === '/') {
     import('../pages/Home').catch(() => {})
-    import('../utils/cdDeckScene').catch(() => {})
   } else if (pathname === '/onboarding/player') {
     import('../utils/cdDeckScene').catch(() => {})
   }

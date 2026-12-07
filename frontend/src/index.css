@@ -164,6 +164,8 @@
   /* Верхний safe-area. Android-оболочка растянута под статус-бар, а env()
      в WebView там часто 0 — оболочка ставит --safe-top на html сама. */
   --safe-top: env(safe-area-inset-top, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   /* Основной шрифт текста и заголовков (см. @font-face выше).
      Arimo идёт первым; системный гротеск остаётся запасным на случай,
      пока WOFF2 ещё не загрузился. */
@@ -309,7 +311,7 @@ body {
 /* Мобильный фон = фон .layout (#050505). Под статус-баром PWA и в резинке
    отскролла виден именно body: с #121212 сверху была светлая полоса над
    шапкой. Тот же цвет — в theme-color (index.html) и манифесте. */
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   html,
   body {
     background-color: var(--bg-app-mobile);
@@ -351,28 +353,10 @@ select {
 
 #root {
   min-height: 100vh;
+  height: 100dvh;
+  overscroll-behavior: none;
   display: flex;
   flex-direction: column;
-}
-
-/* Поля всех страниц загружаются с каркасом приложения. Раньше они жили
-   в ленивом Home.css: открытый по ссылке экран менял ширину и отступы,
-   когда фоновый прогрев наконец загружал главную. */
-.page-container {
-  padding: 32px;
-  min-height: 100%;
-}
-
-@media (max-width: 768px) {
-  .page-container {
-    padding: 0 16px 150px;
-  }
-}
-
-@media (max-width: 380px) {
-  .page-container {
-    padding-inline: 12px;
-  }
 }
 
 /* Разрешаем выделение там, где пользователь ожидает его видеть:
@@ -393,6 +377,25 @@ button,
 a[href],
 [role='button'] {
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.virtual-track-spacer { pointer-events: none; }
+@media (max-width: 768px) {
+  .virtual-track-spacer, .virtual-track-spacer td { display: block; width: 100%; }
+}
+
+@supports (-webkit-touch-callout: none) {
+  .player-track-menu,
+  .mobile-nav,
+  .mobile-player {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-color: rgba(28, 28, 30, .92);
+  }
 }
 
 /* Отклик нажатия (кнопки, ссылки, карточки) — services/pressFeedback.js:

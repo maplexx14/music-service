@@ -9,6 +9,7 @@ import Spinner from '../components/Spinner'
 import PageLoadError from '../components/PageLoadError'
 import ArtistLink from '../components/ArtistLink'
 import TrackTableRow from '../components/TrackTableRow'
+import VirtualTrackBody from '../components/VirtualTrackBody'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useLazyBatch } from '../hooks/useLazyBatch'
@@ -290,8 +291,8 @@ function Album() {
                 <th></th>
               </tr>
             </thead>
-            <tbody>
-              {visibleTracks.map((track, index) => {
+            <VirtualTrackBody tracks={visibleTracks}>
+              {(track, index, rowRef) => {
                 const isCurrent = currentTrackId === track.id
                 const dbId = isUuid(track.db_id) ? track.db_id : null
                 const isLiked =
@@ -299,6 +300,7 @@ function Album() {
                   pendingLikeKeys.includes(trackLikeKey(track))
                 return (
                   <TrackTableRow
+                    rowRef={rowRef}
                     key={track.id}
                     track={track}
                     index={index}
@@ -309,8 +311,8 @@ function Album() {
                     actionsRef={rowActions}
                   />
                 )
-              })}
-            </tbody>
+              }}
+            </VirtualTrackBody>
           </table>
         ) : (
           <div className="empty-playlist">

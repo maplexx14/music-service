@@ -17,13 +17,16 @@ import { resolveCoverUrl, handleCoverError } from '../utils/media'
 import { isSoftwareRendering } from '../utils/gpu'
 import { splitArtists } from '../utils/artists'
 import { usePullToRefresh } from '../hooks/usePullToRefresh'
+import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useScreen } from '../hooks/useScreen'
+import { usePowerSave } from '../hooks/usePowerSave'
 import Spinner from '../components/Spinner'
 import BoltLoader from '../components/BoltLoader'
 import ArtistLink from '../components/ArtistLink'
 import Carousel from '../components/Carousel'
 import FlowDiscArc from '../components/FlowDiscArc'
 import DesktopCdPlayer from '../components/DesktopCdPlayer'
+import CdAmbient from '../components/CdAmbient'
 import FlowHeading from '../components/FlowHeading'
 import HeroHearts from '../components/HeroHearts'
 import TasteAvatar from '../components/TasteAvatar'
@@ -241,22 +244,29 @@ function Home({ guest = false } = {}) {
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id)
   const hasCurrentTrack = usePlayerStore((s) => !!s.currentTrack)
   const liteMode = useUiSettingsStore((s) => s.liteMode)
-  const [mobileViewport, setMobileViewport] = useState(() => window.matchMedia(MOBILE_HERO_QUERY).matches)
+  const powerSave = usePowerSave()
+  const mobileViewport = useMediaQuery(MOBILE_HERO_QUERY)
   const [narrowHero, setNarrowHero] = useState(false)
   const heroRef = useRef(null)
   const mobileHero = mobileViewport || narrowHero
+  const { active: screenActive, scrollerRef } = useScreen()
   const cdDisc = useUiSettingsStore((s) => s.vinylDisc)
   // После нового запуска PWA плеер восстанавливает выбранный трек на паузе.
   const restoredCdPlayer = isStandalone && cdDisc && hasCurrentTrack && !isPlaying && !playerRevealed
   const showHeroPlayer = playerRevealed || isPlaying || restoredCdPlayer
-  // Сцена проигрывателя собирается заранее, в скрытом слое: к моменту показа
-  // она уже готова и не заставляет ждать после нажатия.
+  // На телефоне собираем сцену при первом показе главной с треком.
   const [deckWarm, setDeckWarm] = useState(false)
   useEffect(() => {
-    if (!cdDisc) return undefined
+    if (!cdDisc || !screenActive || deckWarm) return undefined
+    if (showHeroPlayer) {
+      setDeckWarm(true)
+      return undefined
+    }
+    if (mobileHero) return undefined
     const timer = window.setTimeout(() => setDeckWarm(true), 600)
     return () => window.clearTimeout(timer)
-  }, [cdDisc])
+  }, [cdDisc, mobileHero, screenActive, deckWarm, showHeroPlayer])
+  const renderDeck = (showHeroPlayer && screenActive) || (deckWarm && (!mobileHero || showHeroPlayer))
   const showCdPlayer = cdDisc && showHeroPlayer
   const mobileDeck = mobileHero && showCdPlayer
   const staticMobileBackdrop = mobileHero && ((!playerRevealed && !isPlaying) || (isIOS && isStandalone))
@@ -272,27 +282,18 @@ function Home({ guest = false } = {}) {
     return hslToHex(hue, saturation, lightness * 0.7)
   }), [coverColors])
   const waveGif = useWaveSettingsStore((s) => s.waveGif)
-  useEffect(() => {
-    const media = window.matchMedia(MOBILE_HERO_QUERY)
-    const sync = () => setMobileViewport(media.matches)
-    sync()
-    media.addEventListener('change', sync)
-    return () => media.removeEventListener('change', sync)
-  }, [])
   useLayoutEffect(() => {
     const hero = heroRef.current
-    if (!hero) return undefined
+    if (!hero || mobileViewport) return undefined
     // Sidebar width and browser zoom can leave a narrow hero in a wide window.
-    // Size the queue layout from its actual column, including sidebar changes.
-    const sync = () => {
-      const width = hero.getBoundingClientRect().width
+    const sync = (width) => {
       if (width > 0) setNarrowHero(width <= 1000)
     }
-    sync()
-    const observer = new ResizeObserver(sync)
+    sync(hero.clientWidth)
+    const observer = new ResizeObserver(([entry]) => sync(entry.contentRect.width))
     observer.observe(hero)
     return () => observer.disconnect()
-  }, [])
+  }, [mobileViewport])
 
   // Разбор обложки следующего трека — заранее. Разбор идёт через сеть и декод
   // картинки, поэтому без прогрева фон докрашивался бы уже во время трека, а на
@@ -438,7 +439,7 @@ function Home({ guest = false } = {}) {
   // показываем.
   const flowStarting = usePlayerStore((s) => s.flowLoading && (!s.currentTrack || s.source !== 'flow'))
   const initialFlowStarting = !hasCurrentTrack && flowStarting
-  const isInitialPlayback = !hasCurrentTrack && !flowStarting
+  const isInitialPlayback = !hasCurrentTrack
   const playbackLabel = !hasCurrentTrack ? (flowStarting ? 'Запускаем поток рекомендаций…' : 'Включить поток рекомендаций')
     : isPlaying ? 'Приостановить воспроизведение' : 'Продолжить воспроизведение'
   const flowLabel = flowStarting ? 'Запускаем поток…' : 'Включить поток'
@@ -448,8 +449,6 @@ function Home({ guest = false } = {}) {
   // reachTop важен: скролл живёт в контейнере экрана, window.scrollY всегда 0.
   // Слушатели жеста висят на window — на скрытой главной (открыта другая
   // вкладка) жест не начинается вовсе.
-  const { active: screenActive, scrollerRef } = useScreen()
-
   // Предзагружаем поток рекомендаций: к клику по «потоку» список уже получен,
   // а резолв первых треков прогрет на бэке — старт почти мгновенный.
   // До первого запуска этот список рисует диски, поэтому запрашиваем сразу.
@@ -525,7 +524,6 @@ function Home({ guest = false } = {}) {
       toast.info('Скачайте треки, чтобы слушать поток без интернета')
       return
     }
-    setPlayerRevealed(true)
     // Пауза потока — возобновляем, не пересоздавая очередь.
     const st = usePlayerStore.getState()
     if (st.source === 'flow' && st.currentTrack) {
@@ -536,7 +534,10 @@ function Home({ guest = false } = {}) {
     // Персональный поток.
     try {
       const started = await st.startFlow()
-      if (started) return
+      if (started) {
+        setPlayerRevealed(true)
+        return
+      }
     } catch (error) {
       console.error('Flow start error:', error)
     }
@@ -614,7 +615,17 @@ function Home({ guest = false } = {}) {
           }}
         >
           <div className="hero-grainient">
-            {showHeroPlayer && (mobileDeck || !mobileHero) ? (
+            {!hasCurrentTrack ? (
+              <div className="hero-flow-ambient">
+                <div className="hero-flow-ambient-depth">
+                  <CdAmbient blur={22} paused={!screenActive || liteMode || powerSave} />
+                </div>
+                <CdAmbient paused={!screenActive || liteMode || powerSave} />
+                <div className="hero-flow-ambient-secondary">
+                  <CdAmbient blur={3} paused={!screenActive || liteMode || powerSave} />
+                </div>
+              </div>
+            ) : showHeroPlayer && (mobileDeck || !mobileHero) ? (
               <div className="hero-solid" />
             ) : liteMode ? (
               <HeroHearts />
@@ -661,7 +672,7 @@ function Home({ guest = false } = {}) {
               inert={showHeroPlayer ? undefined : ''}
               aria-hidden={showHeroPlayer ? undefined : true}
             >
-              {(deckWarm || showHeroPlayer) && (
+              {renderDeck && (
                 <DesktopCdPlayer
                   presentation={mobileHero ? 'mobile' : 'default'}
                   onPlay={handleCurrentPlayback}

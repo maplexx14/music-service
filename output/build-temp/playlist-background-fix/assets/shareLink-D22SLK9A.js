@@ -1,0 +1,1 @@
+import{t}from"./index-uAwAuEPb.js";async function o({title:r,text:i,url:a}){if(navigator.share){try{await navigator.share({title:r,text:i,url:a})}catch{}return}try{await navigator.clipboard.writeText(a),t.success("Ссылка скопирована")}catch{t.error("Не удалось скопировать")}}export{o as s};

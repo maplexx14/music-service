@@ -246,7 +246,12 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     gpuProjectionNode.className = 'cd-deck-gpu-projection'
     canvas.parentElement.append(gpuProjectionNode)
     try {
-      gpuVolume = createCdGpuVolume({ parent: canvas.parentElement, motionElement: gpuProjectionNode, frameRate: PLAYBACK_FPS, pixelRatioCap: mobile ? 2 : 1.5,
+      // Keep the projected chassis sharp on both Retina and 1x displays.
+      gpuVolume = createCdGpuVolume({ parent: canvas.parentElement, motionElement: gpuProjectionNode, frameRate: PLAYBACK_FPS, refreshAligned: true, pixelRatioCap: 2,
+        isInteracting: () => {
+          const motion = playbackMotion?.status()
+          return Boolean(motion?.skipping || motion?.aligning || motion?.seating || motion?.carousel || controlsMoveScene())
+        },
         isAnimating: () => {
           const motion = playbackMotion?.status()
           if (motion?.running || motion?.skipping || motion?.aligning || motion?.seating || motion?.carousel) return true
@@ -1963,7 +1968,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     const movingBeforeFrame = Boolean(seekFocusMotion || lidMotion || viewMotion || reactionMotion || controlsMoveScene())
     // A moving chassis uses every vsync, including on low-core devices.
     // Resting disc playback retains its existing frame budget.
-    if (!cachedRendering && !frameCadence.shouldRender(frameAt, constrainedDevice ? 24 : PLAYBACK_FPS, immediate, movingBeforeFrame)) {
+    if (!cachedRendering && !frameCadence.shouldRender(frameAt, PLAYBACK_FPS, immediate, movingBeforeFrame)) {
       invalidate(false, false)
       return
     }
@@ -2232,6 +2237,9 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     syncPlaybackMotion()
     canvas.style.display = 'none'
     staticCanvas.style.visibility = ''
+    // A cached frame is only a temporary bridge. Rebuild the mobile player
+    // through its bounded software retry instead of freezing it indefinitely.
+    onError?.()
   }
   const onContextRestored = () => {
     if (!contextLost) return
@@ -2302,7 +2310,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       new Vector3(2.335, 0.13, PLAYBACK_SURFACE_Z), new Vector3(-2.335, 0.13, PLAYBACK_SURFACE_Z)]
     // Software playback already has a chassis bitmap beneath the native disc
     // animation. The player's disc exchange can use those same surfaces.
-    if (!softwareRendering || !onDiscChange) playbackVolume = createCdPlaybackVolume({
+    if (!softwareRendering || !onDiscChange || mobile) playbackVolume = createCdPlaybackVolume({
       parent: canvas.parentElement, renderer, scene,
       faces: [...cdPlaybackVolumeFaces([-2.46, DECK_STANDING_Y - 2.685, 0.01], [2.46, DECK_STANDING_Y + 2.685, PLAYBACK_SURFACE_Z], 0.18),
         { name: 'panel', corners: panelCorners }],

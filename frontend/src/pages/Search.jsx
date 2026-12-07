@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react'
+import VirtualTrackBody from '../components/VirtualTrackBody'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { Download, MoreHorizontal, History, X } from '@/components/icons'
 import { usePlayerStore, trackIntentHandlers } from '../store/playerStore'
@@ -18,6 +19,7 @@ import SourceIcon from '../components/SourceIcon'
 import SearchTrackTable from '../components/SearchTrackTable'
 import './Search.css'
 import { useOffline } from '../hooks/useOffline'
+import { useCompactLayout, useMediaQuery } from '../hooks/useMediaQuery'
 import { useOfflineTracks } from '../services/offlineTracks'
 import { isOffline } from '../services/connectivity'
 import { offlineCollections } from '../services/offlineLibrary'
@@ -128,6 +130,8 @@ const prefetchExternalPlaylist = (id) =>
 
 function Search({ guest = false } = {}) {
   const offline = useOffline()
+  const compactLayout = useCompactLayout()
+  const wideSearch = useMediaQuery('(min-width: 1025px)')
   const previousOffline = useRef(offline)
   useEffect(() => {
     if (previousOffline.current && !offline) useSearchStore.setState({ cachedQuery: null })
@@ -162,7 +166,8 @@ function Search({ guest = false } = {}) {
   const onlineArtists = useSearchStore((state) => state.artists)
   const artists = offline ? [] : onlineArtists
   const onlineSearchError = useSearchStore((state) => state.searchError)
-  const filter = useSearchStore((state) => state.filter)
+  const selectedFilter = useSearchStore((state) => state.filter)
+  const filter = useDeferredValue(selectedFilter)
   const setFilter = useSearchStore((state) => state.setFilter)
   const providerTracks = useSearchStore((state) => state.providerTracks)
   const [providerSearch, setProviderSearch] = useState(null)
@@ -511,90 +516,89 @@ function Search({ guest = false } = {}) {
         spotify: currentProviderTracks,
       }[filter].length > 0
 
-  // Секция внешних треков: разметка одна на оба источника, отличаются только
-  // заголовком и списком.
+  const renderResultTracks = (tracks, onPlay, external = false) => {
+    if (wideSearch && !compactLayout) {
+      return <SearchTrackTable tracks={tracks} onPlay={onPlay} trackMenu={trackMenu} />
+    }
+    return (
+      <VirtualTrackBody as="div" className="tracks-list search-mobile-tracks" tracks={tracks}>
+        {(track, index, rowRef) => (
+          // intent-префетч: наведение/касание строки прогревает резолв на
+          // бэке до клика — важно для результатов ниже топ-4 (их автопрогрев
+          // не покрывает, см. performSearch).
+          <div
+            ref={rowRef}
+            data-index={index}
+            key={track.id}
+            className="track-item"
+            data-fast-tap=""
+            onClick={() => onPlay(track)}
+            {...trackIntentHandlers(track)}
+            {...trackMenu.getProps(track)}
+          >
+            <span className="source-cover">
+              <img
+                src={resolveCoverUrl(track.cover_url, 'thumb') || defaultCover}
+                alt=""
+                className="track-item-cover"
+                loading="lazy"
+                decoding="async"
+                onError={handleCoverError}
+              />
+              <SourceIcon source={(external && track.provider) || track.source} />
+            </span>
+            <div className="track-item-info">
+              <button type="button" className="track-item-title" title={track.title} aria-label={`Воспроизвести «${track.title}»`}>
+                {track.title}
+                {external && track.is_explicit && <span className="track-badge track-badge-e">E</span>}
+                {external && track.is_clean && <span className="track-badge track-badge-clean">CLEAN</span>}
+              </button>
+              <ArtistLink artist={track.artist} className="track-item-artist" />
+            </div>
+            <div className="track-item-meta">
+              {formatDuration(track.duration) && (
+              <span className="track-item-duration">{formatDuration(track.duration)}</span>
+            )}
+              {external && track.download_allowed && track.download_url && (
+                <a
+                  className="track-download"
+                  href={track.download_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={(event) => event.stopPropagation()}
+                  aria-label={`Скачать ${track.title}`}
+                >
+                  <Download size={18} />
+                </a>
+              )}
+              {/* Три точки — как в мобильных таблицах треков: открывают то же
+                  контекстное меню, что и долгое нажатие на строку. */}
+              <button
+                type="button"
+                className="track-item-menu"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  trackMenu.open(track, event)
+                }}
+                title="Действия с треком"
+                aria-label={`Действия с треком ${track.title}`}
+                aria-haspopup="menu"
+              >
+                <MoreHorizontal size={18} />
+              </button>
+            </div>
+          </div>
+        )}
+      </VirtualTrackBody>
+    )
+  }
+
   const renderExternalSection = (title, tracks) => {
     if (tracks.length === 0) return null
     return (
       <div className="results-section">
         <h2 className="results-title">{title}</h2>
-        <SearchTrackTable
-          tracks={tracks}
-          onPlay={(track) => handlePlayExternalTrack(track, tracks)}
-          trackMenu={trackMenu}
-        />
-        <div className="tracks-list search-mobile-tracks">
-          {tracks.map((track) => (
-            // intent-префетч: наведение/касание строки прогревает резолв на
-            // бэке до клика — важно для результатов ниже топ-4 (их автопрогрев
-            // не покрывает, см. performSearch).
-            <div
-              key={track.id}
-              className="track-item"
-              data-fast-tap=""
-              onClick={() => handlePlayExternalTrack(track, tracks)}
-              {...trackIntentHandlers(track)}
-              {...trackMenu.getProps(track)}
-            >
-              <span className="source-cover">
-                <img
-                  src={resolveCoverUrl(track.cover_url, 'thumb') || defaultCover}
-                  alt={track.title}
-                  className="track-item-cover"
-                  loading="lazy"
-                  decoding="async"
-                  onError={handleCoverError}
-                />
-                <SourceIcon source={track.provider || track.source} />
-              </span>
-              <div className="track-item-info">
-                <div className="track-item-title">
-                  {track.title}
-                  {/* E — оригинал с явным контентом, CLEAN — цензурная
-                      редакция: см. aggregate._mark_clean / ytdlp.is_explicit. */}
-                  {track.is_explicit && <span className="track-badge track-badge-e">E</span>}
-                  {track.is_clean && <span className="track-badge track-badge-clean">CLEAN</span>}
-                </div>
-                <ArtistLink artist={track.artist} className="track-item-artist" />
-              </div>
-              <div className="track-item-meta">
-                {/* Источник виден по заголовку секции, а вот длительности
-                    в выдаче не хватало: по ней отличают трек от часового
-                    микса или получасовой «версии» с тем же названием. */}
-                {formatDuration(track.duration) && (
-                  <span className="track-item-duration">{formatDuration(track.duration)}</span>
-                )}
-                {track.download_allowed && track.download_url && (
-                  <a
-                    className="track-download"
-                    href={track.download_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(event) => event.stopPropagation()}
-                    aria-label={`Скачать ${track.title}`}
-                  >
-                    <Download size={18} />
-                  </a>
-                )}
-                {/* Три точки — как в мобильных таблицах треков: открывают то же
-                    контекстное меню, что и долгое нажатие на строку. */}
-                <button
-                  type="button"
-                  className="track-item-menu"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    trackMenu.open(track, event)
-                  }}
-                  title="Действия с треком"
-                  aria-label={`Действия с треком ${track.title}`}
-                  aria-haspopup="menu"
-                >
-                  <MoreHorizontal size={18} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+        {renderResultTracks(tracks, (track) => handlePlayExternalTrack(track, tracks), true)}
       </div>
     )
   }
@@ -634,8 +638,8 @@ function Search({ guest = false } = {}) {
                 key={item.id}
                 type="button"
                 role="radio"
-                aria-checked={filter === item.id}
-                className={`search-filter${filter === item.id ? ' active' : ''}`}
+                aria-checked={selectedFilter === item.id}
+                className={`search-filter${selectedFilter === item.id ? ' active' : ''}`}
                 onClick={() => setFilter(item.id)}
               >
                 {item.label}
@@ -781,53 +785,7 @@ function Search({ guest = false } = {}) {
           {shows('library') && libraryTracks.length > 0 && (
             <div className="results-section">
               <h2 className="results-title">Треки</h2>
-              <SearchTrackTable tracks={libraryTracks} onPlay={handlePlayTrack} trackMenu={trackMenu} />
-              <div className="tracks-list search-mobile-tracks">
-                {libraryTracks.map((track) => (
-                  <div
-                    key={track.id}
-                    className="track-item"
-                    data-fast-tap=""
-                    onClick={() => handlePlayTrack(track)}
-                    {...trackIntentHandlers(track)}
-                    {...trackMenu.getProps(track)}
-                  >
-                    <span className="source-cover">
-                      <img
-                        src={resolveCoverUrl(track.cover_url, 'thumb') || defaultCover}
-                        alt={track.title}
-                        className="track-item-cover"
-                        onError={handleCoverError}
-                        loading="lazy"
-                        decoding="async"
-                      />
-                      <SourceIcon source={track.source} />
-                    </span>
-                    <div className="track-item-info">
-                      <div className="track-item-title">{track.title}</div>
-                      <ArtistLink artist={track.artist} className="track-item-artist" />
-                    </div>
-                    <div className="track-item-meta">
-                      {formatDuration(track.duration) && (
-                        <span className="track-item-duration">{formatDuration(track.duration)}</span>
-                      )}
-                      <button
-                        type="button"
-                        className="track-item-menu"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          trackMenu.open(track, event)
-                        }}
-                        title="Действия с треком"
-                        aria-label={`Действия с треком ${track.title}`}
-                        aria-haspopup="menu"
-                      >
-                        <MoreHorizontal size={18} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              {renderResultTracks(libraryTracks, handlePlayTrack)}
             </div>
           )}
 

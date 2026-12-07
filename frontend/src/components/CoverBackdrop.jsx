@@ -38,8 +38,9 @@ function useHeaderThemeColor(color) {
   }, [active, color])
 }
 
-function CoverBackdrop({ tint, hero, art }) {
-  useHeaderThemeColor(art ? ART_THEME_COLOR : hero ? tint : null)
+function CoverBackdrop({ tint, hero, art, solid = false }) {
+  useHeaderThemeColor(solid ? null : art ? ART_THEME_COLOR : hero ? tint : null)
+  if (solid) return <div className="cover-backdrop cover-backdrop--solid" aria-hidden="true" />
   return (
     <div className="cover-backdrop" aria-hidden="true">
       {/* Новый цвет проявляется слоем поверх нейтрального (opacity ведёт

@@ -46,6 +46,7 @@ function TrackTableRow({
   showDownload = false,
   contextProps,
   actionsRef,
+  rowRef,
 }) {
   const duration = formatDuration(track.duration)
   const cover = (
@@ -60,6 +61,8 @@ function TrackTableRow({
   )
   return (
     <tr
+      ref={rowRef}
+      data-index={index}
       className={`track-row${showInlineMeta && sourceLabel ? ' track-row--with-meta' : ''}${isCurrent ? ' playing' : ''}`}
       // Тап на таче срабатывает на отпускании, без задержки клика WebKit
       // (services/fastTap).

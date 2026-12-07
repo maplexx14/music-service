@@ -4,7 +4,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const source = await readFile(new URL('../src/utils/cdDeckScene.js', import.meta.url), 'utf8')
-const body = source.match(/    beginDiscExchange\(\) {([\s\S]*?)\n    },\n    expediteDiscExchange/)[1]
+const body = source.match(/    beginDiscExchange\(\) {([\s\S]*?)\r?\n    },\r?\n    expediteDiscExchange/)[1]
 
 function environment({ mobile = false, rotated = false, reduced = false } = {}) {
   const resets = [], waiters = new Set()
@@ -12,6 +12,7 @@ function environment({ mobile = false, rotated = false, reduced = false } = {}) 
   const aligned = new Promise(resolve => { finishMotion = resolve })
   const context = {
     mobile, discExchanging: false, carouselActive: false, carouselCamera: null,
+    discExchangeSettleTimer: 0, discExchangeSettling: false, clearTimeout() {},
     softwareRendering: false, powerSave: false, reduced: { matches: reduced },
     view: { theta: rotated ? 0.3 : 0, phi: Math.PI / 2 },
     initialView: { theta: 0, phi: Math.PI / 2 }, viewMotion: null,

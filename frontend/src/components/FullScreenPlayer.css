@@ -1629,3 +1629,89 @@ html .fullscreen-player .fullscreen-tools .fullscreen-tool:disabled {
 @media (max-width: 380px) {
   html .fullscreen-player .fullscreen-tools { gap: 4px; padding: 6px 8px; }
 }
+
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 768px),
+       (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .fullscreen-player,
+  .fullscreen-player.has-lyrics {
+    padding-block: calc(var(--safe-top) + 6px) calc(var(--safe-bottom) + 8px);
+    padding-inline: max(var(--fs-pad-x), var(--safe-left)) max(var(--fs-pad-x), var(--safe-right));
+  }
+
+  .fullscreen-player .fullscreen-header {
+    top: 0;
+    left: 0;
+    width: 100%;
+  }
+
+  .fullscreen-header > .fullscreen-icon:first-child,
+  .fullscreen-header > .fullscreen-icon:last-child {
+    width: 44px;
+    height: 44px;
+    margin-inline: 0;
+  }
+
+  .fullscreen-player:not(.has-lyrics) {
+    --fs-art: min(300px, 30vw, calc(100vh - var(--safe-top) - var(--safe-bottom) - 72px));
+    --fs-art: min(300px, 30vw, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 72px));
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-rows: auto minmax(min-content, 1fr) auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'header header'
+      'cover  info'
+      'cover  progress'
+      'cover  controls'
+      'cover  tools'
+      'cover  .';
+    column-gap: clamp(16px, 4vw, 40px);
+  }
+
+  .fullscreen-player:not(.has-lyrics) :is(.fullscreen-body, .fullscreen-content) { display: contents; }
+  .fullscreen-player:not(.has-lyrics) .fullscreen-header { grid-area: header; }
+  .fullscreen-player:not(.has-lyrics) .fullscreen-logo { visibility: visible; height: 36px; }
+  .fullscreen-player:not(.has-lyrics) :is(.fullscreen-hero, .fullscreen-info-side) { display: none; }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-art {
+    grid-area: cover;
+    place-self: center;
+    margin: 0;
+    overflow: hidden;
+    border-radius: 12px;
+  }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-art img { display: block; }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-info {
+    grid-area: info;
+    align-self: end;
+    padding: 0;
+    text-align: center;
+  }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-progress {
+    grid-area: progress;
+    max-width: 420px;
+    margin-top: 8px;
+  }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-controls {
+    grid-area: controls;
+    justify-content: center;
+    margin-top: 8px;
+    gap: clamp(4px, 1.5vw, 12px);
+  }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-controls .fullscreen-icon {
+    width: 44px;
+    height: 44px;
+  }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-play { width: 56px; height: 56px; }
+
+  .fullscreen-player:not(.has-lyrics) .fullscreen-tools {
+    grid-area: tools;
+    margin: 8px auto 0;
+    padding: 4px 8px;
+  }
+}

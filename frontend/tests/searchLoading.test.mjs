@@ -26,7 +26,7 @@ const responses = {
   '/search/external/playlists': [{ id: 6, title: 'External playlist' }],
 }
 
-async function mountSearch(initial = {}, props = {}) {
+async function mountSearch(initial = {}, props = {}, { wide = false } = {}) {
   const played = [], prefetched = [], queues = []
   const hooks = [], effects = [], timers = new Map(), requests = [], snapshots = []
   let index = 0, timerId = 0, dirty = true, tree
@@ -40,6 +40,7 @@ async function mountSearch(initial = {}, props = {}) {
       }]
     },
     useMemo: (factory) => factory(),
+    useDeferredValue: value => value,
     useRef(initialValue) {
       const hook = hooks[index++] ??= { current: initialValue }
       return hook
@@ -57,12 +58,15 @@ async function mountSearch(initial = {}, props = {}) {
       effects.push(() => { hook.cleanup?.(); hook.cleanup = callback() })
     },
   }
-  const jsx = (type, props, key) => ({ type, props, key })
+  const jsx = (type, props, key) => type === 'VirtualTrackBody'
+    ? { type: props.as || 'tbody', props: { ...props, children: props.tracks.map((track, index) => props.children(track, index)) }, key }
+    : { type, props, key }
   const noop = () => {}
   const modules = {
     react,
     '@/components/icons': icons,
     '../hooks/useOffline': { useOffline: () => false },
+    '../hooks/useMediaQuery': { useCompactLayout: () => !wide, useMediaQuery: () => wide },
     '../services/connectivity': { isOffline: () => false },
     '../services/offlineTracks': {
       useOfflineTracks: Object.assign(
@@ -105,7 +109,7 @@ async function mountSearch(initial = {}, props = {}) {
     '../utils/musicLinks': { parseMusicLink, linkPagePath },
   }
   const searchParams = new URLSearchParams()
-  for (const component of ['Spinner', 'ArtistLink', 'Carousel', 'SourceIcon', 'SearchTrackTable']) {
+  for (const component of ['Spinner', 'ArtistLink', 'Carousel', 'SourceIcon', 'SearchTrackTable', 'VirtualTrackBody']) {
     modules[`../components/${component}`] = { default: component }
   }
   modules['../assets/default-cover.webp'] = { default: 'cover.webp' }
@@ -333,12 +337,13 @@ test('guests keep the same search results and use the regular player', async () 
   assert.equal(app.loading(), 0)
   assert.deepEqual(app.titles(), ['Исполнители', 'Плейлисты', 'Плейлисты сервисов', 'Лучшие совпадения', 'YouTube Music', 'SoundCloud'])
   assert.equal(app.nodes((node) => node.type === 'TrackContextMenu').length, 1)
+  assert.equal(app.nodes((node) => node.type === 'SearchTrackTable').length, 0)
   app.nodes((node) => node.props?.className === 'track-item')[0].props.onClick()
   assert.equal(app.played.length, 1)
 })
 
 test('desktop search tables keep playback within the selected section', async () => {
-  const app = await mountSearch()
+  const app = await mountSearch({}, {}, { wide: true })
   await app.start()
   await app.complete('/search/', {
     tracks: [...responses['/search/'].tracks, { id: 8, title: 'Counterfeit', artist: 'Limp Bizkit' }],
@@ -347,6 +352,7 @@ test('desktop search tables keep playback within the selected section', async ()
   for (const url of endpoints.slice(1)) await app.complete(url)
   const tables = app.nodes((node) => node.type === 'SearchTrackTable')
   assert.equal(tables.length, 4)
+  assert.equal(app.nodes((node) => node.props?.className === 'track-item').length, 0)
   for (const table of tables) table.props.onPlay(table.props.tracks[0])
   assert.deepEqual(app.played.map((track) => track.id), [3, 8, 4, 5])
   assert.deepEqual(app.queues.map(({ queue }) => Array.from(queue, (track) => track.id)), [[3, 1], [8], [4], [5]])

@@ -1,0 +1,38 @@
+[
+  {
+    "name": "after-390-profile",
+    "overflow": false
+  },
+  {
+    "navigation": true,
+    "toggle": true
+  },
+  {
+    "name": "after-390-app",
+    "overflow": false
+  },
+  {
+    "name": "after-1280-app",
+    "overflow": false
+  },
+  {
+    "name": "after-320-app",
+    "overflow": false
+  },
+  {
+    "name": "after-768-wave",
+    "overflow": false
+  },
+  {
+    "name": "after-1920-account",
+    "overflow": false
+  },
+  {
+    "name": "after-375-feedback",
+    "overflow": false
+  },
+  {
+    "name": "after-390-taste",
+    "overflow": false
+  }
+]

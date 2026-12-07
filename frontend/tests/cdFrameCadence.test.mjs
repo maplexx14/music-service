@@ -1,8 +1,34 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createCdFrameCadence } from '../src/utils/cdFrameCadence.js'
+import { createCdFrameCadence, createCdDisplayCadence } from '../src/utils/cdFrameCadence.js'
 
 const refreshRates = [60, 75, 90, 120, 144, 165, 240]
+
+for (const hz of refreshRates) {
+  test(`resting GPU draws evenly at or above 60fps on ${hz}Hz`, () => {
+    const clock = createCdDisplayCadence()
+    const divisor = Math.max(1, Math.floor(hz / 60))
+    const rendered = []
+    for (let index = 0; index < hz * 4; index++) {
+      const jitter = index % 2 ? -.3 : .3
+      const draw = clock.shouldRender(index * 1000 / hz + jitter)
+      if (index > hz && draw) rendered.push(index)
+    }
+    for (let index = 1; index < rendered.length; index++) assert.equal(rendered[index] - rendered[index - 1], divisor)
+    assert.ok(hz / divisor >= 60)
+    for (let index = hz * 4; index < hz * 5; index++) assert.equal(clock.shouldRender(index * 1000 / hz, true), true)
+    clock.reset()
+    assert.equal(clock.shouldRender(10000), true, 'Resume draws immediately')
+  })
+}
+
+test('Firefox millisecond timestamp rounding preserves two-refresh holds at 144Hz', () => {
+  const clock = createCdDisplayCadence(), drawn = []
+  for (let index = 0; index < 144 * 5; index++) {
+    if (clock.shouldRender(Math.round(index * 1000 / 144)) && index > 144) drawn.push(index)
+  }
+  for (let index = 1; index < drawn.length; index++) assert.equal(drawn[index] - drawn[index - 1], 2)
+})
 
 for (const hz of refreshRates) {
   test(`motion renders every ${hz} Hz refresh regardless of the playback budget`, () => {

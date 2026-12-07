@@ -8,10 +8,7 @@
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64-v7.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v7.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <!-- maximum-scale=1: iOS зумит страницу при фокусе на поле с шрифтом
-         мельче 16px и не отзумливает обратно — интерфейс «уезжал». Ручной
-         пинч-зум iOS при этом всё равно разрешает. -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#050505" />
     <meta name="application-name" content="bolt" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -160,6 +157,6 @@
       </filter>
     </svg>
     <div id="root"></div>
-    <script type="module" src="/src/deviceEntry.js"></script>
+    <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

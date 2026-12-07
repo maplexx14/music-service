@@ -70,8 +70,8 @@ test('GPU composition reuses geometry and textures and releases all work on hide
     const api = createCdGpuVolume({parent,motionElement:{style:{getPropertyValue:k=>cropProperties[k] || ''}},getDiscTransform:()=>'current-chassis-disc-plane',getMotionTransform:()=>'sampled-motion',onFailure:()=>failures++})
     api.refresh(); api.sync(true,true)
     assert.equal(canvases[0].requests[0][1].antialias,true,'Native-density presentation must retain MSAA')
-    assert.equal(api.status().width,100,'A 1x display uses native resolution')
-    assert.equal(api.status().height,50)
+    assert.equal(api.status().width,150,'A 1x display supersamples the projected contour to avoid jagged edges')
+    assert.equal(api.status().height,75)
     assert.equal(parent.dataset.cdGpuVolume,'true')
     classes.clear()
     assert.equal(parent.dataset.cdGpuVolume,'true','A React className update cannot expose the original shell')
@@ -104,8 +104,8 @@ test('GPU composition reuses geometry and textures and releases all work on hide
     assert.equal(canvases[0].style.display,'none','Paused playback releases the WebGL presentation surface')
     assert.equal(canvases[1].style.display,'block','A resolved bitmap preserves the paused image')
     assert.equal(frames.size,0,'A paused bitmap needs no drawing clock')
-    assert.equal(api.status().width,39,'Transparent stage margins do not consume the GPU drawing buffer')
-    assert.equal(api.status().height,26)
+    assert.equal(api.status().width,59,'Transparent stage margins do not consume the GPU drawing buffer')
+    assert.equal(api.status().height,39)
     window.devicePixelRatio = 2
     api.sync(true,false)
     assert.equal(api.status().width,59,'High-density displays retain the existing quality cap')
@@ -162,6 +162,41 @@ test('GPU composition reuses geometry and textures and releases all work on hide
       assert.equal(frames.size,0,'Pausing stops the uncapped compositor')
       smooth.dispose()
     }
+    let interacting = false
+    const economical = createCdGpuVolume({ parent, motionElement: { style: { getPropertyValue: () => '' } },
+      frameRate: 60, isInteracting: () => interacting })
+    economical.refresh(); economical.sync(true, true)
+    const economicalStart = performance.now()
+    const sample = at => {
+      const [id, callback] = frames.entries().next().value
+      frames.delete(id); callback(at)
+    }
+    const restingDraws = economical.status().draws
+    for (let index = 1; index <= 120; index++) sample(economicalStart + index * 1000 / 120)
+    assert.ok(Math.abs(economical.status().draws - restingDraws - 60) <= 1, 'Resting playback retains 60 frames per second')
+    interacting = true
+    const interactionDraws = economical.status().draws
+    for (let index = 1; index <= 120; index++) sample(economicalStart + 1000 + index * 1000 / 120)
+    assert.equal(economical.status().draws - interactionDraws, 120, 'Moving chassis renders every refresh without uneven frame holds')
+    economical.dispose()
+    assert.equal(frames.size, 0)
+    const aligned = createCdGpuVolume({ parent, motionElement: { style: { getPropertyValue: () => '' } }, refreshAligned: true })
+    aligned.refresh(); aligned.sync(true, true)
+    const alignedStart = performance.now()
+    for (let index = 1; index <= 144; index++) sample(alignedStart + index * 1000 / 144)
+    const alignedDraws = aligned.status().draws, alignedUploads = calls.uploads
+    for (let index = 145; index <= 288; index++) sample(alignedStart + index * 1000 / 144)
+    assert.equal(aligned.status().draws - alignedDraws, 72, '144Hz resting presentation draws exactly 72 frames per second')
+    assert.equal(calls.uploads, alignedUploads, 'Display alignment reuses uploaded textures')
+    aligned.sync(false)
+    assert.equal(frames.size, 0, 'Hiding the aligned presenter cancels its clock')
+    aligned.dispose()
+    const reduced = createCdGpuVolume({ parent, motionElement: { style: { getPropertyValue: () => '' } }, pixelRatioCap: 0.85 })
+    reduced.refresh(); reduced.sync(true, false)
+    assert.equal(reduced.status().width, 85, 'Presentation resolution can shrink independently of animation cadence')
+    assert.equal(reduced.status().height, 43)
+    assert.equal(canvases[canvases.length - 3].requests[0][1].antialias, true, 'Reduced resolution retains multisample contour smoothing')
+    reduced.dispose()
     let playing = true
     const stillIndex = canvases.length + 1
     const bounded = createCdGpuVolume({ parent, motionElement: { style: { getPropertyValue: () => '' } }, isAnimating: () => playing })
@@ -194,11 +229,11 @@ test('GPU composition reuses geometry and textures and releases all work on hide
     const envelope = [new DOMMatrix()]
     const cropped = createCdGpuVolume({parent,motionElement:{style:{getPropertyValue:()=>''}},getMotionEnvelope:()=>envelope})
     cropped.refresh(); cropped.sync(true,false)
-    assert.equal(cropped.status().width,28,'A measured envelope removes transparent margins without reducing pixel density')
-    assert.equal(cropped.status().height,28)
+    assert.equal(cropped.status().width,42,'A measured envelope removes transparent margins without reducing pixel density')
+    assert.equal(cropped.status().height,42)
     sources[1].width = 24
     cropped.refresh(); cropped.sync(true,false)
-    assert.equal(cropped.status().width,36,'Changed shell geometry rebuilds the envelope before presentation')
+    assert.equal(cropped.status().width,54,'Changed shell geometry rebuilds the envelope before presentation')
     cropped.dispose()
     assert.equal(frames.size,0)
     const reflection = {...sources[0],style:{...sources[0].style},dataset:{},classList:{contains:name=>name==='cd-deck-disc-reflection'}}

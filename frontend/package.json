@@ -20,6 +20,7 @@
     "@animateicons/react": "^0.13.0",
     "@remix-run/router": "^1.23.2",
     "@tailwindcss/postcss": "^4.1.18",
+    "@tanstack/react-virtual": "^3.14.32",
     "axios": "^1.6.5",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

@@ -6,6 +6,7 @@ import { peekCache, writeCache, PLAYLIST_PAGE_SIZE, LIKED_CACHE_KEY } from '../s
 import Spinner from '../components/Spinner'
 import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
+import VirtualTrackBody from '../components/VirtualTrackBody'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll'
@@ -364,13 +365,14 @@ function LikedSongs({ guest = false } = {}) {
                 <th></th>
               </tr>
             </thead>
-            <tbody>
-              {playlist.tracks.map((track, index) => {
+            <VirtualTrackBody tracks={playlist.tracks}>
+              {(track, index, rowRef) => {
                 const isCurrent = currentTrackId === track.id
                 const isLiked = likedSet.has(track.id)
                 return (
                   <TrackTableRow
                     key={track.id}
+                    rowRef={rowRef}
                     track={track}
                     index={index}
                     isCurrent={isCurrent}
@@ -379,8 +381,8 @@ function LikedSongs({ guest = false } = {}) {
                     actionsRef={rowActions}
                   />
                 )
-              })}
-            </tbody>
+              }}
+            </VirtualTrackBody>
           </table>
         ) : (
           <div className="empty-playlist">

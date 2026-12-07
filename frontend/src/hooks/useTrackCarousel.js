@@ -55,6 +55,7 @@ export function useTrackCarousel({
     clearTimeout(m.timer)
     if (!m.release) m.release = holdHeavyAnimations()
     strip.style.willChange = 'transform'
+    strip.dataset.carouselMoving = ''
   }
 
   // Доезд запущен на duration мс — по его окончании всё отпускаем.
@@ -62,7 +63,10 @@ export function useTrackCarousel({
     const m = motionRef.current
     clearTimeout(m.timer)
     m.timer = setTimeout(() => {
-      if (strip) strip.style.willChange = ''
+      if (strip) {
+        strip.style.willChange = ''
+        delete strip.dataset.carouselMoving
+      }
       m.release?.()
       m.release = null
     }, duration + 50)

@@ -446,7 +446,7 @@ for (const synchronous of [false, true]) {
 }
 
 for (const scenario of [
-  { source: 'flow', path: '/', label: 'поток' },
+  { source: 'flow', path: '/', label: 'Поток' },
   { source: null, path: '/liked', context: { kind: 'liked', title: 'Понравившиеся' }, label: 'Любимое' },
   { source: null, path: `/playlists/${uuid(42)}`, context: { kind: 'playlist', title: 'Вечерний плейлист' }, label: 'Вечерний плейлист' },
   { source: 'artist', path: '/artists/Muse', context: { title: 'Muse' }, label: 'Muse' },
@@ -488,12 +488,12 @@ test('shuffle captures the playlist name and originating page before awaiting mo
 
 test('legacy contexts identify flow, liked and encoded artist pages without using the song artist', () => {
   const currentTrack = { artist: 'Different Artist' }
-  assert.equal(playbackLabel({ currentTrack, source: 'flow' }), 'поток')
+  assert.equal(playbackLabel({ currentTrack, source: 'flow' }), 'Поток')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: '/liked' } }), 'Любимое')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: `/artists/${encodeURIComponent('Король и Шут')}` } }), 'Король и Шут')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: '/artists/%E0' } }), '%E0')
   assert.equal(playbackLabel({ currentTrack, playContext: { path: '/search' } }), 'Поиск')
-  assert.equal(playbackLabel({ currentTrack: null, playContext: { title: 'Previous Playlist' } }), 'поток')
+  assert.equal(playbackLabel({ currentTrack: null, playContext: { title: 'Previous Playlist' } }), 'Поток')
 })
 
 const flowTracks = (start = 100) => Array.from({ length: 6 }, (_, i) => ({ id: uuid(start + i), title: `Flow ${start + i}` }))
@@ -531,7 +531,7 @@ for (const scenario of [
     assert.equal(store.getState().isPlaying, true)
     assert.equal(store.getState().flowActive, true)
     assert.equal(store.getState().source, 'flow')
-    assert.equal(playbackLabel(store.getState()), 'поток')
+    assert.equal(playbackLabel(store.getState()), 'Поток')
     assert.equal(store.getState().flowStartIndex, null)
     assert.deepEqual(clicks.map(({ action }) => action), ['playlist'])
   })
@@ -760,5 +760,5 @@ test('restoring a trimmed queue preserves the transition from its last album tra
   reopened.getState().nextTrack('ended')
   assert.equal(reopened.getState().currentTrack.id, uuid(100))
   assert.equal(reopened.getState().flowActive, true)
-  assert.equal(playbackLabel(reopened.getState()), 'поток')
+  assert.equal(playbackLabel(reopened.getState()), 'Поток')
 })

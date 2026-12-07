@@ -1,0 +1,302 @@
+[
+  {
+    "viewport": {
+      "width": 320,
+      "height": 568
+    },
+    "path": "/",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 496,
+      "width": 296,
+      "height": 64,
+      "top": 496,
+      "right": 308,
+      "bottom": 560,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 320,
+      "height": 568
+    },
+    "path": "/search",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 496,
+      "width": 296,
+      "height": 64,
+      "top": 496,
+      "right": 308,
+      "bottom": 560,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": "20px"
+  },
+  {
+    "viewport": {
+      "width": 320,
+      "height": 568
+    },
+    "path": "/playlists",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 496,
+      "width": 296,
+      "height": 64,
+      "top": 496,
+      "right": 308,
+      "bottom": 560,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 320,
+      "height": 568
+    },
+    "path": "/settings",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 496,
+      "width": 296,
+      "height": 64,
+      "top": 496,
+      "right": 308,
+      "bottom": 560,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "path": "/",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 772,
+      "width": 366,
+      "height": 64,
+      "top": 772,
+      "right": 378,
+      "bottom": 836,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "path": "/search",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 772,
+      "width": 366,
+      "height": 64,
+      "top": 772,
+      "right": 378,
+      "bottom": 836,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": "20px"
+  },
+  {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "path": "/playlists",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 772,
+      "width": 366,
+      "height": 64,
+      "top": 772,
+      "right": 378,
+      "bottom": 836,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 390,
+      "height": 844
+    },
+    "path": "/settings",
+    "overflow": false,
+    "nav": {
+      "x": 12,
+      "y": 772,
+      "width": 366,
+      "height": 64,
+      "top": 772,
+      "right": 378,
+      "bottom": 836,
+      "left": 12
+    },
+    "items": [
+      50,
+      50,
+      50,
+      50
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 844,
+      "height": 390
+    },
+    "path": "/",
+    "overflow": false,
+    "nav": {
+      "x": 150,
+      "y": 326,
+      "width": 544,
+      "height": 56,
+      "top": 326,
+      "right": 694,
+      "bottom": 382,
+      "left": 150
+    },
+    "items": [
+      48,
+      48,
+      48,
+      48
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 844,
+      "height": 390
+    },
+    "path": "/search",
+    "overflow": false,
+    "nav": {
+      "x": 150,
+      "y": 326,
+      "width": 544,
+      "height": 56,
+      "top": 326,
+      "right": 694,
+      "bottom": 382,
+      "left": 150
+    },
+    "items": [
+      48,
+      48,
+      48,
+      48
+    ],
+    "inputFont": "20px"
+  },
+  {
+    "viewport": {
+      "width": 844,
+      "height": 390
+    },
+    "path": "/playlists",
+    "overflow": false,
+    "nav": {
+      "x": 150,
+      "y": 326,
+      "width": 544,
+      "height": 56,
+      "top": 326,
+      "right": 694,
+      "bottom": 382,
+      "left": 150
+    },
+    "items": [
+      48,
+      48,
+      48,
+      48
+    ],
+    "inputFont": null
+  },
+  {
+    "viewport": {
+      "width": 844,
+      "height": 390
+    },
+    "path": "/settings",
+    "overflow": false,
+    "nav": {
+      "x": 150,
+      "y": 326,
+      "width": 544,
+      "height": 56,
+      "top": 326,
+      "right": 694,
+      "bottom": 382,
+      "left": 150
+    },
+    "items": [
+      48,
+      48,
+      48,
+      48
+    ],
+    "inputFont": null
+  }
+]

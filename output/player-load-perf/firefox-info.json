@@ -1,0 +1,350 @@
+{
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0",
+  "renderer": "ANGLE (AMD, Radeon R9 200 Series Direct3D11 vs_5_0 ps_5_0), or similar",
+  "hidden": false,
+  "canvases": [
+    {
+      "class": "",
+      "width": 512,
+      "height": 512,
+      "visible": "visible",
+      "display": "block"
+    },
+    {
+      "class": "",
+      "width": 512,
+      "height": 512,
+      "visible": "visible",
+      "display": "block"
+    },
+    {
+      "class": "",
+      "width": 512,
+      "height": 512,
+      "visible": "visible",
+      "display": "block"
+    },
+    {
+      "class": "",
+      "width": 512,
+      "height": 512,
+      "visible": "visible",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-canvas cd-deck-frame is-ready",
+      "width": 1095,
+      "height": 782,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-canvas is-ready",
+      "width": 1642,
+      "height": 1173,
+      "visible": "hidden",
+      "display": "none"
+    },
+    {
+      "class": "cd-deck-gpu-volume",
+      "width": 490,
+      "height": 573,
+      "visible": "visible",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-gpu-volume cd-deck-gpu-still",
+      "width": 300,
+      "height": 150,
+      "visible": "visible",
+      "display": "none"
+    },
+    {
+      "class": "cd-deck-volume-face is-front",
+      "width": 721,
+      "height": 787,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-back",
+      "width": 235,
+      "height": 256,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-0",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-1",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-2",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-3",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-4",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-5",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-6",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-0-7",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-right",
+      "width": 734,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-0",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-1",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-2",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-3",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-4",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-5",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-6",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-1-7",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-bottom",
+      "width": 668,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-0",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-1",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-2",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-3",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-4",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-5",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-6",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-2-7",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-left",
+      "width": 734,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-0",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-1",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-2",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-3",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-4",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-5",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-6",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-corner-3-7",
+      "width": 6,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-top",
+      "width": 668,
+      "height": 88,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-volume-face is-panel",
+      "width": 684,
+      "height": 74,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "",
+      "width": 512,
+      "height": 512,
+      "visible": "hidden",
+      "display": "block"
+    },
+    {
+      "class": "cd-deck-disc-reflection",
+      "width": 512,
+      "height": 512,
+      "visible": "hidden",
+      "display": "block"
+    }
+  ]
+}

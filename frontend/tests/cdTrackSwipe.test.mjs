@@ -139,10 +139,11 @@ test('swiping the 3D disc switches once through playback transport and never tog
   assert.equal(env.scene['data-swipe-ignore'], '', 'The swipe belongs to the player, not page navigation')
 })
 
-test('swiping the chassis works, while a chassis background tap does not start playback', () => {
+test('swiping or tapping outside the disc leaves page gestures and playback alone', () => {
   const env = player({ action: null })
   env.start(); env.move(250); env.end(250)
-  assert.deepEqual(env.calls, ['previous'])
+  assert.deepEqual(env.calls, [])
+  assert.equal(env.captures.size, 0)
   const tap = player({ action: null })
   tap.start(); tap.end(150)
   assert.deepEqual(tap.calls, [])

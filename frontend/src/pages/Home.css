@@ -35,46 +35,21 @@
   margin-bottom: 28px;
 }
 
-/* Переключатель Главная ⇄ История в стиле нижней навигации (Layout.css):
-   тёмная капсула с градиентным кольцом, фиолетовая подсветка едет
-   под активной вкладкой (::before). Позиция подсветки — от data-active. */
+/* Переключатель рекомендаций и истории без внешнего кольца. */
 .home-tabs {
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 0;
   padding: 6px;
-  border: 1px solid transparent;
-  background: linear-gradient(#0a0a0e, #0a0a0e) padding-box,
-    linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08)) border-box;
+  border: none;
+  background: #0a0a0e;
   border-radius: var(--radius-pill);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
 }
 
-/* 1px-кольцо светлым градиентом сверху вниз, как у .mobile-nav-global. */
 .home-tabs::after {
   content: none;
-}
-
-@media (max-width: 768px), (hover: none) and (pointer: coarse) {
-  .home-tabs {
-    background: #0a0a0e;
-    border: none;
-  }
-
-  .home-tabs::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08));
-    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-  }
 }
 
 .home-tabs::before {
@@ -219,6 +194,56 @@
   background: var(--hero-c3);
 }
 
+.hero-flow-ambient {
+  position: absolute;
+  inset: 0;
+  background: #100d13;
+}
+
+.hero-flow-ambient > .cd-deck-ambient .cd-deck-ambient-orbit {
+  width: min(190%, 1400px);
+  scale: 1.16 0.9;
+}
+
+.hero-flow-ambient > .cd-deck-ambient {
+  opacity: 0.95;
+}
+
+.hero-flow-ambient-depth {
+  position: absolute;
+  inset: 0;
+  opacity: 0.62;
+  --cd-ambient-accent: #b08ce9;
+}
+
+.hero-flow-ambient-depth .cd-deck-ambient-orbit {
+  width: min(205%, 1500px);
+  scale: 1.2 1.05;
+  --cd-ambient-duration: 93;
+  --cd-ambient-phase: 120;
+}
+
+.hero-flow-ambient-secondary {
+  position: absolute;
+  inset: 0;
+  opacity: 0.58;
+  --cd-ambient-accent: #8295df;
+}
+
+.hero-flow-ambient-secondary .cd-deck-ambient-orbit {
+  width: min(175%, 1280px);
+  top: 46%;
+  left: 56%;
+  scale: 1.08 0.86;
+  --cd-ambient-duration: 67;
+  --cd-ambient-direction: -1;
+  --cd-ambient-phase: 123.5820895522;
+}
+
+.hero-section:has(.hero-flow-ambient)::after {
+  content: none;
+}
+
 /* Проигрыватель собран заранее и скрыт; по показу выезжает снизу. */
 .hero-deck-reveal {
   position: absolute;
@@ -341,7 +366,7 @@
   line-height: 1;
   letter-spacing: -0.02em;
   color: var(--text-primary);
-  filter: drop-shadow(0 4px 14px rgba(0, 0, 0, 0.45));
+  filter: none;
   pointer-events: none;
   user-select: none;
 }
@@ -393,24 +418,34 @@
   transition: background-color 160ms var(--ease-out), transform 160ms var(--ease-out);
 }
 
-.flow-start-button {
-  background: linear-gradient(180deg, #202025, #17171b);
-  border-color: rgba(255, 255, 255, 0.08);
-  border-top-color: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04),
-    0 2px 4px rgba(0, 0, 0, 0.2), 0 5px 12px rgba(0, 0, 0, 0.3);
-  transition: background-color 160ms var(--ease-out),
-    box-shadow 160ms var(--ease-out), transform 160ms var(--ease-out);
-}
-
-.flow-start-button:active:not(:disabled) {
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.22),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.035);
-}
-
 .flow-start-button svg,
 .wave-settings-link svg {
   flex-shrink: 0;
+}
+
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  .hero-section .flow-controls .flow-start-button,
+  .hero-section .flow-controls .wave-settings-link {
+    position: relative;
+    height: 36px;
+    min-height: 36px;
+    padding-inline: 12px;
+    gap: 6px;
+    font-size: 13px;
+  }
+
+  .hero-section .flow-controls .flow-start-button::before,
+  .hero-section .flow-controls .wave-settings-link::before {
+    content: '';
+    position: absolute;
+    inset: -4px 0;
+  }
+
+  .hero-section .flow-controls .flow-start-button svg,
+  .hero-section .flow-controls .wave-settings-link svg {
+    width: 16px;
+    height: 16px;
+  }
 }
 
 .flow-start-button span {
@@ -423,13 +458,11 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .flow-start-button:hover:not(:disabled) {
-    background: linear-gradient(180deg, #26262c, #1c1c21);
+  .flow-start-button:hover:not(:disabled),
+  .wave-settings-link:hover {
+    background: rgba(0, 0, 0, 0.45);
   }
 
-  .wave-settings-link:hover {
-    background: rgba(0, 0, 0, 0.5);
-  }
 }
 
 .flow-start-button:active:not(:disabled),
@@ -519,7 +552,7 @@
   display: grid;
   place-items: center;
   overflow: hidden;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  box-shadow: none;
   transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.32s ease;
 }
 
@@ -553,7 +586,7 @@
   place-items: center;
   background: rgba(0, 0, 0, 0.25);
   color: var(--text-primary);
-  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  text-shadow: none;
   pointer-events: none;
   transition: background-color 0.32s ease;
 }
@@ -561,11 +594,12 @@
 .wave-title--initial,
 .wave-gif-button--initial,
 .wave-gif-button--initial .wave-gif-icon {
-  background: var(--brand-accent-fill);
+  background: #fff;
+  color: #000;
 }
 
 .wave-title--initial {
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.035));
+  background-image: none;
   box-shadow: none;
 }
 
@@ -573,18 +607,18 @@
   .wave-title--initial:hover,
   .wave-gif-button--initial:hover,
   .wave-gif-button--initial:hover .wave-gif-icon {
-    background: color-mix(in srgb, var(--brand-accent-fill) 82%, #fff);
+    background: #ededed;
   }
 
   .wave-title--initial:hover {
-    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(0, 0, 0, 0.035));
+    background-image: none;
   }
 }
 
 .wave-title--initial:active,
 .wave-gif-button--initial:active,
 .wave-gif-button--initial:active .wave-gif-icon {
-  background: color-mix(in srgb, var(--brand-accent-fill) 72%, #000);
+  background: #d9d9d9;
 }
 
 .wave-title--initial:active {
@@ -592,22 +626,20 @@
 }
 
 .hero-section.is-mobile-hero .wave-title--initial {
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.12));
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.26), 0 3px 0 rgba(0, 0, 0, 0.24), 0 8px 18px rgba(0, 0, 0, 0.3);
+  background-image: none;
+  box-shadow: none;
 }
 
 .hero-section.is-mobile-hero .wave-title--initial:active:not(:disabled) {
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.26), 0 2px 5px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 
 /* Стартовая кнопка на тёмном фоне: мягкое свечение вместо грязной тени и
    светлое кольцо, чтобы круг отделялся от фона. Треугольник сдвинут вправо
    на 2px: визуальный центр play сидит левее геометрического. */
 .wave-gif-button--initial {
-  border-color: color-mix(in srgb, var(--brand-accent) 45%, transparent);
-  box-shadow:
-    0 0 0 6px color-mix(in srgb, var(--brand-accent) 12%, transparent),
-    0 0 44px color-mix(in srgb, var(--brand-accent-fill) 60%, transparent);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .wave-gif-button--initial .wave-gif-icon > svg {
@@ -988,9 +1020,16 @@
   cursor: pointer;
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   .page-container.home-page {
     padding-top: 0;
+    --home-logo-height: 48px;
+    --home-header-padding: 8px;
+    --home-header-height: calc(var(--safe-top) + var(--home-logo-height) + 2 * var(--home-header-padding));
+    --home-header-overlap: 18px;
+    --home-intro-bottom: calc(var(--player-bottom) + var(--player-height) + 8px);
+    --home-hero-min-height: 280px;
+    --home-tabs-space: 0px;
   }
 
   .home-intro {
@@ -1002,7 +1041,7 @@
   }
 
   .home-tabs {
-    margin-top: 16px;
+    margin-top: 12px;
   }
 
   .home-tab {
@@ -1014,21 +1053,20 @@
      проглядывает фон экрана. Верхние углы потока прямые — их перекрывают
      скруглённые нижние углы шапки, и в просвете виден градиент потока. */
   .home-page .home-intro > .hero-section {
-    margin-inline: -16px;
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
+    height: max(var(--home-hero-min-height), calc(100vh - var(--home-header-height) + var(--home-header-overlap) - var(--home-intro-bottom) - var(--home-tabs-space)));
+    height: max(var(--home-hero-min-height), calc(100dvh - var(--home-header-height) + var(--home-header-overlap) - var(--home-intro-bottom) - var(--home-tabs-space)));
+    max-height: none;
+    margin: calc(0px - var(--home-header-overlap)) calc(0px - var(--page-padding)) 0;
+    border-radius: 0;
   }
 
-  /* Фон самой шапки прозрачный: поток заходит под неё на 24px (см. margin у
-     .hero-section ниже), и за скруглёнными нижними углами шапки виден его
-     градиент, а не плоский цвет. Чёрная подложка ::before остаётся. */
+  /* Поток виден за скруглёнными углами шапки. */
   .home-page .home-intro > .mobile-header {
     background-color: transparent;
   }
 
   /* Шапка — логотип слева, аватар справа, во всю ширину от самого верха
-     экрана, со скруглёнными нижними углами: под ней виден градиент «потока».
-     Знак на прозрачном фоне. Высота: safe-area + 12 + логотип 48 + 8. */
+     экрана, со скруглёнными нижними углами. */
   .mobile-header {
     --mobile-header-radius: 24px;
     position: relative;
@@ -1037,8 +1075,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 0 -16px;
-    padding: calc(var(--safe-top) + 12px) 16px 8px;
+    margin: 0 calc(0px - var(--page-padding));
+    padding: calc(var(--safe-top) + var(--home-header-padding)) var(--page-padding) var(--home-header-padding);
     background-color: var(--mobile-header-backdrop, #100d13);
     transition: background-color 900ms ease-in-out;
   }
@@ -1069,9 +1107,14 @@
 
   .mobile-logo-img {
     display: block;
-    height: 48px;
+    height: var(--home-logo-height);
     width: auto;
     object-fit: contain;
+  }
+
+  .mobile-header .mobile-avatar {
+    width: 44px;
+    height: 44px;
   }
 
   .hero-grainient {
@@ -1080,24 +1123,11 @@
 
   .hero-section {
     z-index: 1;
-    flex-direction: column;
-    /* Fill the first screen behind the floating player and navigation.
-       The header overlaps by 24px; the home/history tabs follow below. */
-    height: calc(100vh - var(--safe-top) - 44px);
-    height: calc(100svh - var(--safe-top) - 44px);
-    height: calc(100dvh - var(--safe-top) - 44px);
-    padding: 0;
-    margin: -24px -16px 0;
-    width: calc(100% + 32px);
-    border-radius: 0;
-    align-items: center;
-    justify-content: center;
   }
 
   .hero-section .wave-widget,
   .hero-section .flow-disc-position {
-    /* Anchor the main record and playback control to the visible screen. */
-    top: var(--flow-center-y, calc(50vh - var(--safe-top) - 44px));
+    top: 50%;
   }
 
   .wave-gif-button img {
@@ -1112,23 +1142,22 @@
 
   .hero-section,
   .hero-section.has-cd {
-    /* Match the reference: the main record fills 90% of the phone's width. */
-    --disc-size: min(600px, 90vw, 76svh);
+    --disc-size: min(600px, 88vw, 60vh);
+  }
+
+  @supports (height: 1cqh) {
+    .hero-section,
+    .hero-section.has-cd {
+      --disc-size: min(600px, 88vw, 66cqh);
+    }
   }
 
   .hero-section.has-cd {
     --heading-gap: 24px;
   }
 
-  @supports not (height: 1svh) {
-    .hero-section,
-    .hero-section.has-cd {
-      --disc-size: min(600px, 90vw, 76vh);
-    }
-  }
-
   .wave-heading {
-    font-size: clamp(40px, 13vw, 60px);
+    font-size: clamp(36px, 12vw, 56px);
     bottom: calc(100% + 16px);
   }
 
@@ -1188,11 +1217,6 @@
 }
 
 @media (max-width: 380px) {
-  .hero-section {
-    margin-inline: -12px;
-    width: calc(100% + 24px);
-  }
-
   .tracks-grid,
   .playlists-grid {
     gap: 10px;
@@ -1202,6 +1226,23 @@
   .playlist-card {
     padding: 8px;
   }
+}
+
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 768px),
+       (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .page-container.home-page {
+    --home-logo-height: 44px;
+    --home-header-padding: 4px;
+    --home-header-overlap: 12px;
+    --home-hero-min-height: 180px;
+    --home-tabs-space: 0px;
+  }
+
+  .mobile-header { --mobile-header-radius: 16px; }
+
+  .wave-title { width: 64px; height: 64px; }
+  .wave-heading { font-size: 32px; }
+  .wave-gif-button img { width: 72px; height: 72px; }
 }
 
 /* Скелетон полки рекомендаций. Раньше на время холодного /recommendations

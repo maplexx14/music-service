@@ -92,6 +92,7 @@ function mount({ mobile = true, ready = [], failed = [], active = true, count = 
       animateDiscDialEntrance() { ribbons.push(true); return { cleanup() {} } },
     },
     '../hooks/useScreen': { useScreen: () => screen },
+    '../hooks/useMediaQuery': { COMPACT_LAYOUT_QUERY: '(max-width: 768px)', useCompactLayout: () => mobile },
     '../hooks/useWarmNextDiscCover': { useWarmNextDiscCover() {} },
     '../utils/media': { resolveCoverUrl: (url) => url },
     './HeroDisc': { default: 'HeroDisc' },

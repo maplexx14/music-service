@@ -23,6 +23,7 @@ import { beginOpenMorph, cancelCoverMorph } from '../utils/coverMorph'
 import { useTrackCarousel } from '../hooks/useTrackCarousel'
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress'
 import { usePowerSave } from '../hooks/usePowerSave'
+import { useCompactLayout } from '../hooks/useMediaQuery'
 import { noteSpan } from '../utils/frameMeter'
 import { openAddToPlaylist } from '../store/addToPlaylistStore'
 import { openCensorDialog } from '../store/censorDialogStore'
@@ -324,20 +325,6 @@ function PlayerProgress({ audioRef, seekable }) {
       </div>
     </>
   )
-}
-
-// Ширина мобильной раскладки — та же граница, что у @media в Player.css.
-const MOBILE_QUERY = '(max-width: 768px)'
-
-function useIsMobile() {
-  const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_QUERY).matches)
-  useEffect(() => {
-    const mq = window.matchMedia(MOBILE_QUERY)
-    const onChange = () => setMobile(mq.matches)
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
-  return mobile
 }
 
 function lightenPlayerColor(color, white) {
@@ -664,7 +651,7 @@ function PlayerInner() {
   const upNext = usePlayerStore((s) => s.getNextTrack(1))
   const hasQueuePager = usePlayerStore((s) => Boolean(s.queuePager))
   const stripRef = useRef(null)
-  const isMobile = useIsMobile()
+  const isMobile = useCompactLayout()
   const { handlers: swipeHandlers, swipedRef } = useTrackCarousel({
     enabled: isMobile,
     ignore: '[role="slider"], .player-progress-top',
@@ -751,7 +738,7 @@ function PlayerInner() {
     if (isLowQuality()) return undefined
     const fullUrl = resolveCoverUrl(currentTrack.cover_url, true)
     const heroUrl = resolveCoverUrl(currentTrack.cover_url, 'hero')
-    const wantsHero = window.matchMedia?.('(max-width: 768px)').matches && guessHeroCover(heroUrl)
+    const wantsHero = isMobile && guessHeroCover(heroUrl)
     if (!wantsHero && !heavyCoverAllowed) return undefined
     let cancelled = false
     const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, wantsHero ? 300 : 1200))
@@ -764,7 +751,7 @@ function PlayerInner() {
       cancelled = true
       cancel(handle)
     }
-  }, [currentTrack?.cover_url, currentTrack?.id, isFullScreen, heavyCoverAllowed, coverWarmAllowed])
+  }, [currentTrack?.cover_url, currentTrack?.id, isFullScreen, heavyCoverAllowed, coverWarmAllowed, isMobile])
 
   // Цвет заранее нужен только полноэкранному плееру; мини-плеер нейтральный.
   useEffect(() => {

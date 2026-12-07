@@ -1,5 +1,5 @@
 import { discSpinAnimationDegrees } from './discSpin.js'
-import { createCdFrameCadence } from './cdFrameCadence.js'
+import { createCdFrameCadence, createCdDisplayCadence } from './cdFrameCadence.js'
 
 // Present the prepared shell with one small WebGL pass. Firefox otherwise
 // composites every overlapping CSS 3D surface as a separate render task.
@@ -14,8 +14,8 @@ export function cdGpuVolumeSources(parent) {
     })
 }
 
-export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAnimating = () => true,
-  pixelRatioCap = 1.5, getDiscTransform, getMotionTransform, getMotionEnvelope, onDiscProjection, onFailure }) {
+export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAnimating = () => true, isInteracting = () => false,
+  refreshAligned = false, pixelRatioCap = 1.5, getDiscTransform, getMotionTransform, getMotionEnvelope, onDiscProjection, onFailure }) {
   const canvas = document.createElement('canvas')
   canvas.className = 'cd-deck-gpu-volume'
   // Perspective transforms need multisampling as well as filtered textures
@@ -92,6 +92,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
   parent.append(canvas)
   parent.append(still)
   const cadence = createCdFrameCadence()
+  const displayCadence = createCdDisplayCadence(frameRate || 60)
   let layers = [], visible = false, running = false, frame = 0, draws = 0, disposed = false, failed = false
   let shellSources = [], layout = null, layoutDirty = true
   let uploads = 0, uploadedBytes = 0
@@ -246,7 +247,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
       }
     }
     // MSAA smooths the projected contour at the display's pixel density.
-    const ratio = Math.min(pixelRatioCap, window.devicePixelRatio || 1, Math.sqrt(1_500_000 / (cropWidth * cropHeight)))
+    const ratio = Math.min(pixelRatioCap, Math.max(1.5, window.devicePixelRatio || 1), Math.sqrt(1_500_000 / (cropWidth * cropHeight)))
     const pixelsX = Math.max(1, Math.round(cropWidth * ratio)), pixelsY = Math.max(1, Math.round(cropHeight * ratio))
     if (canvas.width !== pixelsX || canvas.height !== pixelsY) { canvas.width = pixelsX; canvas.height = pixelsY }
     const nextLayoutKey = `${cropX}:${cropY}:${cropWidth}:${cropHeight}`
@@ -375,7 +376,9 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
       paint()
       return
     }
-    if (!frameRate || cadence.shouldRender(at, frameRate)) paint()
+    const interacting = isInteracting()
+    if (!frameRate || (refreshAligned ? displayCadence.shouldRender(at, interacting)
+      : cadence.shouldRender(at, frameRate, false, interacting))) paint()
     if (running && visible) frame = requestAnimationFrame(tick)
   }
   return {
@@ -383,6 +386,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
     sync(show, animate) {
       if (failed || disposed) return
       const changed = visible !== Boolean(show)
+      if (!running) displayCadence.reset()
       visible = Boolean(show); running = visible && (animate == null ? isAnimating() : Boolean(animate))
       layoutDirty = true
       parent.classList.toggle('has-gpu-volume', visible)

@@ -264,7 +264,7 @@ button.settings-menu-item {
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   .settings-layout {
     display: block;
   }

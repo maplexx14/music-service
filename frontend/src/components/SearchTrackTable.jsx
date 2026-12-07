@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react'
 import TrackTableRow from './TrackTableRow'
+import VirtualTrackBody from './VirtualTrackBody'
 import { usePlayerStore, trackLikeKey } from '../store/playerStore'
 import { toast } from '../store/toastStore'
 import { getTrackDbId } from '../utils/identifiers'
@@ -38,8 +39,8 @@ export default function SearchTrackTable({ tracks, onPlay, trackMenu }) {
           <col className="search-track-duration-column" />
           <col className="search-track-actions-column" />
         </colgroup>
-        <tbody>
-          {tracks.map((track, index) => {
+        <VirtualTrackBody tracks={tracks} columns={5}>
+          {(track, index, rowRef) => {
             const isCurrent = currentTrackId === track.id
             const dbId = getTrackDbId(track)
             const isLiked = likedSet.has(dbId) || pendingLikeKeys.includes(trackLikeKey(track))
@@ -47,6 +48,7 @@ export default function SearchTrackTable({ tracks, onPlay, trackMenu }) {
               <TrackTableRow
                 key={track.id}
                 track={track}
+                rowRef={rowRef}
                 index={index}
                 isCurrent={isCurrent}
                 isPlaying={isCurrent && isPlaying}
@@ -59,8 +61,8 @@ export default function SearchTrackTable({ tracks, onPlay, trackMenu }) {
                 actionsRef={actionsRef}
               />
             )
-          })}
-        </tbody>
+          }}
+        </VirtualTrackBody>
       </table>
     </div>
   )

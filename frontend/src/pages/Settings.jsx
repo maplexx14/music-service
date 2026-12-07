@@ -18,6 +18,7 @@ import RateService from '../components/RateService'
 import TasteAvatar from '../components/TasteAvatar'
 import HeroHearts from '../components/HeroHearts'
 import CdPlayerAppearance from '../components/CdPlayerAppearance'
+import { useCompactLayout } from '../hooks/useMediaQuery'
 import { formatDiag, clearDiag } from '../utils/playerDiag'
 import { clearPlayerSetupStage } from '../services/playerSetup'
 import {
@@ -123,22 +124,6 @@ function sameTuning(a, b) {
   return TUNING_KNOBS.every(({ id }) => a[id] === b[id])
 }
 
-// Граница мобильной раскладки — та же, что у Layout (768px).
-const MOBILE_QUERY = '(max-width: 768px)'
-
-function useIsMobile() {
-  const [isMobile, setIsMobile] = useState(
-    () => typeof window !== 'undefined' && window.matchMedia(MOBILE_QUERY).matches,
-  )
-  useEffect(() => {
-    const media = window.matchMedia(MOBILE_QUERY)
-    const onChange = () => setIsMobile(media.matches)
-    media.addEventListener('change', onChange)
-    return () => media.removeEventListener('change', onChange)
-  }, [])
-  return isMobile
-}
-
 const sameList = (a = [], b = []) =>
   a.length === b.length && a.every((item, i) => item === b[i])
 
@@ -216,7 +201,7 @@ function Settings({ guest = false } = {}) {
   const { section: sectionParam } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const tasteTab = searchParams.get('tab') === 'artists' ? 'artists' : 'genres'
-  const isMobile = useIsMobile()
+  const isMobile = useCompactLayout()
   const sections = SECTIONS.filter((item) => !item.adminOnly || user?.is_admin)
   const requested = sections.find((item) => item.id === sectionParam)
   const active = requested ?? (isMobile ? null : sections[0])

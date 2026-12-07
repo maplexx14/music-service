@@ -6,6 +6,7 @@ import { useAuthStore } from '../store/authStore'
 import GuestAccessDialog from './GuestAccessDialog'
 import GuestPageLock from './GuestPageLock'
 import { useSwipeNavigation } from '../hooks/useSwipeNavigation'
+import { useCompactLayout } from '../hooks/useMediaQuery'
 import { usePwaBackHandler } from '../hooks/usePwaBackHandler'
 import { useSidebarLayout } from '../hooks/useSidebarLayout'
 import MeterProfiler from './MeterProfiler'
@@ -106,16 +107,12 @@ function Layout({ renderRoutes }) {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   usePwaBackHandler()
   const { isCollapsed, sidebarWidth, toggleCollapse } = useSidebarLayout()
-  const [isMobile, setIsMobile] = useState(() => {
-    if (typeof window === 'undefined') return false
-    return window.innerWidth <= 768
-  })
+  const isMobile = useCompactLayout()
   const isFullScreen = usePlayerStore((state) => state.isFullScreen)
   const hasPlayer = usePlayerStore((state) => Boolean(state.currentTrack))
   const location = useLocation()
   const navigate = useNavigate()
   const mainRef = useRef(null)
-  const navPillAnimationRef = useRef(null)
   // Ячейка, куда уже едет подсветка меню, пока роутер не закоммитил экран:
   // переход идёт в startTransition и под стеком смонтированных экранов
   // коммитится заметно позже тапа или свайпа.
@@ -148,15 +145,6 @@ function Layout({ renderRoutes }) {
     runAppAction(action)
   }, [location.search, location.pathname, navigate])
 
-  useEffect(() => {
-    const handleResize = () => {
-      setIsMobile(window.innerWidth <= 768)
-    }
-
-    window.addEventListener('resize', handleResize)
-    return () => window.removeEventListener('resize', handleResize)
-  }, [])
-
   // Одна очередь на приложение: параллельный прогрев из App раньше
   // запускал все эти страницы разом, обходя ограничения этой очереди.
   useEffect(() => preloadInIdle(isAuthenticated ? [importFullScreenPlayer, ...IDLE_CHUNKS] : [importFullScreenPlayer, ROUTE_CHUNKS['/search']]), [isAuthenticated])
@@ -173,7 +161,7 @@ function Layout({ renderRoutes }) {
   locationRef.current = location
   const goBack = useCallback(() => {
     if (canGoBack()) navigate(-1)
-    else navigate(tabForLocation(locationRef.current), { replace: true })
+    else navigate(locationRef.current.pathname.startsWith('/settings/') ? '/settings' : tabForLocation(locationRef.current), { replace: true })
   }, [navigate])
 
   // Свайпы — только в установленном PWA: во вкладке браузера горизонтальный
@@ -191,7 +179,7 @@ function Layout({ renderRoutes }) {
   if (showMobileBack) {
     const entryIdx = entryIndexOf(location.key)
     const below = canGoBack() ? entryAt(entryIdx - 1) : null
-    backPath = canGoBack() ? below?.pathname : tabForLocation(location)
+    backPath = canGoBack() ? below?.pathname : location.pathname.startsWith('/settings/') ? '/settings' : tabForLocation(location)
     if (backPath && isTabRoot(backPath)) backTarget = tabScreenId(backPath)
     else if (below) backTarget = detailScreenId(entryIdx - 1)
   }
@@ -205,42 +193,10 @@ function Layout({ renderRoutes }) {
     const to = showMobileBack ? backPath : dir > 0 ? prevTab : nextTab
     if (to) setPendingNavIndex(navIndexOf(to))
   }
-  // Капсула меню едет вместе с экраном: сдвиг экрана на ширину — ровно одна
-  // ячейка, теми же кадрами. Инлайн-сдвиг снимается в конце жеста, когда
-  // капсулу уже держит pendingNavIndex или маршрут — на том же месте.
-  const handleSwipePan = (x, width, transition, motion) => {
-    const pill = navPillRef.current
-    if (!pill) return
-    if (x === null || tabIndex < 0 || (!motion?.drag && !motion?.duration)) {
-      navPillAnimationRef.current?.cancel()
-      navPillAnimationRef.current = null
-    }
-    if (x === null || tabIndex < 0) {
-      // Коммит уже держит капсулу на месте. Включение CSS-перехода здесь
-      // заставляет WebKit повторно доезжать от последнего кадра WAAPI.
-      pill.style.transition = 'none'
-      pill.style.transform = ''
-      return
-    }
-    const pos = Math.min(MOBILE_NAV.length - 1, Math.max(0, tabIndex - x / width))
-    pill.style.transition = transition
-    pill.style.transform = `translateX(${pos * 100}%)`
-    if (motion?.drag) {
-      navPillAnimationRef.current = motion.drag(pill, pos, MOBILE_NAV.length, value => `translateX(${value * 100}%)`)
-    } else if (motion?.duration) {
-      // Те же кадры пружины, что у экранов: отдельный CSS-переход расходился
-      // с ними по скорости при отпускании и по моменту остановки.
-      navPillAnimationRef.current = motion.animate(pill, motion.samples.map(({ value, offset }) => ({
-        transform: `translateX(${Math.min(MOBILE_NAV.length - 1, Math.max(0, tabIndex - value / width)) * 100}%)`,
-        offset,
-      })))
-    }
-  }
   const cancelSwipeRef = useSwipeNavigation(mainRef, {
     enabled: swipeEnabled && !isFullScreen,
     screenKey: location.key,
     onCommit: handleSwipeCommit,
-    onPan: handleSwipePan,
     onBack: showMobileBack ? goBack : null,
     onPrev: prevTab ? () => navigate(prevTab) : null,
     onNext: nextTab ? () => navigate(nextTab) : null,
@@ -260,8 +216,6 @@ function Layout({ renderRoutes }) {
     }
     // Новый выбор сразу отменяет старый доезд, не дожидаясь коммита роутера.
     cancelSwipeRef.current?.()
-    // После свайпа CSS-доезд отключён; обычный тап снова анимирует капсулу.
-    if (navPillRef.current) navPillRef.current.style.transition = ''
     const requestedTab = getShownTab()
     if (location.pathname === to && (!requestedTab || requestedTab === to)) {
       event.preventDefault()
@@ -279,7 +233,6 @@ function Layout({ renderRoutes }) {
     haptic(HAPTIC.selection)
   }
 
-  // Одна капсула перемещается между ячейками без дополнительной деформации.
   const activeNavIndex = navIndexOf(tabForLocation(location))
 
   // Роутер закоммитил экран — подсветку дальше ведёт маршрут.
@@ -297,52 +250,30 @@ function Layout({ renderRoutes }) {
     return () => clearTimeout(timer)
   }, [pendingNavIndex])
 
-  // Протяжка пальцем по панели, как в Telegram: капсула едет за пальцем,
-  // подсвечивается вкладка под ним, отпустили — открылась она. Короткий тап
-  // по-прежнему обычный клик по ссылке.
-  //
-  // Пока палец на панели, капсулу двигаем напрямую (style.transform в px), без
-  // React-рендера на каждое движение. После отпускания её ведёт CSS-переход к
-  // выбранной ячейке: pendingNavIndex держит её там, пока роутер не закоммитит
-  // новый экран, — иначе она дёрнулась бы назад к старой вкладке.
+  // Протяжка подсвечивает ссылку под пальцем, отпускание открывает её.
   const navRef = useRef(null)
-  const navPillRef = useRef(null)
   const navDragRef = useRef(null)
   const navSuppressClickUntil = useRef(0)
   const [navHoverIndex, setNavHoverIndex] = useState(null)
   const displayNavIndex = navHoverIndex ?? pendingNavIndex ?? activeNavIndex
 
-  const navGeometry = () => {
-    const rect = navRef.current.getBoundingClientRect()
-    return { rect, cell: rect.width / MOBILE_NAV.length }
-  }
-  const navIndexAt = (clientX, { rect, cell }) => {
-    const items = navRef.current?.querySelectorAll('.mobile-nav-global-item')
-    if (items?.length) {
-      const hit = Array.from(items).findIndex((item) => clientX < item.getBoundingClientRect().right)
-      return hit < 0 ? items.length - 1 : hit
-    }
-    return Math.min(MOBILE_NAV.length - 1, Math.max(0, Math.floor((clientX - rect.left) / cell)))
-  }
-  const releaseNavPill = () => {
-    const pill = navPillRef.current
-    if (!pill) return
-    pill.style.transition = ''
-    pill.style.transform = ''
+  const navIndexAt = (clientX, edges) => {
+    const hit = edges.findIndex((right) => clientX < right)
+    return hit < 0 ? edges.length - 1 : hit
   }
 
   const handleNavPointerDown = (event) => {
     if (!isAuthenticated) return
     if (event.pointerType === 'mouse' || !event.isPrimary) return
-    // Геометрию читаем до движения: замеры после записи transform на каждом
-    // pointermove заставляли браузер синхронно пересчитывать стили.
-    const geometry = navGeometry()
+    // Read geometry once, before highlighting can invalidate styles.
+    const edges = [...event.currentTarget.querySelectorAll('.mobile-nav-global-item')]
+      .map((item) => item.getBoundingClientRect().right)
     navDragRef.current = {
-      ...geometry,
+      edges,
       id: event.pointerId,
       x: event.clientX,
       dragging: false,
-      index: navIndexAt(event.clientX, geometry),
+      index: navIndexAt(event.clientX, edges),
     }
   }
   const handleNavPointerMove = (event) => {
@@ -356,14 +287,7 @@ function Layout({ renderRoutes }) {
       navRef.current.setPointerCapture?.(event.pointerId)
       setNavHoverIndex(drag.index)
     }
-    const { rect, cell } = drag
-    const x = Math.min(rect.width - cell, Math.max(0, event.clientX - rect.left - cell / 2))
-    const pill = navPillRef.current
-    if (pill) {
-      pill.style.transition = 'none'
-      pill.style.transform = `translateX(${x}px)`
-    }
-    const index = navIndexAt(event.clientX, drag)
+    const index = navIndexAt(event.clientX, drag.edges)
     if (index !== drag.index) {
       drag.index = index
       haptic(HAPTIC.selection, { allowDomFallback: false })
@@ -377,7 +301,6 @@ function Layout({ renderRoutes }) {
     if (!drag.dragging) return
     navSuppressClickUntil.current = performance.now() + 400
     setNavHoverIndex(null)
-    releaseNavPill()
     if (event.type === 'pointercancel') return
     const { to } = MOBILE_NAV[drag.index]
     if (location.pathname !== to || (getShownTab() && getShownTab() !== to)) {
@@ -395,10 +318,6 @@ function Layout({ renderRoutes }) {
       navDragRef.current = null
       setNavHoverIndex(null)
       if (navRef.current?.hasPointerCapture?.(drag.id)) navRef.current.releasePointerCapture(drag.id)
-      if (navPillRef.current) {
-        navPillRef.current.style.transition = ''
-        navPillRef.current.style.transform = ''
-      }
     }
     const onVisibility = () => { if (document.hidden) cancelNavDrag() }
     let width = window.innerWidth
@@ -432,8 +351,8 @@ function Layout({ renderRoutes }) {
         event.stopPropagation()
         usePlayerStore.getState().requireAccount()
       }}>
-      <Sidebar isCollapsed={isCollapsed} onToggleCollapse={toggleCollapse} />
-      <main ref={mainRef} className="main-content" style={{ marginLeft: isMobile ? 0 : `${sidebarWidth}px` }}>
+      {!isMobile && <Sidebar isCollapsed={isCollapsed} onToggleCollapse={toggleCollapse} />}
+      <main ref={mainRef} className="main-content">
         <ScreenStack renderRoutes={renderRoutes} isMobile={isMobile} warmTabs={swipeEnabled} onBack={goBack} />
         {!isAuthenticated && location.pathname !== '/search' && <GuestPageLock />}
       </main>
@@ -469,14 +388,6 @@ function Layout({ renderRoutes }) {
             if (event.target === navRef.current) handleNavPointerEnd({ pointerId: event.pointerId, type: 'pointercancel' })
           }}
         >
-          <span
-            ref={navPillRef}
-            className="mobile-nav-global-pill"
-            style={{ '--nav-index': displayNavIndex }}
-            aria-hidden="true"
-          >
-            <span className="mobile-nav-global-pill-inner" />
-          </span>
           {MOBILE_NAV.map(({ to, icon: Icon, label }, index) => {
             const isActive = to === tabForLocation(location)
             // Подсветка иконки идёт за пальцем (и за выбранной, пока экран

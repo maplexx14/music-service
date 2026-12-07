@@ -5,6 +5,7 @@ import { isDislikedTrack, queueStep } from '../utils/playerQueue'
 import { discNavigationDirection } from '../utils/discTransition'
 import { animateDiscDrum, animateDiscDialEntrance, animateDiscNavigation, animateDiscStack, clearDiscStack, readDiscSlots } from '../utils/discMotion'
 import { useScreen } from '../hooks/useScreen'
+import { COMPACT_LAYOUT_QUERY, useCompactLayout } from '../hooks/useMediaQuery'
 import { useWarmNextDiscCover } from '../hooks/useWarmNextDiscCover'
 import { resolveCoverUrl } from '../utils/media'
 import HeroDisc from './HeroDisc'
@@ -12,7 +13,6 @@ import './FlowDiscArc.css'
 
 const DESKTOP_OFFSETS = [0, 1, -1]
 const MOBILE_OFFSETS = [0, 1, 2]
-const MOBILE_QUERY = '(max-width: 768px)'
 const DESKTOP_X = [0, 32]
 const MOBILE_Y = [0, 0.34, 0.66]
 const MOBILE_SCALE = [1, 0.9, 0.8]
@@ -35,8 +35,8 @@ export default function FlowDiscArc({ tracks = EMPTY_TRACKS, playing }) {
   const finishEntranceRef = useRef(null)
   const entranceStartedRef = useRef(false)
   const [upgradeCovers, setUpgradeCovers] = useState(false)
-  const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_QUERY).matches)
-  const { active, scrollerRef } = useScreen()
+  const mobile = useCompactLayout()
+  const { active } = useScreen()
   const offsets = mobile ? MOBILE_OFFSETS : DESKTOP_OFFSETS
 
   useLayoutEffect(() => {
@@ -72,7 +72,7 @@ export default function FlowDiscArc({ tracks = EMPTY_TRACKS, playing }) {
     const reveal = () => {
       const discs = [...arc.querySelectorAll('.flow-disc-slot .hero-disc')]
       if (!discs.length) return
-      const desktop = !window.matchMedia(MOBILE_QUERY).matches
+      const desktop = !window.matchMedia(COMPACT_LAYOUT_QUERY).matches
       if (flowPreviewRef.current) usePlayerStore.getState().pinFlowPreview(flowPreviewRef.current)
       entranceNodes = discs
       entranceStartedRef.current = true
@@ -119,13 +119,6 @@ export default function FlowDiscArc({ tracks = EMPTY_TRACKS, playing }) {
     }
   }, [active])
 
-  useEffect(() => {
-    const query = window.matchMedia(MOBILE_QUERY)
-    const update = () => setMobile(query.matches)
-    query.addEventListener('change', update)
-    update()
-    return () => query.removeEventListener('change', update)
-  }, [])
   const state = usePlayerStore((s) => ({
     currentTrack: s.currentTrack,
     queue: s.queue,
@@ -138,29 +131,6 @@ export default function FlowDiscArc({ tracks = EMPTY_TRACKS, playing }) {
     flowPreload: s.flowPreload,
     flowPreview: s.flowPreview,
   }), shallow)
-
-  useLayoutEffect(() => {
-    const hero = arcRef.current?.parentElement
-    if (!hero || !mobile || !active) return undefined
-    const viewport = window.visualViewport
-    const center = () => {
-      const scrollTop = scrollerRef?.current?.scrollTop ?? window.scrollY
-      const origin = hero.getBoundingClientRect().top + scrollTop
-      const middle = (viewport?.offsetTop || 0) + (viewport?.height || window.innerHeight) / 2
-      hero.style.setProperty('--flow-center-y', `${middle - origin}px`)
-    }
-    center()
-    const observer = new ResizeObserver(center)
-    observer.observe(hero)
-    window.addEventListener('resize', center)
-    viewport?.addEventListener('resize', center)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', center)
-      viewport?.removeEventListener('resize', center)
-      hero.style.removeProperty('--flow-center-y')
-    }
-  }, [mobile, active, scrollerRef])
 
   useLayoutEffect(() => {
     const arc = arcRef.current

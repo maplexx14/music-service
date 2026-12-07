@@ -24,6 +24,8 @@ import { startConnectivityMonitor } from './services/connectivity'
 
 // До первого рендера: облегчённые эффекты должны действовать с первого кадра.
 applyGpuClass()
+// Enable Safari's immediate CSS :active feedback without blocking scrolling.
+document.body.addEventListener('touchstart', () => {}, { passive: true })
 diag('app:start', { build: import.meta.env.VITE_BUILD_TIME })
 installPowerSaveWatch()
 installPressFeedback()

@@ -1,0 +1,1 @@
+import{r as e}from"./vendor-react-CGZ1cZxm.js";import{u as a}from"./useIntersectionLoad-DSlYACHK.js";const c="400px";function m(t,{enabled:n=!0,rootMargin:s=c,itemCount:o}={}){const[r,i]=e.useState(null),u=e.useCallback(l=>i(l),[]);return a(r,t,{enabled:n,rootMargin:s,revision:o}),u}export{m as u};

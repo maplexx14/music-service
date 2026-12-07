@@ -103,19 +103,10 @@
 }
 
 .search-desktop-tracks {
-  display: none;
   container-type: inline-size;
 }
 
 @media (min-width: 1025px) {
-  .search-desktop-tracks {
-    display: block;
-  }
-
-  .search-mobile-tracks {
-    display: none;
-  }
-
   .search-desktop-tracks .search-track-artist-column {
     width: 20%;
   }
@@ -579,7 +570,16 @@
   letter-spacing: -0.01em;
 }
 
-@media (max-width: 768px) {
+.search-page button.track-item-title {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   /* Поле поиска прилипает к верху: результаты длинные, и чтобы поправить
      запрос, не нужно листать обратно. Фон — под цвет страницы, иначе
      строки просвечивали бы сквозь промежутки. */
@@ -589,8 +589,8 @@
     position: sticky;
     top: var(--safe-top);
     z-index: 5;
-    margin: 0 -16px 20px;
-    padding: 8px 16px 12px;
+    margin: 0 calc(0px - var(--page-padding)) 20px;
+    padding: 8px var(--page-padding) 12px;
     /* Сплошной фон: полупрозрачный хвост градиента пускал строки выдачи
        прямо под поле. Тень вверх закрывает полосу между подложкой
        статус-бара и шапкой — в ней тоже просвечивала выдача. */
@@ -601,8 +601,8 @@
   /* Лента до краёв экрана: обрезка на полях выглядела как сломанная вёрстка,
      а так видно, что её можно листать. Шапка липкая — лента всегда под полем. */
   .search-filters {
-    margin: 10px -16px 0;
-    padding: 0 16px;
+    margin: 10px calc(0px - var(--page-padding)) 0;
+    padding: 0 var(--page-padding);
   }
 
   .search-input {
@@ -610,7 +610,7 @@
     border-radius: var(--radius-pill);
   }
 
-  .track-item {
+  .search-page .track-item {
     gap: 12px;
     padding: 14px 12px;
     /* Выдача на телефоне — плоские строки в палитре десктопной таблицы:
@@ -620,20 +620,20 @@
     --source-icon-ring: transparent;
   }
 
-  .track-item:hover {
+  .search-page .track-item:hover {
     background-color: var(--surface-1);
     --source-icon-ring: var(--surface-1);
   }
 
-  .track-item:active {
+  .search-page .track-item:active {
     background-color: var(--surface-2);
   }
 
   /* Три точки справа от длительности: та же роль, что кнопка-меню в
      мобильных таблицах треков. */
   .track-item-menu {
-    width: 32px;
-    height: 32px;
+    width: 44px;
+    height: 44px;
     margin-right: -6px;
     padding: 0;
     display: grid;
@@ -746,18 +746,5 @@
 @media (max-width: 380px) {
   .artists-section .carousel {
     --carousel-item-width: 144px;
-  }
-}
-
-@media (max-width: 380px) {
-  /* Поля страницы здесь 12px (Home.css). */
-  .search-header {
-    margin-inline: -12px;
-    padding-inline: 12px;
-  }
-
-  .search-filters {
-    margin-inline: -12px;
-    padding-inline: 12px;
   }
 }

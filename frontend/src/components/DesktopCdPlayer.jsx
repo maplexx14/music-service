@@ -516,6 +516,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   const { active: screenActive } = useScreen()
   const powerSave = usePowerSave()
   const liteMode = useUiSettingsStore((s) => s.liteMode)
+  const motionLiteMode = useUiSettingsStore((s) => s.liteMode && (!mobile || s.liteModePreference === true))
   const appearance = useUiSettingsStore((s) => s.cdPlayerAppearance)
   // The user may disable lite mode even without hardware acceleration. Keep
   // the deck on its software-safe renderer in that case: full WebGL effects
@@ -564,7 +565,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   const initialPlayback = !currentTrack && !playbackRequested
   const deckBusy = busy || lidClosing
   const playbackMotionEligible = !setupPreview && screenActive &&
-    !powerSave && !safeRendering && !deckBusy && modelStatus === 'ready'
+    !powerSave && !motionLiteMode && (!safeRendering || mobile) && !deckBusy && modelStatus === 'ready'
   const playbackMotionAllowed = playbackMotionEligible && Boolean(currentTrack) && isPlaying
   const playbackMotionActive = playbackMotionAllowed && !interacting && !queueHeld && !discSwipeMotionRef.current && !discNavigationRef.current?.isBusy()
   const playbackLabel = deckBusy ? 'Запускаем поток рекомендаций…'
@@ -1022,13 +1023,13 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
     api.setControlMotionEnabled(true)
     const action = event.target.closest('.cd-mobile-disc-control') ? 'seek' : api.hitTest(event.clientX, event.clientY)
     const player = usePlayerStore.getState()
-    const canSwipe = mobile && !setupPreview && screenActive && event.pointerType === 'touch' && player.currentTrack && !latestRef.current.busy
-    if (!action && !canSwipe) return
+    const canSwipe = mobile && action === 'seek' && !setupPreview && screenActive && event.pointerType === 'touch' && player.currentTrack && !latestRef.current.busy
+    if (!action) return
     const angle = action === 'seek' ? api.discAngleAt(event.clientX, event.clientY) : null
     if (mobile && action === 'seek' && event.cancelable) event.preventDefault()
     event.stopPropagation()
     const mode = setupPreview ? 'tap' : action === 'volume' ? 'volume'
-      : action === 'seek' || mobile && action === 'rotate' || (!action && canSwipe) ? 'disc'
+      : action === 'seek' || mobile && action === 'rotate' ? 'disc'
         : action === 'seek' || action === 'rotate' ? 'tap' : 'button'
     if (!setupPreview) event.currentTarget.style.cursor = mode === 'disc' ? 'grabbing' : mode === 'volume' ? 'ew-resize' : 'pointer'
     // Freeze the accepted pose immediately; a delayed React commit must not
@@ -1186,7 +1187,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       {!setupPreview && mobile && <div className="cd-hidden-queue" aria-hidden="true" inert="">
         <QueueDiscs snapshot={queueSnapshot} held={queueHeld} generation={queueGeneration} playedRecords={playedRecordsRef.current} onCommit={onQueueCommit} />
       </div>}
-      {!setupPreview && !mobile && <div className="cd-deck-ambient-stage">
+      {!setupPreview && <div className="cd-deck-ambient-stage">
         <CdAmbient paused={!screenActive || powerSave || liteMode} />
       </div>}
       <div className="cd-deck-stage">

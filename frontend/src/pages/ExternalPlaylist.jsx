@@ -188,8 +188,8 @@ function ExternalPlaylist() {
   }
 
   return (
-    <div className={`page-container hero-page${backdrop.hero ? ' has-cover-hero' : ''}`}>
-      <CoverBackdrop {...backdrop} />
+    <div className="page-container hero-page">
+      <CoverBackdrop solid {...backdrop} />
       <header className="artist-hero">
         <div className="artist-hero-content">
           <img

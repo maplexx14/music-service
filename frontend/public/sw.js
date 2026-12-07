@@ -30,8 +30,8 @@
 // v15 — градиент потока под шапкой, прозрачный фон шапки в режиме потока.
 // v16 — прозрачный фон шапки на главной (углы показывают градиент потока).
 importScripts('/offline-response.js')
-// v17 restores the 1 December application on mobile devices.
-const CACHE_VERSION = 'bolt-shell-v17'
+// v18 replaces the two application bundles with one responsive shell.
+const CACHE_VERSION = 'bolt-shell-v18'
 const PRECACHE = ['/manifest.webmanifest']
 const NAV_TIMEOUT_MS = 1500
 

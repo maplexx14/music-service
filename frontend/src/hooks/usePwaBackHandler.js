@@ -98,7 +98,7 @@ export function usePwaBackHandler() {
         return true
       }
       if (pathname !== '/') {
-        navigate(tabForLocation({ pathname, state: window.history.state?.usr }), { replace: true })
+        navigate(pathname.startsWith('/settings/') ? '/settings' : tabForLocation({ pathname, state: window.history.state?.usr }), { replace: true })
         return true
       }
       // Только на главной без открытых окон оболочка может свернуть APK.
@@ -237,12 +237,16 @@ export function usePwaBackHandler() {
           return
         }
 
+        // A route-changing pop already reached its destination. React can still
+        // expose the previous screen here; do not navigate a second time.
+        if (window.location.pathname !== pathname) return
+
         // На десктопе вне PWA стандартную навигацию браузера не меняем
         if (!isAndroid && !isStandalone) return
 
         // Приоритет 3: Вложенный экран при холодном старте (в истории пусто, но экран вложенный)
         if (!isTabRoot(pathname) && !canGoBack()) {
-          navigate(tab, { replace: true })
+          navigate(pathname.startsWith('/settings/') ? '/settings' : tab, { replace: true })
           return
         }
 

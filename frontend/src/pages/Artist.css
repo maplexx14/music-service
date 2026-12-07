@@ -259,6 +259,14 @@
     linear-gradient(180deg, transparent 0, rgba(0, 0, 0, 0.42) 560px);
 }
 
+.cover-backdrop.cover-backdrop--solid {
+  background: var(--bg-app);
+}
+
+.cover-backdrop--solid::after {
+  content: none;
+}
+
 @keyframes cover-backdrop-in {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -284,7 +292,7 @@ html.no-gpu .cover-backdrop-tint {
   margin: 32px calc(-1 * var(--page-padding, 32px)) calc(-1 * var(--page-padding, 32px) - var(--main-pad-bottom, 0px));
   padding: 16px var(--page-padding, 32px) calc(var(--page-padding, 32px) + var(--main-pad-bottom, 0px));
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  background: linear-gradient(180deg, var(--surface-1) 0%, var(--bg-app) 100%);
+  background: var(--bg-app);
 }
 
 @media (min-width: 769px) and (max-width: 1600px) and (orientation: portrait) {

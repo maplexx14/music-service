@@ -13,6 +13,7 @@ import {
 import Spinner from '../components/Spinner'
 import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
+import VirtualTrackBody from '../components/VirtualTrackBody'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll'
@@ -205,8 +206,8 @@ function PlaylistDetail() {
   if (!playlist) return <PageLoadError title="Не удалось загрузить плейлист" onRetry={fetchPlaylist} />
 
   return (
-    <div className={`page-container hero-page${backdrop.hero ? ' has-cover-hero' : ''}`}>
-      <CoverBackdrop {...backdrop} />
+    <div className="page-container hero-page">
+      <CoverBackdrop solid {...backdrop} />
       <header className="artist-hero">
         <div className="artist-hero-content">
           <img
@@ -282,13 +283,14 @@ function PlaylistDetail() {
                 <th></th>
               </tr>
             </thead>
-            <tbody>
-              {playlist.tracks.map((track, index) => {
+            <VirtualTrackBody tracks={playlist.tracks}>
+              {(track, index, rowRef) => {
                 const isCurrent = currentTrackId === track.id
                 const isLiked = likedSet.has(track.id)
                 return (
                   <TrackTableRow
                     key={track.id}
+                    rowRef={rowRef}
                     track={track}
                     index={index}
                     isCurrent={isCurrent}
@@ -298,8 +300,8 @@ function PlaylistDetail() {
                     actionsRef={rowActions}
                   />
                 )
-              })}
-            </tbody>
+              }}
+            </VirtualTrackBody>
           </table>
         ) : (
           <div className="empty-playlist">

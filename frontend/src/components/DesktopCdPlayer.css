@@ -30,19 +30,6 @@
   position: absolute;
   inset: -20% -15%;
   pointer-events: none;
-  opacity: 0.75;
-  mask-image: radial-gradient(ellipse closest-side, #000 60%, #0008 82%, transparent 100%);
-  -webkit-mask-image: radial-gradient(ellipse closest-side, #000 60%, #0008 82%, transparent 100%);
-}
-
-/* Subtle grain breaks up visible bands in the blurred light falloff. */
-.cd-deck-ambient::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.055;
-  background: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22180%22%20height%3D%22180%22%20viewBox%3D%220%200%20180%20180%22%3E%3Cfilter%20id%3D%22n%22%3E%3CfeTurbulence%20type%3D%22fractalNoise%22%20baseFrequency%3D%22.85%22%20numOctaves%3D%223%22%20stitchTiles%3D%22stitch%22%2F%3E%3CfeColorMatrix%20type%3D%22saturate%22%20values%3D%220%22%2F%3E%3C%2Ffilter%3E%3Crect%20width%3D%22100%25%22%20height%3D%22100%25%22%20filter%3D%22url(%23n)%22%20opacity%3D%22.5%22%2F%3E%3C%2Fsvg%3E") repeat;
 }
 
 .cd-deck-ambient-orbit {
@@ -52,42 +39,20 @@
   width: min(145%, 1120px);
   aspect-ratio: 1;
   translate: -50% -50%;
-  animation: cd-ambient-orbit 40s linear infinite;
-  filter: blur(30px);
+  --cd-ambient-duration: 40;
 }
 
 .cd-deck-ambient-artwork {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   opacity: 0;
   transition: opacity 600ms cubic-bezier(0.37, 0, 0.63, 1);
-  /* Broad bases meet behind the player; each shaft tapers toward its outer tip. */
-  background: radial-gradient(circle closest-side, color-mix(in srgb, var(--cd-ambient-accent, #c4b0f0) 40%, transparent) 0%, color-mix(in srgb, var(--cd-ambient-accent, #c4b0f0) 20%, transparent) 24%, transparent 58%);
-  mask-image: radial-gradient(circle closest-side, #000 0%, #000 28%, #000b 51%, #0004 76%, transparent 98%);
-  -webkit-mask-image: radial-gradient(circle closest-side, #000 0%, #000 28%, #000b 51%, #0004 76%, transparent 98%);
-}
-
-
-.cd-deck-ambient-artwork::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--cd-ambient-accent, #c4b0f0);
-  mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201024%201024%22%3E%3Cpolygon%20points%3D%22456.1%2C417.1%20669.3%2C79.7%20615.8%2C475.3%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.8%22%2F%3E%3Cpolygon%20points%3D%22528.2%2C403.1%20906.3%2C275.1%20615.8%2C548.8%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.6%22%2F%3E%3Cpolygon%20points%3D%22600.5%2C446.5%20958.3%2C623.3%20559.4%2C611.4%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.9%22%2F%3E%3Cpolygon%20points%3D%22619.9%2C533.9%20728.0%2C918.2%20469.8%2C613.7%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.5%22%2F%3E%3Cpolygon%20points%3D%22572.8%2C603.8%20377.5%2C951.9%20410.2%2C554.1%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.8%22%2F%3E%3Cpolygon%20points%3D%22484.5%2C618.6%2095.1%2C706.4%20412.6%2C464.5%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.6%22%2F%3E%3Cpolygon%20points%3D%22417.1%2C567.9%2079.7%2C354.7%20475.3%2C408.2%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.9%22%2F%3E%3Cpolygon%20points%3D%22409.5%2C471.7%20369.9%2C74.5%20571.2%2C419.2%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.7%22%2F%3E%3C%2Fsvg%3E") center / 100% 100% no-repeat;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%201024%201024%22%3E%3Cpolygon%20points%3D%22456.1%2C417.1%20669.3%2C79.7%20615.8%2C475.3%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.8%22%2F%3E%3Cpolygon%20points%3D%22528.2%2C403.1%20906.3%2C275.1%20615.8%2C548.8%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.6%22%2F%3E%3Cpolygon%20points%3D%22600.5%2C446.5%20958.3%2C623.3%20559.4%2C611.4%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.9%22%2F%3E%3Cpolygon%20points%3D%22619.9%2C533.9%20728.0%2C918.2%20469.8%2C613.7%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.5%22%2F%3E%3Cpolygon%20points%3D%22572.8%2C603.8%20377.5%2C951.9%20410.2%2C554.1%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.8%22%2F%3E%3Cpolygon%20points%3D%22484.5%2C618.6%2095.1%2C706.4%20412.6%2C464.5%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.6%22%2F%3E%3Cpolygon%20points%3D%22417.1%2C567.9%2079.7%2C354.7%20475.3%2C408.2%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.9%22%2F%3E%3Cpolygon%20points%3D%22409.5%2C471.7%20369.9%2C74.5%20571.2%2C419.2%22%20fill%3D%22%23c4b0f0%22%20opacity%3D%220.7%22%2F%3E%3C%2Fsvg%3E") center / 100% 100% no-repeat;
 }
 .cd-deck-ambient-artwork[data-visible='true'] { opacity: 1; }
 
-.cd-deck-ambient[data-paused='true'] .cd-deck-ambient-orbit {
-  animation-play-state: paused;
-}
-
-@keyframes cd-ambient-orbit {
-  to { transform: rotate(360deg); }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .cd-deck-ambient-orbit { animation: none; }
   .cd-deck-ambient-artwork { transition: none; }
 }
 
@@ -391,8 +356,8 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-
-html.lite-mode .cd-deck-queue-track:not(:disabled):hover .hero-disc { transform: none; } }
+  html.lite-mode .cd-deck-queue-track:not(:disabled):hover .hero-disc { transform: none; }
+}
 html.lite-mode .cd-deck-queue-disc .hero-disc { transition: opacity 140ms linear; }
 html.lite-mode .cd-deck-queue-action { transition: none; }
 
@@ -409,9 +374,10 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
 .power-save .cd-deck-queue-action { transition: none; }
 
 .hero-section.has-mobile-deck {
-  --cd-hero-offset: var(--page-padding, 32px);
-  /* Reserve the mini-player before playback so the chassis keeps its size. */
-  --cd-bottom-clearance: calc(var(--player-bottom, 80px) + var(--player-height, 72px) + 16px);
+  --cd-stage-top: calc(var(--home-header-overlap, 0px) + 52px);
+  --cd-stage-bottom: 64px;
+  height: clamp(280px, 75vh, calc(100vh - var(--page-padding, 32px) - var(--bottom-controls-clearance, 0px)));
+  height: clamp(280px, 75dvh, calc(100dvh - var(--page-padding, 32px) - var(--bottom-controls-clearance, 0px)));
 }
 .home-intro.has-mobile-deck {
   height: auto;
@@ -419,16 +385,9 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
   gap: 0;
   padding-bottom: 0;
 }
-.home-page .hero-section.has-mobile-deck {
-  height: calc(100vh - var(--cd-hero-offset));
-  height: calc(100svh - var(--cd-hero-offset));
-  height: calc(100dvh - var(--cd-hero-offset));
-  max-height: none;
-}
 .hero-section.has-mobile-deck::after { content: none; }
 .hero-section.has-mobile-deck .wave-widget {
-  top: var(--cd-source-center-y, 48px);
-  left: calc(50% - var(--sidebar-width, 0px) / 2);
+  top: var(--cd-source-center-y, calc(var(--cd-stage-top) - 24px));
   width: calc(100% - 40px);
   transform: translate(-50%, -50%);
   pointer-events: none;
@@ -437,7 +396,7 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
 .hero-section.has-mobile-deck .wave-center > button { display: none; }
 .hero-section.has-mobile-deck .wave-heading {
   position: static;
-  font-size: clamp(32px, 9vw, 48px);
+  font-size: clamp(40px, 11.5vw, 60px);
   transform: scale(1.3, 0.85);
   transform-origin: center;
   filter: none;
@@ -445,38 +404,32 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
 .hero-section.has-mobile-deck .flow-controls {
   left: 16px;
   right: 16px;
-  bottom: 8px;
+  bottom: 12px;
   min-height: 44px;
   transform: none;
   display: flex;
   justify-content: center;
 }
 .hero-section.has-mobile-deck .flow-controls > * { min-height: 44px; }
-/* "Настроить поток" takes the same bottom slot as "Включить поток", so the
-   wave can use the full width again. */
 .desktop-cd-player.is-mobile {
-  --cd-stage-top: 72px;
-  --cd-stage-bottom: 12px;
-  inset: var(--cd-stage-top) 0 calc(var(--cd-bottom-clearance) + var(--cd-stage-bottom));
-  display: block;
-}
-.desktop-cd-player.is-mobile .cd-deck-stage {
-  position: absolute;
-  inset: auto 0;
-  top: calc(50vh - var(--cd-hero-offset) - var(--cd-stage-top));
-  top: calc(50dvh - var(--cd-hero-offset) - var(--cd-stage-top));
-  width: 100%;
-  min-height: 0;
-  /* Fit symmetrically around the screen center, above the floating controls. */
-  height: min(calc(100vh - var(--cd-hero-offset) * 2 - var(--cd-stage-top) * 2), calc(100vh - var(--cd-bottom-clearance) * 2));
-  height: min(calc(100dvh - var(--cd-hero-offset) * 2 - var(--cd-stage-top) * 2), calc(100dvh - var(--cd-bottom-clearance) * 2));
-  transform: translate(calc(var(--sidebar-width, 0px) / -2), -50%);
+  inset: var(--cd-stage-top, 52px) 0 var(--cd-stage-bottom, 64px);
 }
 .desktop-cd-player.is-mobile .cd-deck-scene {
   inset: 0;
   border-radius: 0;
   cursor: default;
   touch-action: pan-y pinch-zoom;
+}
+.desktop-cd-player.is-mobile .cd-deck-ambient {
+  inset: auto;
+  left: 50%;
+  top: 50%;
+  width: max(100%, 100svh);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+}
+.desktop-cd-player.is-mobile .cd-deck-ambient-orbit {
+  width: min(100%, 1120px);
 }
 .desktop-cd-player.is-mobile .cd-deck-motion { --cd-scene-offset: 0px; }
 .desktop-cd-player.is-mobile .cd-deck-playback.is-initial {
@@ -486,13 +439,13 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
   height: 48px;
   transform: translate3d(-50%, -50%, var(--cd-playback-z, 0px));
   transform-origin: center;
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(0, 0, 0, 0.12));
-  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.26), 0 3px 0 rgba(0, 0, 0, 0.24), 0 6px 14px rgba(0, 0, 0, 0.28);
+  background-image: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.16);
 }
 .desktop-cd-player.is-mobile .cd-deck-playback.is-initial svg { width: 22px; height: 22px; }
 .desktop-cd-player.is-mobile .cd-deck-playback.is-initial:active:not(:disabled) {
   transform: translate3d(-50%, -50%, var(--cd-playback-z, 0px)) scale(0.97);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.26), 0 2px 5px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 /* Keep real queue canvases available for the desktop handoff without showing
    neighboring records or exposing their controls on the mobile screen. */
@@ -527,7 +480,7 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
   border-radius: 50%;
   cursor: grab;
   pointer-events: auto;
-  touch-action: none;
+  touch-action: pinch-zoom;
   transform: translate(-50%, -50%);
   -webkit-tap-highlight-color: transparent;
 }
@@ -577,48 +530,28 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
   font-size: 12px;
 }
 
-@media (max-width: 768px) {
-  .home-page .hero-section.has-mobile-deck {
-    --cd-hero-offset: calc(var(--safe-top) + 68px);
-    min-height: 0;
-    margin-top: 0;
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 768px),
+       (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .hero-section.has-mobile-deck {
+    --cd-stage-top: calc(var(--home-header-overlap) + 4px);
+    --cd-stage-bottom: 8px;
   }
-}
 
-@media (max-height: 700px) and (max-width: 768px) {
-  .desktop-cd-player.is-mobile { --cd-stage-top: 58px; --cd-stage-bottom: 8px; }
-  .desktop-cd-player.is-mobile .cd-deck-queue { --queue-disc-size: 52px; --queue-step: 76px; }
-  .hero-section.has-mobile-deck .wave-heading { font-size: 32px; }
-}
+  .desktop-cd-player.is-mobile .cd-deck-stage { right: 48%; }
 
-@media (orientation: portrait), (min-height: 501px) {
-  /* Keep the chassis at the viewport center within its content column.
-     The footer is independent and must never change this anchor. */
-  .hero-section.has-mobile-deck .wave-widget { left: 50%; }
-  .desktop-cd-player.is-mobile {
-    --cd-stage-top: 64px;
-    bottom: calc(var(--cd-bottom-clearance) + 12px);
+  .hero-section.has-mobile-deck .wave-widget {
+    left: 75%;
+    top: calc(50% - 30px);
+    width: 46%;
   }
-  .desktop-cd-player.is-mobile .cd-deck-stage {
-    transform: translateY(-50%);
-  }
-}
 
-@media (max-height: 500px) and (orientation: landscape) {
-  .hero-section.has-mobile-deck .wave-heading { font-size: 32px; }
-  .desktop-cd-player.is-mobile { --cd-stage-top: 36px; --cd-stage-bottom: 8px; }
-  /* Short landscape screens center within the space above playback controls. */
-  .desktop-cd-player.is-mobile .cd-deck-stage { top: 50%; height: 100%; }
-  .desktop-cd-player.is-mobile .cd-mobile-queue { grid-row: 1 / -1; grid-column: 2; }
-  .desktop-cd-player.is-mobile .cd-deck-queue { --queue-disc-size: 48px; --queue-step: min(64px, 28cqw); }
-}
+  .hero-section.has-mobile-deck .wave-heading { font-size: 40px; }
 
-@media (max-height: 500px) and (orientation: landscape) and (max-width: 768px) {
-  .home-page .mobile-header { --mobile-header-radius: 16px; padding: calc(var(--safe-top) + 4px) 16px 4px; }
-  .home-page .mobile-logo-img { height: 36px; }
-  .home-page .mobile-avatar { width: 36px; height: 36px; }
-  .home-page .hero-section.has-mobile-deck {
-    --cd-hero-offset: calc(var(--safe-top) + 44px);
+  .hero-section.has-mobile-deck .flow-controls {
+    left: 50%;
+    top: calc(50% + 4px);
+    right: 0;
+    bottom: auto;
   }
 }
 

@@ -256,6 +256,23 @@ html.power-save .liked-heart-beat {
   background-color: var(--surface-1);
 }
 
+.layout .hero-page-sheet .tracks-table tr.track-row {
+  background-color: transparent;
+  --source-icon-ring: var(--bg-app);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .layout .hero-page-sheet .tracks-table tr.track-row:hover {
+    background-color: var(--surface-1);
+    --source-icon-ring: var(--surface-1);
+  }
+}
+
+.layout .hero-page-sheet .tracks-table tr.track-row:active {
+  background-color: var(--surface-2);
+  --source-icon-ring: var(--surface-2);
+}
+
 /* Строка трека — тоже «кнопка»: подтверждаём нажатие сразу. */
 .track-row:active {
   background-color: var(--surface-2);

@@ -193,6 +193,10 @@
   flex: 1;
 }
 
+.player:not([data-carousel-moving]) .player-ghost {
+  visibility: hidden;
+}
+
 .player-cover-wrap {
   position: relative;
   display: block;
@@ -806,10 +810,13 @@ html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; back
   }
 }
 
-@media (max-width: 768px) {
+@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   .player {
-    left: 12px;
-    right: 12px;
+    display: flex;
+    left: var(--mobile-controls-left, 12px);
+    right: var(--mobile-controls-right, 12px);
+    max-width: var(--mobile-controls-width);
+    margin-inline: auto;
     /* Такой же размер, как меню; выше меню с зазором. */
     bottom: var(--player-bottom, calc(var(--safe-bottom) + 80px));
     height: var(--player-height, 72px);
@@ -834,13 +841,14 @@ html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; back
   /* Горизонталь — карусель треков, вертикаль за фиксированным плеером
      скроллить нечего: жест целиком отдаём JS. */
   .player {
-    touch-action: none;
+    touch-action: pinch-zoom;
     transition: none;
   }
 
   .player-left {
     flex: 1;
     grid-template-columns: auto minmax(0, 1fr);
+    justify-content: stretch;
     gap: 10px;
   }
 
@@ -862,6 +870,11 @@ html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; back
     height: 42px;
   }
 
+  .play-pause-btn {
+    width: 44px;
+    height: 44px;
+  }
+
   .player-right,
   .player-track-actions {
     display: none;
@@ -880,6 +893,17 @@ html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; back
   .player-mobile-like {
     display: flex;
   }
+}
+
+@media (max-width: 380px) {
+  .player,
+  .player-ghost {
+    padding-inline: 12px;
+    gap: 8px;
+  }
+
+  .player-left,
+  .player-controls { gap: 6px; }
 }
 
 .volume-control {

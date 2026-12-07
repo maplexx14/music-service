@@ -131,6 +131,24 @@ async function mountBackHandler({ native = true, android = true, standalone = tr
   }
 }
 
+test('PWA back from a settings section preserves the settings destination before React rerenders', async () => {
+  const app = await mountBackHandler({ native: false, pathname: '/settings/security', idx: 1 })
+  app.window.location = new URL('https://boltmusic.lat/settings')
+  app.window.history.state.idx = 0
+  app.listeners.get('popstate')({ state: app.window.history.state })
+  assert.deepEqual(app.navigation, [])
+  app.cleanup()
+})
+
+test('Native back from a directly opened settings section returns to the settings menu', async () => {
+  const app = await mountBackHandler({ pathname: '/settings/security', idx: 0 })
+  assert.equal(app.window.__boltHandleBack(), true)
+  assert.equal(app.navigation.length, 1)
+  assert.equal(app.navigation[0][0], '/settings')
+  assert.equal(app.navigation[0][1].replace, true)
+  app.cleanup()
+})
+
 for (const karaoke of [false, true]) {
   test(`Native back closes ${karaoke ? 'karaoke' : 'player'} without leaving the app or stopping audio`, async () => {
     const app = await mountBackHandler({ fullscreen: true, karaoke, pathname: '/search', idx: 2 })
