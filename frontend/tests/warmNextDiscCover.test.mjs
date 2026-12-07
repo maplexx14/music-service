@@ -37,12 +37,15 @@ async function mount({ enabled = true, current = '/a.jpg', next = '/b.jpg', sett
       disconnect() { this.disconnected = true }
     },
   })
-  const module = new vm.SourceTextModule(source, { context })
-  await module.link((name) => new vm.SyntheticModule(Object.keys(dependencies[name]), function () {
-    for (const [key, value] of Object.entries(dependencies[name])) this.setExport(key, value)
-  }, { context }))
-  await module.evaluate()
-  const render = () => module.namespace.useWarmNextDiscCover(arcRef, ...args)
+  // This hook only uses named imports. Compile its actual implementation with
+  // injected dependencies, avoiding Node's experimental VM module linker.
+  const implementation = source.replace(/^import .* from .*\r?\n/gm, '')
+    .replace('export function useWarmNextDiscCover', 'function useWarmNextDiscCover')
+  const createHook = vm.compileFunction(`${implementation}\nreturn useWarmNextDiscCover`,
+    ['useEffect', 'preloadCover', 'preloadInIdle'], { parsingContext: context })
+  const hook = createHook(dependencies.react.useEffect, dependencies['../utils/media'].preloadCover,
+    dependencies['../services/preloadQueue'].preloadInIdle)
+  const render = () => hook(arcRef, ...args)
   render()
   return {
     observers, idle, loads,
