@@ -538,16 +538,17 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   grain.wrapS = grain.wrapT = RepeatWrapping
   grain.repeat.set(3, 3)
   const material = (options) => own(new MeshPhysicalMaterial(options))
-  // Rougher metal spreads each highlight over a wider area instead of a point.
-  const metal = material({ color: '#3b444d', metalness: 0.88, roughness: 0.38, bumpMap: grain, bumpScale: 0.0017 })
-  const edgeMetal = material({ color: '#a1adb7', metalness: 0.96, roughness: 0.3 })
-  const faceMetal = material({ color: '#59636d', metalness: 0.86, roughness: 0.38, bumpMap: grain, bumpScale: 0.0015 })
-  const lidMetal = material({ color: '#48525b', metalness: 0.88, roughness: 0.36, bumpMap: grain, bumpScale: 0.0012 })
-  const plastic = material({ color: '#12161a', metalness: 0.08, roughness: 0.49 })
+  // Rough metal keeps the studio reflections even: no glare spots or sweeps.
+  const metal = material({ color: '#22272c', metalness: 0.88, roughness: 0.6, bumpMap: grain, bumpScale: 0.0017 })
+  const edgeMetal = material({ color: '#5d656c', metalness: 0.96, roughness: 0.55 })
+  // Dark graphite around the tray: well below the old gray face, short of black.
+  const faceMetal = material({ color: '#30353a', metalness: 0.75, roughness: 0.6, bumpMap: grain, bumpScale: 0.0015 })
+  const lidMetal = material({ color: '#272c31', metalness: 0.88, roughness: 0.6, bumpMap: grain, bumpScale: 0.0012 })
+  const plastic = material({ color: '#0f1215', metalness: 0.08, roughness: 0.49 })
   const rubber = material({ color: '#080b0d', roughness: 0.9 })
-  const chrome = material({ color: '#cbd5dd', metalness: 1, roughness: 0.19 })
-  const blackChrome = material({ color: '#38434b', metalness: 0.85, roughness: 0.32 })
-  const controlMetal = material({ color: '#3d454d', metalness: 0.86, roughness: 0.25, bumpMap: grain, bumpScale: 0.0014 })
+  const chrome = material({ color: '#cbd5dd', metalness: 1, roughness: 0.5 })
+  const blackChrome = material({ color: '#1e2328', metalness: 0.85, roughness: 0.55 })
+  const controlMetal = material({ color: '#22272b', metalness: 0.86, roughness: 0.55, bumpMap: grain, bumpScale: 0.0014 })
   const accentMetal = material({ color: accent, metalness: 0.18, roughness: 0.42, emissive: accent, emissiveIntensity: 0.2 })
   const activeAccentMetal = material({ color: activeAccent, metalness: 0.18, roughness: 0.42, emissive: activeAccent, emissiveIntensity: 0.28 })
 
@@ -725,7 +726,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   disc.position.set(0, 0.619, DISC_CENTER_Z)
   disc.userData.action = 'seek'
   deck.add(disc)
-  const foil = material({ color: '#dae2e8', metalness: 0.95, roughness: 0.23, iridescence: 0.8, iridescenceIOR: 1.36, iridescenceThicknessRange: [180, 420], anisotropy: 0.75, bumpMap: texture(discSurface()), bumpScale: 0.00025, side: DoubleSide })
+  const foil = material({ color: '#dae2e8', metalness: 0.95, roughness: 0.5, iridescence: 0.8, iridescenceIOR: 1.36, iridescenceThicknessRange: [180, 420], anisotropy: 0.75, bumpMap: texture(discSurface()), bumpScale: 0.00025, side: DoubleSide })
   {
     // The opaque print hides most foil. Preserve its exact backing depth with
     // a cheap pass, and shade iridescence only on the exposed hub/rim/wall.
@@ -749,7 +750,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   // Keep foil and spindle depth for occlusion. The print records its visible
   // coverage separately, avoiding a second depth comparison against stale
   // MSAA samples of almost coplanar faces at steep viewing angles.
-  const artworkMaterial = material({ color: '#f7f7f4', metalness: 0.08, roughness: 0.4, clearcoat: 0.65, clearcoatRoughness: 0.3, side: DoubleSide, depthWrite: false })
+  const artworkMaterial = material({ color: '#f7f7f4', metalness: 0.08, roughness: 0.7, side: DoubleSide, depthWrite: false })
   const artworkGeometry = new RingGeometry(DISC_HUB_RADIUS, DISC_ARTWORK_RADIUS, 160)
   const positions = artworkGeometry.attributes.position
   const uv = artworkGeometry.attributes.uv
@@ -822,9 +823,6 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   await load.checkpoint()
   lidPlate(frameOutline(lidWidth, lidLength, 0.18, 0.055), 0.17, lidMetal, -0.164)
   await load.checkpoint()
-  // A narrow machined lip catches the light without brightening the shell.
-  lidPlate(frameOutline(lidWidth - 0.025, lidLength - 0.025, 0.168, 0.014), 0.003, edgeMetal, 0.013)
-  await load.checkpoint()
   for (const x of [-2.375, 2.375]) for (const z of [0.15, lidLength - 0.15]) {
     cylinder(0.029, 0.004, [x, 0.011, z], blackChrome, lidPivot, 16)
     cylinder(0.02, 0.004, [x, 0.014, z], edgeMetal, lidPivot, 16)
@@ -837,9 +835,9 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     box([0.006, 0.005, 0.13], [x + 0.035, 0.019, 0.115], edgeMetal, lidPivot, 0.002)
     await load.checkpoint()
   }
-  // Alpha glass retains restrained reflections without transmission's extra
-  // scene passes, including on the software renderer.
-  const glass = material({ color: '#c4cfd8', metalness: 0, roughness: 0.12, clearcoat: 0.7, clearcoatRoughness: 0.12, envMapIntensity: 0.55, transparent: true, opacity: 0.115, depthWrite: false })
+  // Alpha glass is only a tint: no specular, coat or environment reflections,
+  // so the lid never paints glare over the record.
+  const glass = material({ color: '#4a535b', metalness: 0, roughness: 1, specularIntensity: 0, envMapIntensity: 0, transparent: true, opacity: 0.115, depthWrite: false })
   lidPlate(roundedOutline(glassWidth, glassLength, 0.125), 0.028, glass, -0.028, glassOffsetZ)
   await load.checkpoint()
   const glassEdge = own(new MeshBasicMaterial({ color: '#22282e', transparent: true, opacity: 0.55, depthWrite: false }))
@@ -1956,7 +1954,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   }
   function softwareFrameKey() {
     return [
-      mobile ? 'machined-graphite-mobile-v28' : 'machined-graphite-v30', camera.fov, camera.position.distanceTo(target).toFixed(6),
+      mobile ? 'machined-graphite-mobile-v32' : 'machined-graphite-v34', camera.fov, camera.position.distanceTo(target).toFixed(6),
       initialView.theta, initialView.phi, 0, 0,
       lidPivot.rotation.x, appearanceKey, renderer.shadowMap.enabled,
     ].join('|')
@@ -2591,10 +2589,10 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     const body = new Color(appearance.bodyColor)
     bodySurfaces.forEach((surface, index) => {
       const original = originalBodySurfaces[index]
-      if (appearance.bodyColor === DEFAULT_CD_APPEARANCE.bodyColor) surface.color.copy(original.color)
+      // The interior face stays dark graphite under every body color.
+      if (appearance.bodyColor === DEFAULT_CD_APPEARANCE.bodyColor || index === 1) surface.color.copy(original.color)
       else {
         surface.color.copy(body)
-        if (index === 1) surface.color.lerp(new Color('#ffffff'), 0.035)
         if (index === 2) surface.color.multiplyScalar(0.72)
         if (index === 3) surface.color.lerp(new Color('#ffffff'), 0.045)
       }
@@ -2616,7 +2614,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     accentMetal.emissive.set(accent)
     activeAccentMetal.color.copy(selectedAccent)
     activeAccentMetal.emissive.copy(selectedAccent)
-    glass.color.set(appearance.lid === 'smoked' ? '#667386' : '#c4cfd8')
+    glass.color.set(appearance.lid === 'smoked' ? '#667386' : '#4a535b')
     glass.opacity = appearance.lid === 'smoked' ? 0.32 : 0.115
     glassEdge.color.set(appearance.lid === 'smoked' ? '#7f8c9e' : '#adb5bb')
     for (const batch of surfaceBatches) updateCdSurfaceBatch(batch)

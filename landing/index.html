@@ -1,0 +1,717 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>bolt — музыка, которая крутится</title>
+<meta name="description" content="bolt — музыкальный сервис с персональной волной Flow, 3D CD-плеером, текстами в такт, импортом плейлистов и офлайн-режимом." />
+<meta name="theme-color" content="#050505" />
+<link rel="icon" type="image/png" href="assets/brand-mark.png" />
+<style>
+@font-face{font-family:Geologica;src:url(assets/geologica-cyrillic.woff2) format("woff2");unicode-range:U+0400-04FF;font-weight:100 900;font-display:swap}
+@font-face{font-family:Geologica;src:url(assets/geologica-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+2000-206F;font-weight:100 900;font-display:swap}
+@font-face{font-family:Arimo;src:url(assets/arimo-cyrillic.woff2) format("woff2");unicode-range:U+0400-04FF;font-weight:400 700;font-display:swap}
+@font-face{font-family:Arimo;src:url(assets/arimo-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+2000-206F;font-weight:400 700;font-display:swap}
+
+:root{
+  --bg:#050505;--bg2:#0d0b12;--card:#121019;--line:rgba(255,255,255,.08);
+  --text:#f4f1fa;--muted:#a19bb0;--dim:#6b6578;
+  --accent:#c4b0f0;--accent-fill:#5b3a9e;--violet:#6626b6;--violet-l:#a262dc;--pink:#ff2fa0;--cyan:#22e4ff;
+  --ease:cubic-bezier(.22,1,.36,1);
+  --display:Geologica,Arimo,system-ui,sans-serif;--text-f:Arimo,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:var(--bg);color:var(--text);font-family:var(--text-f);line-height:1.5;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+a{color:inherit;text-decoration:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+img{display:block;max-width:100%}
+.wrap{width:min(1180px,100% - 40px);margin-inline:auto}
+
+/* grain + glow background */
+body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opacity:.05;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence baseFrequency='.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+main,header,footer{position:relative;z-index:1}
+
+/* nav */
+.nav{position:fixed;top:0;left:0;right:0;z-index:50;transition:background .3s,backdrop-filter .3s,border-color .3s;border-bottom:1px solid transparent}
+.nav.scrolled{background:rgba(5,5,5,.72);backdrop-filter:blur(18px) saturate(1.4);border-color:var(--line)}
+.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:68px}
+.logo{display:flex;align-items:center;gap:10px;font-family:var(--display);font-weight:700;font-size:22px;letter-spacing:-.02em}
+.logo img{width:34px;height:34px;border-radius:9px}
+.nav-links{display:flex;gap:28px;font-size:14px;color:var(--muted)}
+.nav-links a{transition:color .2s}
+.nav-links a:hover{color:var(--text)}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 22px;border-radius:999px;font-weight:700;font-size:15px;transition:transform .2s var(--ease),background .2s,box-shadow .2s}
+.btn:active{transform:scale(.96)}
+.btn-primary{background:var(--accent);color:#16101f;box-shadow:0 0 0 0 rgba(196,176,240,.5)}
+.btn-primary:hover{background:#d6c6f5;box-shadow:0 8px 32px -6px rgba(196,176,240,.55)}
+.btn-ghost{border:1px solid var(--line);background:rgba(255,255,255,.03)}
+.btn-ghost:hover{background:rgba(255,255,255,.08)}
+.btn-sm{padding:9px 16px;font-size:14px}
+
+/* hero */
+.hero{min-height:100svh;display:grid;align-items:center;padding:110px 0 60px;overflow:hidden;position:relative}
+.hero-glow{position:absolute;inset:-20% -10% auto;height:120%;pointer-events:none;
+  background:radial-gradient(40% 40% at 70% 45%,rgba(102,38,182,.55),transparent 70%),radial-gradient(30% 30% at 85% 70%,rgba(255,47,160,.22),transparent 70%),radial-gradient(28% 28% at 60% 20%,rgba(34,228,255,.12),transparent 70%)}
+.hero .wrap{display:grid;grid-template-columns:1.05fr 1fr;gap:40px;align-items:center}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;padding:6px 14px 6px 8px;border-radius:999px;background:rgba(196,176,240,.1);border:1px solid rgba(196,176,240,.2);font-size:13px;color:var(--accent)}
+.eyebrow b{background:var(--accent);color:#16101f;padding:2px 8px;border-radius:999px;font-size:11px}
+h1{font-family:var(--display);font-size:clamp(44px,7vw,92px);line-height:.95;letter-spacing:-.045em;font-weight:800;margin:22px 0 22px}
+h1 .grad{background:linear-gradient(100deg,var(--accent) 10%,var(--pink) 55%,var(--cyan));-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{font-size:clamp(16px,1.6vw,19px);color:var(--muted);max-width:520px}
+.hero-cta{display:flex;gap:12px;margin-top:34px;flex-wrap:wrap}
+.hero-stats{display:flex;flex-wrap:wrap;gap:20px 34px;margin-top:46px}
+.hero-stats div{font-size:13px;color:var(--dim)}
+.hero-stats strong{display:block;font-family:var(--display);font-size:26px;color:var(--text);letter-spacing:-.02em}
+
+/* disc */
+.stage{position:relative;aspect-ratio:1;max-width:540px;justify-self:center;width:100%}
+.disc{position:absolute;inset:6%;border-radius:50%;
+  background:
+   radial-gradient(circle at 50% 50%,#050505 0 7.5%,#cfc8de 7.6% 8.6%,rgba(255,255,255,.15) 8.7% 15%,transparent 15.1%),
+   conic-gradient(from 0deg,#d9d3e8,#a39bd0,#f2c6e6,#9de8f5,#d8f0c4,#f3d7a8,#d0b8f5,#9de8f5,#d9d3e8);
+  box-shadow:0 40px 100px -20px rgba(102,38,182,.6),inset 0 0 0 1px rgba(255,255,255,.3);
+  animation:spin 6s linear infinite;animation-play-state:paused}
+.disc::before{content:"";position:absolute;inset:0;border-radius:50%;
+  background:repeating-radial-gradient(circle at 50% 50%,rgba(0,0,0,.06) 0 1px,transparent 1px 3px);mix-blend-mode:multiply}
+.disc::after{content:"";position:absolute;inset:0;border-radius:50%;
+  background:conic-gradient(from 30deg,transparent 0 10%,rgba(255,255,255,.55) 14%,transparent 20% 55%,rgba(255,255,255,.35) 60%,transparent 66%)}
+.disc-label{position:absolute;inset:22%;border-radius:50%;background:var(--cover,linear-gradient(135deg,#2f086d,#a262dc 60%,#ff2fa0));z-index:2;display:grid;place-items:center;overflow:hidden;
+  -webkit-mask:radial-gradient(circle,transparent 0 21%,#000 21.5%);mask:radial-gradient(circle,transparent 0 21%,#000 21.5%)}
+.disc-label img{width:42%;opacity:.95;filter:drop-shadow(0 4px 14px rgba(0,0,0,.4))}
+.playing .disc{animation-play-state:running}
+@keyframes spin{to{transform:rotate(360deg)}}
+.play-fab{position:absolute;right:6%;bottom:6%;z-index:5;width:84px;height:84px;border-radius:50%;background:var(--text);color:#0a0710;display:grid;place-items:center;box-shadow:0 18px 40px -10px rgba(0,0,0,.6);transition:transform .25s var(--ease)}
+.play-fab:hover{transform:scale(1.06)}
+.play-fab:active{transform:scale(.94)}
+.play-fab svg{width:30px;height:30px}
+.now{position:absolute;left:0;bottom:4%;z-index:5;padding:12px 16px;border-radius:18px;background:rgba(18,16,25,.75);backdrop-filter:blur(14px);border:1px solid var(--line);display:flex;gap:12px;align-items:center;min-width:220px}
+.eq{display:flex;gap:3px;align-items:flex-end;height:22px}
+.eq i{width:4px;border-radius:2px;background:var(--accent);height:30%;transition:height .08s}
+.now small{display:block;font-size:12px;color:var(--muted)}
+.now strong{font-size:14px}
+.bolt-float{position:absolute;width:46px;opacity:.9;filter:drop-shadow(0 0 18px rgba(196,176,240,.7));animation:float 5s ease-in-out infinite}
+@keyframes float{50%{transform:translateY(-14px) rotate(6deg)}}
+
+/* marquee */
+.marquee{border-block:1px solid var(--line);overflow:hidden;padding:18px 0;background:rgba(255,255,255,.015)}
+.marquee-track{display:flex;gap:46px;width:max-content;animation:marq 38s linear infinite;font-family:var(--display);font-size:20px;font-weight:600;color:var(--muted);white-space:nowrap}
+.marquee-track span::before{content:"⚡";margin-right:14px;color:var(--accent)}
+@keyframes marq{to{transform:translateX(-50%)}}
+
+/* sections */
+section.feat{padding:120px 0}
+.sec-head{max-width:640px;margin-bottom:56px}
+.tag{font-size:13px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--accent)}
+h2{font-family:var(--display);font-size:clamp(34px,4.6vw,58px);line-height:1;letter-spacing:-.04em;font-weight:800;margin:14px 0 18px}
+.sec-head p{color:var(--muted);font-size:18px}
+.split{display:grid;grid-template-columns:1fr 1.15fr;gap:56px;align-items:center}
+.split.rev{grid-template-columns:1.15fr 1fr}
+.split.rev .copy{order:2}
+.points{list-style:none;margin-top:26px;display:grid;gap:14px}
+.points li{display:flex;gap:12px;color:var(--muted)}
+.points li::before{content:"";flex:none;width:8px;height:8px;margin-top:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--accent)}
+.points b{color:var(--text);font-weight:700}
+
+.demo{position:relative;border-radius:28px;background:linear-gradient(180deg,#14111c,#0c0a11);border:1px solid var(--line);padding:28px;overflow:hidden;box-shadow:0 30px 80px -30px rgba(0,0,0,.8)}
+.demo::before{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:radial-gradient(60% 50% at 50% 0%,rgba(196,176,240,.08),transparent)}
+.demo-label{position:absolute;top:16px;right:18px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);display:flex;align-items:center;gap:6px}
+.demo-label::before{content:"";width:6px;height:6px;border-radius:50%;background:#4ade80;box-shadow:0 0 8px #4ade80;animation:blink 2s infinite}
+@keyframes blink{50%{opacity:.3}}
+
+/* flow demo */
+.flow-arc{position:relative;height:250px;margin-top:20px}
+.flow-disc{position:absolute;left:50%;top:50%;width:150px;height:150px;margin:-75px 0 0 -75px;border-radius:50%;transition:transform .6s var(--ease),opacity .6s var(--ease),filter .6s;
+  background:radial-gradient(circle,#0c0a11 0 9%,rgba(255,255,255,.35) 9.5% 10.5%,transparent 11%),var(--c);box-shadow:0 20px 40px -10px rgba(0,0,0,.7),inset 0 0 0 1px rgba(255,255,255,.15)}
+.flow-disc::after{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-radial-gradient(circle,rgba(0,0,0,.12) 0 1px,transparent 1px 4px),conic-gradient(from 40deg,transparent 0 12%,rgba(255,255,255,.3) 16%,transparent 22%)}
+.flow-meta{text-align:center;min-height:52px}
+.flow-meta strong{display:block;font-size:18px}
+.flow-meta span{color:var(--muted);font-size:14px}
+.flow-ctrl{display:flex;justify-content:center;gap:14px;margin-top:18px}
+.round{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.06);border:1px solid var(--line);transition:transform .2s var(--ease),background .2s}
+.round:hover{background:rgba(255,255,255,.12)}
+.round:active{transform:scale(.9)}
+.round.big{width:66px;height:66px;background:var(--text);color:#0a0710}
+.round svg{width:22px;height:22px}
+.round.liked{color:var(--pink);background:rgba(255,47,160,.14);border-color:rgba(255,47,160,.4)}
+.taste{margin-top:24px;display:grid;gap:8px}
+.taste-row{display:grid;grid-template-columns:90px 1fr 34px;gap:10px;align-items:center;font-size:13px;color:var(--muted)}
+.bar{height:6px;border-radius:3px;background:rgba(255,255,255,.06);overflow:hidden}
+.bar i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--violet-l),var(--pink));transition:width .6s var(--ease)}
+
+/* cd player demo */
+.deck{position:relative;height:340px;perspective:1100px;display:grid;place-items:center}
+.deck-body{position:relative;width:min(380px,100%);aspect-ratio:1.15;border-radius:30px;transform:rotateX(22deg) rotateZ(-4deg);transform-style:preserve-3d;transition:background .5s,transform .8s var(--ease);
+  background:var(--body,linear-gradient(145deg,#e7e3ee,#b9b3c7));box-shadow:0 40px 60px -20px rgba(0,0,0,.8),inset 0 2px 0 rgba(255,255,255,.6),inset 0 -6px 12px rgba(0,0,0,.25)}
+.deck:hover .deck-body{transform:rotateX(14deg) rotateZ(-2deg)}
+.deck-well{position:absolute;left:8%;top:10%;width:62%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,rgba(0,0,0,.45),rgba(0,0,0,.25) 70%);box-shadow:inset 0 6px 14px rgba(0,0,0,.5)}
+.deck-disc{position:absolute;inset:4%;border-radius:50%;transition:transform .7s var(--ease),opacity .4s;
+  background:radial-gradient(circle,#222 0 8%,#ddd 8.5% 10%,transparent 10.5%),var(--dc);box-shadow:0 6px 14px rgba(0,0,0,.5)}
+.deck-disc::after{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-radial-gradient(circle,rgba(0,0,0,.1) 0 1px,transparent 1px 3px),conic-gradient(from 20deg,transparent 0 10%,rgba(255,255,255,.45) 14%,transparent 20% 60%,rgba(255,255,255,.3) 64%,transparent 70%)}
+.deck-disc.spin{animation:spin 2.4s linear infinite}
+.deck-disc.out{transform:translateX(160%) rotate(220deg);opacity:0}
+.deck-disc.in{transform:translateX(-160%) rotate(-220deg);opacity:0}
+.deck-screen{position:absolute;right:8%;top:12%;width:22%;height:22%;border-radius:10px;background:#0f1a14;color:#7dffb0;font:700 11px/1.2 ui-monospace,monospace;padding:7px;box-shadow:inset 0 2px 6px rgba(0,0,0,.6);overflow:hidden}
+.deck-btns{position:absolute;right:8%;bottom:14%;display:grid;grid-template-columns:repeat(2,1fr);gap:8px;width:22%}
+.deck-btns span{aspect-ratio:1;border-radius:50%;background:rgba(0,0,0,.12);box-shadow:inset 0 2px 3px rgba(0,0,0,.25),0 1px 0 rgba(255,255,255,.5)}
+.deck-tools{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}
+.swatches{display:flex;gap:10px}
+.sw{width:30px;height:30px;border-radius:50%;background:var(--s);border:2px solid transparent;outline:2px solid transparent;transition:transform .2s var(--ease),outline-color .2s}
+.sw:hover{transform:scale(1.12)}
+.sw.on{outline-color:var(--accent);outline-offset:2px}
+
+/* lyrics */
+.lyrics{height:320px;overflow:hidden;position:relative;-webkit-mask:linear-gradient(transparent,#000 22%,#000 70%,transparent);mask:linear-gradient(transparent,#000 22%,#000 70%,transparent)}
+.lyrics-inner{transition:transform .7s var(--ease);padding-top:110px}
+.ly{font-family:var(--display);font-size:clamp(22px,2.6vw,30px);font-weight:700;letter-spacing:-.02em;line-height:1.25;padding:8px 0;color:rgba(255,255,255,.22);cursor:pointer;transition:color .4s,transform .5s var(--ease),filter .4s;transform-origin:left center;filter:blur(.6px)}
+.ly:hover{color:rgba(255,255,255,.45)}
+.ly.on{color:var(--text);transform:scale(1.04);filter:none}
+.ly.past{color:rgba(255,255,255,.35)}
+.progress{display:flex;align-items:center;gap:12px;margin-top:18px;font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.progress .bar{flex:1;height:4px}
+.progress .bar i{transition:width .25s linear}
+
+/* import */
+.svc-tabs{display:flex;gap:8px;flex-wrap:wrap}
+.svc{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);font-size:14px;color:var(--muted);transition:all .2s}
+.svc img{width:18px;height:18px;border-radius:4px;object-fit:contain}
+.svc.on{background:rgba(196,176,240,.12);border-color:rgba(196,176,240,.4);color:var(--text)}
+.link-field{display:flex;gap:10px;margin-top:18px}
+.link-field input{flex:1;min-width:0;background:rgba(0,0,0,.35);border:1px solid var(--line);border-radius:14px;padding:13px 16px;color:var(--text);font:inherit;font-size:14px;outline:none;transition:border-color .2s}
+.link-field input:focus{border-color:rgba(196,176,240,.5)}
+.imp-list{margin-top:18px;display:grid;gap:6px;min-height:236px}
+.imp-row{display:grid;grid-template-columns:38px 1fr auto;gap:12px;align-items:center;padding:7px 10px;border-radius:12px;background:rgba(255,255,255,.025);animation:rowin .45s var(--ease) both}
+.imp-row .cv{width:38px;height:38px;border-radius:8px;background:var(--c)}
+.imp-row strong{font-size:14px;display:block}
+.imp-row small{font-size:12px;color:var(--muted)}
+.imp-row .ok{color:#4ade80;font-size:13px}
+@keyframes rowin{from{opacity:0;transform:translateY(8px)}}
+.imp-sum{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-top:12px}
+
+/* offline */
+.net-toggle{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.04);border:1px solid var(--line);margin-bottom:16px}
+.switch{width:52px;height:30px;border-radius:999px;background:#2a2633;position:relative;transition:background .25s}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;transition:transform .3s var(--ease)}
+.switch.on{background:var(--accent-fill)}
+.switch.on::after{transform:translateX(22px)}
+.off-row{display:grid;grid-template-columns:42px 1fr auto;gap:12px;align-items:center;padding:8px;border-radius:12px;transition:opacity .4s,filter .4s}
+.off-row .cv{width:42px;height:42px;border-radius:9px;background:var(--c)}
+.off-row strong{font-size:14px;display:block}
+.off-row small{color:var(--muted);font-size:12px}
+.dl{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line);position:relative;color:var(--muted);transition:color .2s,border-color .2s}
+.dl svg{width:16px;height:16px}
+.dl.done{color:#4ade80;border-color:rgba(74,222,128,.4)}
+.dl .ring{position:absolute;inset:-1px;border-radius:50%;background:conic-gradient(var(--accent) calc(var(--p)*1%),transparent 0);-webkit-mask:radial-gradient(circle,transparent 15px,#000 16px);mask:radial-gradient(circle,transparent 15px,#000 16px)}
+.is-offline .off-row:not(.saved){opacity:.28;filter:grayscale(1)}
+.off-banner{margin-top:14px;font-size:13px;color:var(--muted);min-height:20px}
+
+/* taste avatar */
+.avatar-wrap{display:grid;grid-template-columns:200px 1fr;gap:28px;align-items:center}
+.avatar{width:200px;height:200px;border-radius:50%;position:relative;overflow:hidden;background:#111;box-shadow:0 20px 60px -10px var(--glow,rgba(102,38,182,.6));transition:box-shadow .6s}
+.avatar i{position:absolute;width:75%;height:75%;border-radius:50%;filter:blur(26px);mix-blend-mode:screen;transition:background .8s,transform .8s var(--ease)}
+.avatar i:nth-child(1){left:-10%;top:-5%;animation:orb 7s ease-in-out infinite}
+.avatar i:nth-child(2){right:-12%;top:10%;animation:orb 9s ease-in-out infinite reverse}
+.avatar i:nth-child(3){left:15%;bottom:-20%;animation:orb 8s ease-in-out infinite}
+.avatar::after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.2),inset 0 -20px 40px rgba(0,0,0,.35);background:radial-gradient(circle at 30% 25%,rgba(255,255,255,.35),transparent 30%)}
+@keyframes orb{50%{transform:translate(12%,10%) scale(1.15)}}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{padding:9px 15px;border-radius:999px;border:1px solid var(--line);font-size:14px;color:var(--muted);transition:all .25s var(--ease)}
+.chip:hover{color:var(--text)}
+.chip.on{color:#16101f;background:var(--gc);border-color:transparent;transform:translateY(-1px)}
+.chip:active{transform:scale(.95)}
+.avatar-name{margin-top:16px;font-size:14px;color:var(--muted)}
+.avatar-name b{color:var(--text)}
+
+/* grid of extras */
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.mini{padding:26px;border-radius:22px;background:var(--card);border:1px solid var(--line);transition:transform .35s var(--ease),border-color .3s}
+.mini:hover{transform:translateY(-4px);border-color:rgba(196,176,240,.3)}
+.mini .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:rgba(196,176,240,.1);color:var(--accent);margin-bottom:18px}
+.mini .ic svg{width:22px;height:22px}
+.mini h3{font-family:var(--display);font-size:19px;letter-spacing:-.02em;margin-bottom:6px}
+.mini p{color:var(--muted);font-size:15px}
+
+/* platforms + cta */
+.cta{margin:40px auto 120px;border-radius:36px;padding:80px 40px;text-align:center;position:relative;overflow:hidden;
+  background:radial-gradient(60% 80% at 50% 120%,rgba(255,47,160,.35),transparent),radial-gradient(70% 90% at 50% -20%,rgba(102,38,182,.7),transparent),#0d0a14;border:1px solid rgba(196,176,240,.18)}
+.cta h2{margin-inline:auto;max-width:760px}
+.cta p{color:var(--muted);font-size:18px;max-width:520px;margin:0 auto 32px}
+.cta .row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.platforms{display:flex;gap:26px;justify-content:center;margin-top:36px;color:var(--dim);font-size:14px;flex-wrap:wrap}
+.platforms span{display:flex;align-items:center;gap:8px}
+.platforms svg{width:18px;height:18px}
+footer{border-top:1px solid var(--line);padding:34px 0;color:var(--dim);font-size:14px}
+footer .wrap{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}
+
+/* reveal */
+.rv{opacity:0;transform:translateY(28px);transition:opacity .9s var(--ease),transform .9s var(--ease)}
+.rv.in{opacity:1;transform:none}
+
+@media (max-width:900px){
+  .nav-links{display:none}
+  .hero .wrap,.split,.split.rev{grid-template-columns:1fr}
+  .split.rev .copy{order:0}
+  .stage{max-width:420px}
+  .grid3{grid-template-columns:1fr}
+  section.feat{padding:80px 0}
+  .avatar-wrap{grid-template-columns:1fr;justify-items:center;text-align:center}
+  .chips{justify-content:center}
+}
+@media (max-width:520px){
+  .hero-stats{gap:20px}
+  .demo{padding:20px;border-radius:22px}
+  .now{min-width:0;left:4%}
+  .play-fab{width:68px;height:68px}
+  .cta{padding:56px 22px;border-radius:26px}
+}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  .rv{opacity:1;transform:none}
+}
+</style>
+</head>
+<body>
+
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a href="#top" class="logo"><img src="assets/brand-mark.png" alt="" />bolt</a>
+    <nav class="nav-links">
+      <a href="#flow">Flow</a>
+      <a href="#cd">CD-плеер</a>
+      <a href="#lyrics">Тексты</a>
+      <a href="#import">Импорт</a>
+      <a href="#offline">Офлайн</a>
+    </nav>
+    <a href="#join" class="btn btn-primary btn-sm">Слушать</a>
+  </div>
+</header>
+
+<main id="top">
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-glow"></div>
+    <div class="wrap">
+      <div>
+        <span class="eyebrow rv"><b>NEW</b> 3D CD-плеер уже в приложении</span>
+        <h1 class="rv">Музыка,<br>которая <span class="grad">крутится.</span></h1>
+        <p class="lead rv">bolt — музыкальный сервис, который учится на твоих лайках, переносит плейлисты из других сервисов за минуту и играет даже без интернета. А ещё у него есть настоящий CD-плеер.</p>
+        <div class="hero-cta rv">
+          <a href="#join" class="btn btn-primary">Начать слушать
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+          <a href="#flow" class="btn btn-ghost">Смотреть фишки</a>
+        </div>
+        <div class="hero-stats rv">
+          <div><strong>∞</strong>треков в Flow</div>
+          <div><strong>4</strong>сервиса для импорта</div>
+          <div><strong>0 КБ/с</strong>нужно офлайн</div>
+        </div>
+      </div>
+
+      <div class="stage rv" id="stage">
+        <svg class="bolt-float" style="left:2%;top:8%" viewBox="0 0 24 24"><path fill="#c4b0f0" d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
+        <svg class="bolt-float" style="right:4%;top:2%;width:30px;animation-delay:-2s" viewBox="0 0 24 24"><path fill="#ff2fa0" d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>
+        <div class="disc"><div class="disc-label"><img src="assets/brand-mark.png" alt="" /></div></div>
+        <div class="now">
+          <div class="eq" id="heroEq"><i></i><i></i><i></i><i></i><i></i></div>
+          <div><small id="heroState">Нажми ▶ — услышишь</small><strong>bolt — intro loop</strong></div>
+        </div>
+        <button class="play-fab" id="heroPlay" aria-label="Воспроизвести">
+          <svg viewBox="0 0 24 24" fill="currentColor" id="heroIcon"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5z"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <div class="marquee" aria-hidden="true">
+    <div class="marquee-track" id="marq">
+      <span>Персональная волна Flow</span><span>3D CD-плеер</span><span>Тексты в такт</span><span>Импорт из Spotify и Яндекс Музыки</span><span>Офлайн-библиотека</span><span>Вкус-аватар</span><span>Гостевые ссылки</span><span>Android и PWA</span>
+    </div>
+  </div>
+
+  <!-- FLOW -->
+  <section class="feat" id="flow">
+    <div class="wrap split">
+      <div class="copy">
+        <span class="tag rv">01 · Flow</span>
+        <h2 class="rv">Волна, которая слушает тебя в ответ</h2>
+        <p class="lead rv">Flow — бесконечный поток треков под твой вкус. Каждый лайк и пропуск тут же меняет то, что прозвучит дальше.</p>
+        <ul class="points rv">
+          <li><span><b>Учится на лету.</b> Персональный ранкер пересобирает очередь после каждого действия.</span></li>
+          <li><span><b>Без повторов.</b> Свежие треки не всплывают снова через пять минут.</span></li>
+          <li><span><b>Старт за секунду.</b> Одна кнопка — и музыка уже играет.</span></li>
+        </ul>
+      </div>
+      <div class="demo rv">
+        <span class="demo-label">Демо · жми ♥ или ✕</span>
+        <div class="flow-arc" id="flowArc"></div>
+        <div class="flow-meta"><strong id="flowTitle">—</strong><span id="flowArtist">—</span></div>
+        <div class="flow-ctrl">
+          <button class="round" id="flowSkip" aria-label="Не нравится"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          <button class="round big" id="flowNext" aria-label="Следующий"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5.5v13a1 1 0 0 0 1.5.86l9-6.5a1 1 0 0 0 0-1.72l-9-6.5A1 1 0 0 0 6 5.5zM18 5h2v14h-2z"/></svg></button>
+          <button class="round" id="flowLike" aria-label="Нравится"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8.2 3.3 4.5 7 4.5c2 0 3.6 1.1 5 2.9 1.4-1.8 3-2.9 5-2.9 3.7 0 6 3.7 4.5 7.2C19.5 16.4 12 21 12 21z"/></svg></button>
+        </div>
+        <div class="taste" id="taste"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CD PLAYER -->
+  <section class="feat" id="cd">
+    <div class="wrap split rev">
+      <div class="copy">
+        <span class="tag rv">02 · CD-плеер</span>
+        <h2 class="rv">Помнишь дискмены? Мы сделали лучше</h2>
+        <p class="lead rv">Полноэкранный 3D-плеер с настоящими дисками: обложка становится болванкой, смена трека — сменой диска, а очередь лежит стопкой рядом.</p>
+        <ul class="points rv">
+          <li><span><b>Анбоксинг.</b> Плеер приходит в коробке — распаковываешь его после онбординга.</span></li>
+          <li><span><b>Свайпы.</b> Смахни диск, чтобы переключить трек.</span></li>
+          <li><span><b>Свой корпус.</b> Цвет плеера под настроение.</span></li>
+        </ul>
+      </div>
+      <div class="demo rv">
+        <span class="demo-label">Демо · смени диск</span>
+        <div class="deck" id="deck">
+          <div class="deck-body" id="deckBody">
+            <div class="deck-well"><div class="deck-disc spin" id="deckDisc"></div></div>
+            <div class="deck-screen" id="deckScreen">TRK 01<br>02:14</div>
+            <div class="deck-btns"><span></span><span></span><span></span><span></span></div>
+          </div>
+        </div>
+        <div class="deck-tools">
+          <div class="swatches" id="swatches"></div>
+          <button class="btn btn-ghost btn-sm" id="swapDisc">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 12a8 8 0 0 1 14-5.3M20 4v4h-4M20 12a8 8 0 0 1-14 5.3M4 20v-4h4"/></svg>
+            Сменить диск</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- LYRICS -->
+  <section class="feat" id="lyrics">
+    <div class="wrap split">
+      <div class="copy">
+        <span class="tag rv">03 · Тексты</span>
+        <h2 class="rv">Каждое слово — ровно в такт</h2>
+        <p class="lead rv">Синхронные тексты прямо в полноэкранном плеере. Подпевай, листай, нажми на строчку — и трек перемотается к ней.</p>
+        <ul class="points rv">
+          <li><span><b>Синхронизация по строкам</b> с плавной прокруткой.</span></li>
+          <li><span><b>Тап по строке</b> — перемотка к нужному месту.</span></li>
+        </ul>
+      </div>
+      <div class="demo rv">
+        <span class="demo-label">Демо · кликни строку</span>
+        <div class="lyrics"><div class="lyrics-inner" id="lyInner"></div></div>
+        <div class="progress"><span id="lyCur">0:00</span><div class="bar"><i id="lyBar" style="width:0"></i></div><span id="lyDur">0:00</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- IMPORT -->
+  <section class="feat" id="import">
+    <div class="wrap split rev">
+      <div class="copy">
+        <span class="tag rv">04 · Импорт</span>
+        <h2 class="rv">Переезд за одну ссылку</h2>
+        <p class="lead rv">Вставь ссылку на плейлист — bolt найдёт треки, соберёт их у себя и покажет прогресс в реальном времени. Годы коллекций не пропадут.</p>
+        <ul class="points rv">
+          <li><span><b>Spotify, Яндекс Музыка, Deezer, SoundCloud</b> — ссылкой или целой коллекцией.</span></li>
+          <li><span><b>Фоновый импорт.</b> Можно закрыть окно — прогресс никуда не денется.</span></li>
+        </ul>
+      </div>
+      <div class="demo rv">
+        <span class="demo-label">Демо · нажми «Импорт»</span>
+        <div class="svc-tabs" id="svcTabs"></div>
+        <div class="link-field">
+          <input id="impLink" readonly />
+          <button class="btn btn-primary btn-sm" id="impGo">Импорт</button>
+        </div>
+        <div class="imp-list" id="impList"></div>
+        <div class="imp-sum"><span id="impState">Готов к переезду</span><span id="impCount"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- OFFLINE -->
+  <section class="feat" id="offline">
+    <div class="wrap split">
+      <div class="copy">
+        <span class="tag rv">05 · Офлайн</span>
+        <h2 class="rv">Метро, самолёт, дача — музыка с тобой</h2>
+        <p class="lead rv">Скачивай треки и целые плейлисты. Без сети bolt сам переключается на офлайн-библиотеку, и всё сохранённое продолжает играть.</p>
+        <ul class="points rv">
+          <li><span><b>Скачивание плейлистов</b> одной кнопкой с прогрессом.</span></li>
+          <li><span><b>Офлайн-оболочка.</b> Приложение открывается даже без интернета.</span></li>
+        </ul>
+      </div>
+      <div class="demo rv" id="offDemo">
+        <span class="demo-label">Демо · выключи сеть</span>
+        <div class="net-toggle">
+          <div><strong id="netTitle">Онлайн</strong><br><small style="color:var(--muted)" id="netSub">Доступна вся библиотека</small></div>
+          <button class="switch" id="netSwitch" aria-label="Режим полёта"></button>
+        </div>
+        <div id="offList"></div>
+        <div class="off-banner" id="offBanner">Нажми на ↓, чтобы сохранить трек.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TASTE AVATAR -->
+  <section class="feat" id="taste-sec">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="tag rv">06 · Вкус-аватар</span>
+        <h2 class="rv">Твой вкус в цвете</h2>
+        <p class="rv">Жанры, выбранные при знакомстве, превращаются в живой аватар — у каждого он свой. Попробуй собрать свой.</p>
+      </div>
+      <div class="demo rv">
+        <span class="demo-label">Демо · выбери жанры</span>
+        <div class="avatar-wrap">
+          <div class="avatar" id="avatar"><i></i><i></i><i></i></div>
+          <div>
+            <div class="chips" id="chips"></div>
+            <p class="avatar-name" id="avatarName"></p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- EXTRAS -->
+  <section class="feat" style="padding-top:0">
+    <div class="wrap">
+      <div class="sec-head">
+        <span class="tag rv">И ещё</span>
+        <h2 class="rv">Мелочи, из которых всё и состоит</h2>
+      </div>
+      <div class="grid3">
+        <div class="mini rv"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg></div><h3>Гостевые ссылки</h3><p>Поделись треком — друг послушает его даже без аккаунта.</p></div>
+        <div class="mini rv"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg></div><h3>Android и PWA</h3><p>Нативное приложение для Android и установка на экран iPhone.</p></div>
+        <div class="mini rv"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v12M7 8l5-5 5 5M5 21h14"/></svg></div><h3>Свои треки</h3><p>Загружай редкие записи и демки — они встанут в общую библиотеку.</p></div>
+        <div class="mini rv"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8.2 3.3 4.5 7 4.5c2 0 3.6 1.1 5 2.9 1.4-1.8 3-2.9 5-2.9 3.7 0 6 3.7 4.5 7.2C19.5 16.4 12 21 12 21z"/></svg></div><h3>Любимое</h3><p>Все лайки в одном месте, с быстрым поиском по тысячам треков.</p></div>
+        <div class="mini rv"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div><h3>Двухфакторка</h3><p>Защита аккаунта по почте и доверенные устройства.</p></div>
+        <div class="mini rv"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg></div><h3>Пуши</h3><p>Новинки любимых артистов и ответы поддержки — сразу на телефон.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- CTA -->
+  <section class="wrap cta rv" id="join">
+    <span class="tag">bolt</span>
+    <h2>Включай. Остальное — наша работа.</h2>
+    <p>Регистрация за минуту, Flow начинает играть сразу после выбора пары жанров.</p>
+    <div class="row">
+      <a href="/register" class="btn btn-primary">Создать аккаунт</a>
+      <a href="/bolt.apk" class="btn btn-ghost">Скачать для Android</a>
+    </div>
+    <div class="platforms">
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Веб</span>
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="2" width="12" height="20" rx="3"/></svg>Android</span>
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>iOS (PWA)</span>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="#top" class="logo" style="font-size:18px"><img src="assets/brand-mark.png" alt="" style="width:26px;height:26px" />bolt</a>
+    <span>© 2026 bolt. Сделано с любовью к музыке.</span>
+  </div>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* nav + reveal */
+addEventListener('scroll', () => $('#nav').classList.toggle('scrolled', scrollY > 20), {passive:true});
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), {threshold:.15});
+document.querySelectorAll('.rv').forEach((el,i) => { el.style.transitionDelay = (i % 4) * 70 + 'ms'; io.observe(el); });
+$('#marq').innerHTML += $('#marq').innerHTML;
+
+/* ---------- HERO: synth loop ---------- */
+let ctx, master, analyser, loopTimer, step = 0, nextTime = 0, playing = false;
+const BPM = 112, S16 = 60 / BPM / 4;
+const chords = [[57,60,64],[53,57,60],[48,52,55],[55,59,62]]; // Am F C G
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+function initAudio(){
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  master = ctx.createGain(); master.gain.value = .5;
+  analyser = ctx.createAnalyser(); analyser.fftSize = 64;
+  master.connect(analyser); analyser.connect(ctx.destination);
+}
+function tone(freq, t, dur, type, vol, cutoff){
+  const o = ctx.createOscillator(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+  o.type = type; o.frequency.value = freq; f.type = 'lowpass'; f.frequency.value = cutoff || 2400;
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .01); g.gain.exponentialRampToValueAtTime(.001, t + dur);
+  o.connect(f); f.connect(g); g.connect(master); o.start(t); o.stop(t + dur + .05);
+}
+function kick(t){ const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(40, t + .15); g.gain.setValueAtTime(.9, t); g.gain.exponentialRampToValueAtTime(.001, t + .3); o.connect(g); g.connect(master); o.start(t); o.stop(t + .32); }
+function hat(t, v){ const b = ctx.createBuffer(1, ctx.sampleRate * .05, ctx.sampleRate), d = b.getChannelData(0); for (let i=0;i<d.length;i++) d[i] = Math.random()*2-1; const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain(); s.buffer = b; f.type='highpass'; f.frequency.value = 7000; g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(.001, t + .05); s.connect(f); f.connect(g); g.connect(master); s.start(t); }
+const melody = [76,null,74,72,null,72,74,null,76,null,79,null,76,74,null,null];
+function schedule(){
+  while (nextTime < ctx.currentTime + .12){
+    const bar = Math.floor(step / 16) % 4, s = step % 16, ch = chords[bar];
+    if (s % 4 === 0) kick(nextTime);
+    if (s % 2 === 1) hat(nextTime, s % 4 === 3 ? .12 : .06);
+    if (s === 0 || s === 8) ch.forEach(n => tone(mtof(n), nextTime, S16 * 7, 'sawtooth', .05, 1400));
+    if (s % 2 === 0) tone(mtof(ch[0] - 24), nextTime, S16 * 1.6, 'triangle', .22, 600);
+    const m = melody[(s + bar * 3) % 16]; if (m && bar % 2 === 1) tone(mtof(m - (bar === 3 ? 2 : 0)), nextTime, S16 * 2.5, 'square', .035, 2600);
+    nextTime += S16; step++;
+  }
+}
+const eqBars = [...document.querySelectorAll('#heroEq i')];
+function eqLoop(){
+  if (!playing) { eqBars.forEach(b => b.style.height = '30%'); return; }
+  const data = new Uint8Array(analyser.frequencyBinCount); analyser.getByteFrequencyData(data);
+  eqBars.forEach((b,i) => b.style.height = Math.max(15, data[i*3+1] / 255 * 100) + '%');
+  requestAnimationFrame(eqLoop);
+}
+$('#heroPlay').onclick = () => {
+  if (!ctx) initAudio();
+  playing = !playing;
+  $('#stage').classList.toggle('playing', playing);
+  $('#heroIcon').innerHTML = playing ? '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>' : '<path d="M8 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 8 5.5z"/>';
+  $('#heroState').textContent = playing ? 'Сейчас играет' : 'На паузе';
+  if (playing){ ctx.resume(); nextTime = ctx.currentTime + .05; loopTimer = setInterval(schedule, 25); eqLoop(); }
+  else { clearInterval(loopTimer); }
+};
+
+/* ---------- FLOW ---------- */
+const GENRES = {
+  'Инди':['#a262dc','#22e4ff'], 'Электроника':['#22e4ff','#6626b6'], 'Хип-хоп':['#ff9f2f','#ff2fa0'],
+  'Поп':['#ff2fa0','#ffd3f0'], 'Рок':['#ff4d4d','#2f086d'], 'Lo-fi':['#c4b0f0','#7cf2c6']
+};
+const POOL = [
+  ['Неоновый дождь','Полночь','Электроника'],['Тёплые провода','Кассета','Инди'],['Сто этажей','Мрамор','Хип-хоп'],
+  ['Плёнка','Сонный Город','Lo-fi'],['Сверхновая','Лиловый','Поп'],['Громко','Бетон','Рок'],
+  ['Пиксели','Северный Код','Электроника'],['Чай на подоконнике','Утро','Lo-fi'],['Фары','Трасса М','Инди'],
+  ['Сирень','Маяк','Поп'],['Окраина','Район 9','Хип-хоп'],['Ток','Высокое Напряжение','Рок'],
+];
+const weights = Object.fromEntries(Object.keys(GENRES).map(g => [g, 1]));
+const grad = g => `conic-gradient(from 0deg, ${GENRES[g][0]}, ${GENRES[g][1]}, ${GENRES[g][0]})`;
+function pickNext(exclude){
+  const cands = POOL.filter(t => !exclude.includes(t));
+  const total = cands.reduce((s,t) => s + weights[t[2]] ** 2, 0); let r = Math.random() * total;
+  for (const t of cands){ r -= weights[t[2]] ** 2; if (r <= 0) return t; } return cands[0];
+}
+let queue = [POOL[1], POOL[0], POOL[3], POOL[4]]; // prev, current, next, next+1
+const arc = $('#flowArc'); const discEls = [];
+const SLOTS = [ {x:-210,y:30,s:.62,o:.35}, {x:0,y:0,s:1,o:1}, {x:190,y:30,s:.68,o:.6}, {x:330,y:70,s:.45,o:.2}, {x:430,y:90,s:.3,o:0} ];
+function renderFlow(){
+  arc.innerHTML = ''; discEls.length = 0;
+  queue.forEach((t,i) => { const d = document.createElement('div'); d.className = 'flow-disc'; d.style.setProperty('--c', grad(t[2])); arc.appendChild(d); discEls.push(d); place(d, i); });
+  meta();
+}
+function place(d, i){ const sc = Math.min(1, arc.clientWidth / 520); const s = SLOTS[Math.min(i, SLOTS.length - 1)]; d.style.transform = `translate(${s.x*sc}px,${s.y}px) scale(${s.s})`; d.style.opacity = s.o; d.style.zIndex = 10 - Math.abs(i-1); }
+function meta(){ $('#flowTitle').textContent = queue[1][0]; $('#flowArtist').textContent = queue[1][1] + ' · ' + queue[1][2]; $('#flowLike').classList.remove('liked'); }
+function advance(){
+  const nt = pickNext(queue.slice(1)); queue.push(nt);
+  const d = document.createElement('div'); d.className = 'flow-disc'; d.style.setProperty('--c', grad(nt[2])); arc.appendChild(d); discEls.push(d); place(d, 4);
+  queue.shift(); const gone = discEls.shift(); gone.style.transform = `translate(${-380*Math.min(1, arc.clientWidth/520)}px,80px) scale(.3)`; gone.style.opacity = 0; setTimeout(() => gone.remove(), 600);
+  requestAnimationFrame(() => discEls.forEach((el,i) => place(el, i))); meta();
+}
+function renderTaste(){
+  const max = Math.max(...Object.values(weights));
+  $('#taste').innerHTML = Object.entries(weights).sort((a,b) => b[1]-a[1]).slice(0,4).map(([g,w]) =>
+    `<div class="taste-row"><span>${g}</span><div class="bar"><i style="width:${w/max*100}%"></i></div><span>${Math.round(w/Object.values(weights).reduce((a,b)=>a+b)*100)}%</span></div>`).join('');
+}
+$('#flowLike').onclick = () => { const g = queue[1][2]; weights[g] = Math.min(6, weights[g] + .8); $('#flowLike').classList.add('liked'); renderTaste(); setTimeout(advance, 380); };
+$('#flowSkip').onclick = () => { const g = queue[1][2]; weights[g] = Math.max(.2, weights[g] - .5); renderTaste(); advance(); };
+$('#flowNext').onclick = advance;
+renderFlow(); renderTaste(); addEventListener('resize', () => discEls.forEach((el,i) => place(el, i)));
+
+/* ---------- CD ---------- */
+const BODIES = [['linear-gradient(145deg,#e7e3ee,#b9b3c7)','#e7e3ee'],['linear-gradient(145deg,#2b2733,#121016)','#2b2733'],['linear-gradient(145deg,#c4b0f0,#6626b6)','#a98be6'],['linear-gradient(145deg,#ffb3dc,#ff2fa0)','#ff6fbf'],['linear-gradient(145deg,#b8fbff,#22b8d4)','#5fe0f2']];
+const DISCS = ['conic-gradient(#d9d3e8,#a39bd0,#f2c6e6,#9de8f5,#d8f0c4,#f3d7a8,#d9d3e8)','conic-gradient(#ff2fa0,#2f086d,#22e4ff,#ff2fa0)','conic-gradient(#f6d365,#fda085,#a262dc,#f6d365)','conic-gradient(#7cf2c6,#22e4ff,#c4b0f0,#7cf2c6)'];
+let discI = 0, trk = 1;
+$('#deckDisc').style.setProperty('--dc', DISCS[0]);
+$('#swatches').innerHTML = BODIES.map((b,i) => `<button class="sw ${i?'':'on'}" style="--s:${b[1]}" data-i="${i}" aria-label="Цвет корпуса ${i+1}"></button>`).join('');
+$('#swatches').onclick = e => { const b = e.target.closest('.sw'); if (!b) return; document.querySelectorAll('.sw').forEach(s => s.classList.toggle('on', s === b)); $('#deckBody').style.setProperty('--body', BODIES[b.dataset.i][0]); };
+$('#swapDisc').onclick = () => {
+  const d = $('#deckDisc'); d.classList.remove('spin'); d.classList.add('out');
+  setTimeout(() => {
+    discI = (discI + 1) % DISCS.length; trk++; d.style.setProperty('--dc', DISCS[discI]);
+    d.style.transition = 'none'; d.classList.remove('out'); d.classList.add('in'); d.offsetWidth; d.style.transition = '';
+    d.classList.remove('in'); setTimeout(() => d.classList.add('spin'), 700);
+    $('#deckScreen').innerHTML = `TRK ${String(trk).padStart(2,'0')}<br>0${Math.floor(Math.random()*4)+2}:${String(Math.floor(Math.random()*60)).padStart(2,'0')}`;
+  }, 650);
+};
+
+/* ---------- LYRICS ---------- */
+const LINES = [[0,'Город гаснет за окном'],[3.6,'Я включаю этот звук'],[7.2,'Провода гудят теплом'],[10.8,'Сердце бьётся на бит вокруг'],[14.6,'Пусть крутится диск'],[18,'Пусть не кончится ночь'],[21.6,'Каждый новый трек'],[25.2,'Уносит дальше прочь'],[29,'Молния в груди'],[32.4,'Свет по краям кадра'],[36,'Всё ещё впереди'],[39.6,'Нажимаю «вперёд» — и пора']];
+const DUR = 44; let lyT = 0, lyLast = performance.now();
+$('#lyInner').innerHTML = LINES.map((l,i) => `<div class="ly" data-i="${i}">${l[1]}</div>`).join('');
+const lyEls = [...document.querySelectorAll('.ly')]; const fmt = s => Math.floor(s/60) + ':' + String(Math.floor(s%60)).padStart(2,'0');
+$('#lyDur').textContent = fmt(DUR);
+$('#lyInner').onclick = e => { const l = e.target.closest('.ly'); if (l) lyT = LINES[l.dataset.i][0] + .01; };
+let lyVisible = false; new IntersectionObserver(([e]) => lyVisible = e.isIntersecting).observe($('#lyrics'));
+let lyCur = -1;
+(function lyLoop(now){
+  const dt = (now - lyLast) / 1000; lyLast = now; if (lyVisible) lyT = (lyT + dt) % DUR;
+  let cur = 0; LINES.forEach((l,i) => { if (lyT >= l[0]) cur = i; });
+  if (cur !== lyCur){ lyCur = cur; lyEls.forEach((el,i) => { el.classList.toggle('on', i === cur); el.classList.toggle('past', i < cur); });
+    $('#lyInner').style.transform = `translateY(${-lyEls[cur].offsetTop + 110}px)`; }
+  $('#lyBar').style.width = (lyT / DUR * 100) + '%'; $('#lyCur').textContent = fmt(lyT);
+  requestAnimationFrame(lyLoop);
+})(performance.now());
+
+/* ---------- IMPORT ---------- */
+const SVCS = [['Spotify','spotify.svg','open.spotify.com/playlist/37i9dQZF1E…'],['Яндекс Музыка','yandex-music.svg','music.yandex.ru/users/me/playlists/3'],['Deezer','deezer.png','deezer.com/playlist/908622995'],['SoundCloud','soundcloud.png','soundcloud.com/me/sets/night-drive']];
+const IMP_TRACKS = [['Ночной экспресс','Северный Код'],['Ласточки','Мрамор'],['Синий час','Лиловый'],['Улицы спят','Кассета'],['Перегрузка','Бетон'],['Морская','Маяк']];
+const COVERS = ['linear-gradient(135deg,#6626b6,#ff2fa0)','linear-gradient(135deg,#22e4ff,#2f086d)','linear-gradient(135deg,#f6d365,#fda085)','linear-gradient(135deg,#7cf2c6,#6626b6)','linear-gradient(135deg,#ff4d4d,#2f086d)','linear-gradient(135deg,#c4b0f0,#22e4ff)'];
+let svc = 0, impBusy = false;
+function renderSvc(){ $('#svcTabs').innerHTML = SVCS.map((s,i) => `<button class="svc ${i===svc?'on':''}" data-i="${i}"><img src="assets/${s[1]}" alt="">${s[0]}</button>`).join(''); $('#impLink').value = 'https://' + SVCS[svc][2]; }
+$('#svcTabs').onclick = e => { const b = e.target.closest('.svc'); if (!b || impBusy) return; svc = +b.dataset.i; renderSvc(); };
+renderSvc();
+$('#impGo').onclick = async () => {
+  if (impBusy) return; impBusy = true; $('#impList').innerHTML = ''; $('#impState').textContent = 'Ищем треки в ' + SVCS[svc][0] + '…';
+  const total = 128; let found = 0;
+  for (let i = 0; i < IMP_TRACKS.length; i++){
+    await new Promise(r => setTimeout(r, 420));
+    const t = IMP_TRACKS[(i + svc) % IMP_TRACKS.length];
+    $('#impList').insertAdjacentHTML('beforeend', `<div class="imp-row"><div class="cv" style="--c:${COVERS[(i+svc)%6]}"></div><div><strong>${t[0]}</strong><small>${t[1]}</small></div><span class="ok">✓ найден</span></div>`);
+    found = Math.round((i + 1) / IMP_TRACKS.length * total); $('#impCount').textContent = `${found} / ${total}`;
+  }
+  $('#impState').textContent = '✓ Плейлист перенесён'; impBusy = false;
+};
+
+/* ---------- OFFLINE ---------- */
+const OFF = [['Неоновый дождь','Полночь',0],['Плёнка','Сонный Город',1],['Тёплые провода','Кассета',2],['Сверхновая','Лиловый',3],['Фары','Трасса М',4]];
+const saved = new Set([1]);
+$('#offList').innerHTML = OFF.map((t,i) => `<div class="off-row ${saved.has(i)?'saved':''}" data-i="${i}"><div class="cv" style="--c:${COVERS[t[2]]}"></div><div><strong>${t[0]}</strong><small>${t[1]}</small></div><button class="dl ${saved.has(i)?'done':''}" aria-label="Скачать">${saved.has(i)?checkSvg():dlSvg()}</button></div>`).join('');
+function dlSvg(){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 4v12M7 11l5 5 5-5"/></svg>'; }
+function checkSvg(){ return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M5 12l5 5 9-10"/></svg>'; }
+$('#offList').onclick = e => {
+  const b = e.target.closest('.dl'); if (!b || b.classList.contains('done') || b.dataset.busy) return;
+  if ($('#offDemo').classList.contains('is-offline')){ $('#offBanner').textContent = 'Без сети скачать не выйдет — включи интернет.'; return; }
+  const row = b.closest('.off-row'); b.dataset.busy = 1; let p = 0; b.insertAdjacentHTML('beforeend', '<span class="ring" style="--p:0"></span>');
+  const ring = b.querySelector('.ring');
+  const iv = setInterval(() => { p += 7 + Math.random()*10; ring.style.setProperty('--p', Math.min(p,100));
+    if (p >= 100){ clearInterval(iv); b.classList.add('done'); b.innerHTML = checkSvg(); row.classList.add('saved'); saved.add(+row.dataset.i); delete b.dataset.busy; $('#offBanner').textContent = `Сохранено офлайн: ${saved.size} из ${OFF.length}.`; } }, 90);
+};
+$('#netSwitch').onclick = () => {
+  const off = $('#offDemo').classList.toggle('is-offline'); $('#netSwitch').classList.toggle('on', off);
+  $('#netTitle').textContent = off ? 'Режим полёта ✈' : 'Онлайн';
+  $('#netSub').textContent = off ? 'Играет офлайн-библиотека' : 'Доступна вся библиотека';
+  $('#offBanner').textContent = off ? `Доступно без сети: ${saved.size} ${saved.size === 1 ? 'трек' : saved.size < 5 ? 'трека' : 'треков'}.` : 'Сеть вернулась — снова доступно всё.';
+};
+
+/* ---------- TASTE AVATAR ---------- */
+const chosen = new Set(['Инди','Электроника']);
+$('#chips').innerHTML = Object.keys(GENRES).map(g => `<button class="chip" data-g="${g}" style="--gc:${GENRES[g][0]}">${g}</button>`).join('');
+const NAMES = {'Инди':'мечтатель','Электроника':'полуночник','Хип-хоп':'рассказчик','Поп':'солнечный','Рок':'бунтарь','Lo-fi':'созерцатель'};
+function renderAvatar(){
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', chosen.has(c.dataset.g)));
+  const cols = [...chosen].flatMap(g => GENRES[g]); if (!cols.length) cols.push('#333','#222');
+  document.querySelectorAll('#avatar i').forEach((o,i) => o.style.background = cols[i % cols.length]);
+  $('#avatar').style.setProperty('--glow', cols[0] + '99');
+  const arr = [...chosen];
+  $('#avatarName').innerHTML = arr.length ? `Твой вкус: <b>${arr.map(g => NAMES[g]).join(' · ')}</b>` : 'Выбери хотя бы один жанр';
+}
+$('#chips').onclick = e => { const c = e.target.closest('.chip'); if (!c) return; const g = c.dataset.g; chosen.has(g) ? chosen.delete(g) : chosen.add(g); renderAvatar(); };
+renderAvatar();
+</script>
+</body>
+</html>

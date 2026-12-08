@@ -10,6 +10,11 @@ import { API_URL } from '../config'
 const PROBE_TIMEOUT_MS = 12000
 const ONLINE_POLL_MS = 30000
 const OFFLINE_POLL_MS = 10000
+// Пауза перед повторной проверкой. Переход в офлайн необратимо сбрасывает
+// очередь и закрывает плеер (App.jsx → restrictToOfflineLibrary), поэтому
+// одного сбоя мало: при возврате из фона iOS рвёт сокеты, а при смене
+// Wi-Fi ↔ LTE на миг шлёт 'offline' и onLine=false.
+const CONFIRM_RETRY_MS = 2000
 const PROBE_URL = `${API_URL}/health`
 
 const browserNavigator = typeof navigator !== 'undefined' ? navigator : null
@@ -63,8 +68,9 @@ async function runProbe(confirm) {
   } catch {
     consecutiveFailures += 1
     // Подтверждаем офлайн двумя провалами подряд: одиночный таймаут в
-    // очереди за стримом не должен выкидывать пользователя в «Скачанные».
-    if (browserNavigator?.onLine === false || !confirm || consecutiveFailures >= 2) setOffline(true)
+    // очереди за стримом или мигнувший onLine не должны выкидывать
+    // пользователя в «Скачанные».
+    if (!confirm || consecutiveFailures >= 2) setOffline(true)
     return false
   } finally {
     clearTimeout(timeout)
@@ -78,6 +84,20 @@ export function probeConnectivity({ confirm = false } = {}) {
   return probePromise
 }
 
+// Подозрение на обрыв, пока приложение онлайн: проверка, а при провале —
+// ещё одна через паузу. Офлайн включится только после двух провалов подряд.
+let confirmTimer = null
+function confirmOutage() {
+  if (offline || confirmTimer) return
+  probeConnectivity({ confirm: true }).then((ok) => {
+    if (ok || offline) return
+    confirmTimer = setTimeout(() => {
+      confirmTimer = null
+      if (!offline) probeConnectivity({ confirm: true })
+    }, CONFIRM_RETRY_MS)
+  })
+}
+
 // Успешный API-запрос — самый свежий признак того, что сеть работает.
 export function markOnline() {
   consecutiveFailures = 0
@@ -86,13 +106,10 @@ export function markOnline() {
 
 export function reportNetworkFailure(error) {
   if (error?.code === 'ERR_CANCELED' || error?.name === 'CanceledError' || error?.name === 'AbortError') return
-  if (browserNavigator?.onLine === false) {
-    setOffline(true)
-    return
-  }
-  // Запрос без ответа мог оборваться из-за переключения сети. Проверяем
-  // отдельным лёгким запросом, чтобы не включить офлайн из-за случайного сбоя.
-  if (!offline) probeConnectivity()
+  // Запрос без ответа мог оборваться из-за переключения сети или возврата
+  // из фона. Проверяем отдельными лёгкими запросами, чтобы не включить
+  // офлайн из-за случайного сбоя.
+  confirmOutage()
 }
 
 function schedulePoll() {
@@ -110,9 +127,8 @@ function schedulePoll() {
 export function startConnectivityMonitor(targetWindow = typeof window !== 'undefined' ? window : null) {
   if (monitorStarted || !targetWindow) return () => {}
   monitorStarted = true
-  const onOffline = () => {
-    setOffline(true)
-  }
+  // iOS шлёт 'offline' и при коротком переключении сети — не верим на слово.
+  const onOffline = () => { confirmOutage() }
   const onOnline = () => { probeConnectivity({ confirm: true }) }
   const onVisible = () => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
@@ -128,6 +144,8 @@ export function startConnectivityMonitor(targetWindow = typeof window !== 'undef
     monitorStarted = false
     if (pollTimer) clearTimeout(pollTimer)
     pollTimer = null
+    if (confirmTimer) clearTimeout(confirmTimer)
+    confirmTimer = null
     targetWindow.removeEventListener('online', onOnline)
     targetWindow.removeEventListener('offline', onOffline)
     targetWindow.removeEventListener('pageshow', onVisible)

@@ -2,26 +2,17 @@ import { createElement, lazy } from 'react'
 import PageLoadError from '../components/PageLoadError'
 import { useOffline } from '../hooks/useOffline'
 import { isOffline } from './connectivity'
+import { diag } from '../utils/playerDiag'
 
 // Explicit recovery for a shell that references assets from an older build.
 // Keep downloads and covers; the boot script shares the reload timestamp.
 const RELOAD_KEY = 'bolt-stale-reload-at'
-const RELOAD_WINDOW_MS = 60000
-
-function recentlyReloaded() {
-  try {
-    const at = Number(sessionStorage.getItem(RELOAD_KEY) || 0)
-    return Date.now() - at < RELOAD_WINDOW_MS
-  } catch {
-    return false
-  }
-}
 
 function markReload() {
   try {
     sessionStorage.setItem(RELOAD_KEY, String(Date.now()))
   } catch {
-    // приватный режим — без защиты от цикла, но recentlyReloaded тогда тоже false
+    // Storage may be unavailable in private browsing.
   }
 }
 
@@ -37,7 +28,9 @@ async function dropShellCache() {
 
 // true — перезагрузка запущена; false — уже пробовали, показываем ошибку.
 export async function reloadForStaleBuild({ force = false } = {}) {
-  if (isOffline() || (!force && recentlyReloaded())) return false
+  // Reload is allowed only after an explicit press on the recovery button.
+  if (!force || isOffline()) return false
+  diag('app:reload', { reason: 'manual:stale-build' })
   markReload()
   await dropShellCache()
   window.location.reload()

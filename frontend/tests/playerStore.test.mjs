@@ -99,6 +99,22 @@ test('offline flow continues into another local cycle and avoids repeating the l
   assert.ok(store.getState().queue.every((track) => saved.some((entry) => entry.id === track.id)))
 })
 
+test('going offline keeps the current track playing and drops only unavailable upcoming tracks', async () => {
+  const saved = [track('saved-a'), track('saved-b')]
+  const online = await mountStore({}, { offlineTracks: offlineGlobals(saved).offlineTracks })
+  const current = track('streaming')
+  online.getState().playPlaylist([saved[0], track('gone'), current, track('gone-2'), saved[1]], 2, 'playlist')
+  online.setState({ isPlaying: true })
+  const playing = online.getState().currentTrack
+  online.getState().restrictToOfflineLibrary()
+  const state = online.getState()
+  assert.equal(state.currentTrack, playing, 'same object: the audio source must not be swapped')
+  assert.equal(state.isPlaying, true)
+  assert.deepEqual(Array.from(state.queue, (item) => item.id), [saved[0].id, current.id, saved[1].id])
+  assert.equal(state.currentIndex, 1)
+  assert.equal(state.playContext.offline, true)
+})
+
 test('an empty offline library cannot start flow; a single download remains playable on repeat', async () => {
   const empty = await mountStore({}, offlineGlobals([]))
   assert.equal(await empty.getState().startFlow(), false)

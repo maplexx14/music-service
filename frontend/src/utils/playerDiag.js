@@ -102,6 +102,34 @@ export function diag(event, detail) {
   persist()
 }
 
+// Persist lifecycle boundaries immediately: a browser process can disappear
+// before the usual delayed write, without delivering pagehide at all.
+export function installPageDiagnostics(build) {
+  const navigation = performance.getEntriesByType('navigation')[0]
+  diag('app:start', {
+    build,
+    nav: navigation?.type || 'unknown',
+    discarded: document.wasDiscarded,
+  })
+  persistNow()
+  window.addEventListener('pagehide', (event) => {
+    diag('app:pagehide', { persisted: event.persisted })
+    persistNow()
+  })
+  window.addEventListener('pageshow', (event) => {
+    diag('app:pageshow', { persisted: event.persisted })
+  })
+  window.addEventListener('error', (event) => {
+    if (!event.message) return
+    diag('app:error', { msg: event.message, line: event.lineno })
+    persistNow()
+  })
+  window.addEventListener('unhandledrejection', (event) => {
+    diag('app:rejection', { msg: String(event.reason?.message || event.reason) })
+    persistNow()
+  })
+}
+
 // Обёртка над audio.play(), которая записывает исход. `where` — место вызова,
 // чтобы в логе было видно, какой именно путь старта сработал или отвалился
 // (эффект / виджет / ended / вотчдог).

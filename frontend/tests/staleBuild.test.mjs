@@ -18,6 +18,7 @@ function environment(online) {
     createElement: (_component, props) => props,
     lazy: (factory) => ({ factory }),
     console: { error() {} },
+    diag() {},
     sessionStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     location: { reload: () => { reloads++ } },
     window: { caches, location: { reload: () => { reloads++ } }, addEventListener() {} },
@@ -54,9 +55,11 @@ test('a missing page chunk offline preserves the shell, downloads and current do
   assert.equal(app.reloads(), 0)
 })
 
-test('online stale-build recovery still reloads once and preserves downloaded music', async () => {
+test('online recovery requires an explicit action and preserves downloaded music', async () => {
   const app = environment(true)
-  assert.equal(await app.context.reloadForStaleBuild(), true)
+  assert.equal(await app.context.reloadForStaleBuild(), false)
+  assert.equal(app.reloads(), 0)
+  assert.equal(await app.context.reloadForStaleBuild({ force: true }), true)
   assert.equal(app.names.has('bolt-shell-v12'), false)
   assert.ok(app.names.has('bolt-offline-v1'))
   assert.ok(app.names.has('bolt-covers-v1'))
@@ -74,4 +77,14 @@ test('inline boot recovery also preserves offline caches, including a manual ret
   assert.ok(app.names.has('bolt-shell-v12'))
   assert.equal(app.reloads(), 0)
   assert.equal(app.storage.size, 0)
+})
+
+test('inline boot recovery never reloads automatically on a network error', () => {
+  const app = environment(true)
+  const script = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].find((match) => match[1].includes("var KEY = 'bolt-stale-reload-at'"))[1]
+  vm.runInContext(script.replace("window.addEventListener('error'", "window.testRecover = recover; window.addEventListener('error'"), app.context)
+  assert.equal(app.context.window.testRecover(false), false)
+  assert.equal(app.reloads(), 0)
+  assert.equal(app.storage.size, 0)
+  assert.ok(app.names.has('bolt-shell-v12'))
 })

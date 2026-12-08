@@ -24,7 +24,8 @@ function mount({ onLine = true, fetchImpl = async () => new Response('{}', { sta
       return fetchImpl(...args)
     },
     AbortController,
-    setTimeout,
+    // Повторная проверка обрыва (CONFIRM_RETRY_MS) в тестах без ожидания.
+    setTimeout: (fn, ms) => setTimeout(fn, ms === 2000 ? 0 : ms),
     clearTimeout,
     Date,
     console,
@@ -74,12 +75,33 @@ test('a periodic probe requires two failures so a slow stream cannot fake an out
   assert.equal(app.isOffline(), true)
 })
 
-test('a request without a response triggers a probe instead of trusting navigator.onLine', async () => {
+const settle = async () => { for (let i = 0; i < 5; i++) await tick() }
+
+test('a request without a response goes offline only after two failed probes', async () => {
   const app = mount({ fetchImpl: async () => { throw new TypeError('Failed to fetch') } })
+  app.navigator.onLine = false
   app.reportNetworkFailure({ code: 'ERR_NETWORK' })
   await tick()
   assert.equal(app.calls.length, 1)
+  assert.equal(app.isOffline(), false, 'one failure (even with onLine=false) must not reset the player')
+  await settle()
+  assert.equal(app.calls.length, 2)
   assert.equal(app.isOffline(), true)
+})
+
+test('a single dropped request after resuming from background keeps the app online', async () => {
+  let failures = 1
+  const app = mount({ fetchImpl: async () => {
+    if (failures-- > 0) throw new TypeError('Load failed')
+    return new Response('{}', { status: 200 })
+  } })
+  const states = []
+  app.subscribeConnectivity(() => states.push(app.isOffline()))
+  app.reportNetworkFailure({ code: 'ERR_NETWORK' })
+  await settle()
+  assert.equal(app.calls.length, 2)
+  assert.equal(app.isOffline(), false)
+  assert.deepEqual(states, [])
 })
 
 test('cancelled requests and any HTTP response never start an offline probe', async () => {
@@ -107,7 +129,14 @@ test('online and offline browser events update the shared state automatically', 
   app.handlers.get('online')()
   await tick()
   assert.equal(app.isOffline(), false)
+  // Мигнувший 'offline' при живой сети ничего не меняет.
   app.handlers.get('offline')()
+  await settle()
+  assert.equal(app.isOffline(), false)
+  // Настоящий обрыв подтверждается двумя проверками.
+  reachable = false
+  app.handlers.get('offline')()
+  await settle()
   assert.equal(app.isOffline(), true)
   stop()
 })

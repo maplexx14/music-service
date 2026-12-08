@@ -16,7 +16,7 @@ import { installTouchGuard } from './services/touchGuard'
 import { installFastTap } from './services/fastTap'
 import { applyGpuClass } from './utils/gpu'
 import { installPowerSaveWatch } from './utils/powerSave'
-import { diag } from './utils/playerDiag'
+import { diag, installPageDiagnostics } from './utils/playerDiag'
 import { installInstallPromptCapture } from './services/installPrompt'
 import { finishAppBoot, preloadInitialScreen } from './services/appBoot'
 import { registerAppServiceWorker } from './services/serviceWorker'
@@ -26,7 +26,7 @@ import { startConnectivityMonitor } from './services/connectivity'
 applyGpuClass()
 // Enable Safari's immediate CSS :active feedback without blocking scrolling.
 document.body.addEventListener('touchstart', () => {}, { passive: true })
-diag('app:start', { build: import.meta.env.VITE_BUILD_TIME })
+installPageDiagnostics(import.meta.env.VITE_BUILD_TIME)
 installPowerSaveWatch()
 installPressFeedback()
 installIconMotion()

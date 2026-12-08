@@ -51,13 +51,13 @@
     <!-- Сторож загрузки. SW на медленной сети отдаёт index.html из кэша, и
          тот может ссылаться на бандл прошлого деплоя, которого на сервере уже
          нет: модуль не исполнится, React не стартует — чёрный экран навсегда.
-         Ловим ошибку загрузки /assets/*, выбрасываем кэш каркаса SW и один раз
-         перезагружаемся (логика и ключ флага — как в src/services/staleBuild.js).
-         Если бандл так и не стартовал — показываем кнопку вместо пустоты. -->
+         При ошибке загрузки показываем кнопку восстановления. Очистка кэша
+         и перезагрузка разрешены только по нажатию пользователя. -->
     <script>
       (function () {
         var KEY = 'bolt-stale-reload-at'
         function recover(force) {
+          if (!force) return false
           if (navigator.onLine === false) return false
           try {
             if (!force && Date.now() - Number(sessionStorage.getItem(KEY) || 0) < 60000) return false
@@ -85,7 +85,7 @@
           var el = e.target
           var src = el && (el.src || el.href)
           if (window.__boltBooted || !src || src.indexOf('/assets/') === -1) return
-          if (!recover(false)) showFallback()
+          showFallback()
         }, true)
         setTimeout(function () { if (!window.__boltBooted) showFallback() }, 15000)
       })()

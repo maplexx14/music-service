@@ -1,4 +1,4 @@
-import { lazy } from 'react'
+import { createElement, lazy } from 'react'
 import { isOffline } from './connectivity'
 
 // Восстановление после «устаревшей сборки». SW на медленной сети отдаёт
@@ -45,8 +45,8 @@ async function dropShellCache() {
 }
 
 // true — перезагрузка запущена; false — уже пробовали, показываем ошибку.
-export async function reloadForStaleBuild() {
-  if (isOffline()) return false
+export async function reloadForStaleBuild({ force = false } = {}) {
+  if (!force || isOffline()) return false
   if (recentlyReloaded()) return false
   markReload()
   await dropShellCache()
@@ -69,10 +69,14 @@ export function isChunkLoadError(error) {
 export function lazyWithReload(factory) {
   const component = lazy(() =>
     factory().catch(async (error) => {
-      if (isChunkLoadError(error) && (await reloadForStaleBuild())) {
-        return new Promise(() => {})
-      }
-      throw error
+      console.error('[lazyScreen]', error)
+      return { default: () => createElement('div', { role: 'alert' },
+        'Не удалось открыть экран. ',
+        createElement('button', {
+          type: 'button',
+          onClick: () => reloadForStaleBuild({ force: true }),
+        }, 'Обновить приложение'),
+      ) }
     }),
   )
   component.preload = () => factory().catch(() => {})

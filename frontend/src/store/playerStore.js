@@ -1582,11 +1582,25 @@ const usePlayerStore = create((set, get) => ({
   restrictToOfflineLibrary: () => {
     const state = get()
     if (!state.currentTrack) { set({ flowPreload: null, flowPreview: null, queuePager: null }); return }
-    const tracks = downloadedTracks(state.queue)
-    const index = tracks.findIndex((track) => offlineTrackKey(track) === offlineTrackKey(state.currentTrack))
-    if (index < 0) { get().clearQueue(); return }
+    // Текущий трек доигрывает, даже если не скачан: его начало уже в буфере.
+    // Оставляем тот же объект — Player не меняет src и не перезапускает звук.
+    // Из очереди убираем только то, что без сети не сыграть.
+    const currentKey = offlineTrackKey(state.currentTrack)
+    let at = state.currentIndex
+    if (offlineTrackKey(state.queue[at]) !== currentKey) at = state.queue.findIndex((track) => offlineTrackKey(track) === currentKey)
+    const seen = new Set([currentKey])
+    const keep = (list) => downloadedTracks(list).filter((track) => {
+      const key = offlineTrackKey(track)
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+    const before = keep(at > 0 ? state.queue.slice(0, at) : [])
+    const after = keep(at >= 0 ? state.queue.slice(at + 1) : state.queue)
+    const tracks = [...before, state.currentTrack, ...after]
+    const index = before.length
     const order = tracks.map((_, i) => i)
-    set({ queue: tracks, currentTrack: tracks[index], currentIndex: index, shuffledOrder: order,
+    set({ queue: tracks, currentTrack: state.currentTrack, currentIndex: index, shuffledOrder: order,
       currentShuffleIndex: state.isShuffle ? index : -1, queuePager: null, flowPreload: null, flowPreview: null,
       flowLoading: false, playContext: state.playContext?.offline ? state.playContext : { ...state.playContext, offline: true } })
   },

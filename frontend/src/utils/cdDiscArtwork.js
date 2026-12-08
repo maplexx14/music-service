@@ -95,15 +95,6 @@ export function paintCdDiscReflection(ctx, size, hubRatio, smoked) {
   ctx.clearRect(0, 0, size, size)
   ctx.fillStyle = smoked ? '#10172658' : '#0c101c0e'
   ctx.fillRect(0, 0, size, size)
-  // A soft studio reflection stays still while the artwork spins beneath it.
-  const light = ctx.createRadialGradient(size * 0.18, size * 0.1, 0,
-    size * 0.18, size * 0.1, size * 0.92)
-  light.addColorStop(0, smoked ? '#edf4ff20' : '#f4f8ff32')
-  light.addColorStop(0.34, '#e8f0ff0c')
-  light.addColorStop(0.7, '#ffffff00')
-  light.addColorStop(1, '#ffffff00')
-  ctx.fillStyle = light
-  ctx.fillRect(0, 0, size, size)
   maskCdDisc(ctx, size, hubRatio)
   // The fixed spindle casts a soft contact shadow onto the rotating hub.
   // Keep its center transparent so the raised 3D crown remains uncovered.
