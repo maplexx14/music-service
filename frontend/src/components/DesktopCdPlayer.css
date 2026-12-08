@@ -1,9 +1,8 @@
-/* Corner, border and shadow follow the app's surface tokens (same as the
-   dialogs and panels elsewhere) instead of a one-off 28px frame. */
+/* Keep the player surface free of a decorative outline. */
 .hero-section.has-desktop-deck {
-  border: 1px solid var(--border-subtle);
+  border: 0;
   border-radius: var(--radius-lg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 16px 40px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
 }
 
 .hero-section.has-desktop-deck::after,

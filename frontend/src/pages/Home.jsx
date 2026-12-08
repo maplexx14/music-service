@@ -275,11 +275,11 @@ function Home({ guest = false } = {}) {
   const coverColors = useCoverColors(currentCoverUrl)
   // Пока цвет не разобран (серая обложка, трек без обложки, ошибка canvas) —
   // дефолтная фиолетовая палитра.
-  // Для фона потока снижаем светлоту на 30%, сохраняя тон обложки.
+  // Для фона потока снижаем светлоту на 20%, сохраняя тон обложки.
   const heroColors = useMemo(() => (coverColors || DEFAULT_HERO_COLORS).map((color) => {
     const rgb = [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16))
     const [hue, saturation, lightness] = rgbToHsl(...rgb)
-    return hslToHex(hue, saturation, lightness * 0.7)
+    return hslToHex(hue, saturation, lightness * 0.8)
   }), [coverColors])
   const waveGif = useWaveSettingsStore((s) => s.waveGif)
   useLayoutEffect(() => {

@@ -657,16 +657,6 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       ctx.fillStyle = '#89959c33'; ctx.fillRect(355, -4, 76, 1)
       ctx.restore()
     }
-    for (const angle of [0.55, 2.6, 4.25, 5.5]) {
-      const x = cx + Math.cos(angle) * 394, y = cy + Math.sin(angle) * 394
-      ctx.beginPath(); ctx.arc(x, y, 12, 0, TAU)
-      ctx.fillStyle = '#090b0e'; ctx.fill()
-      ctx.beginPath(); ctx.arc(x, y, 7, 0, TAU)
-      ctx.fillStyle = '#6f777d'; ctx.fill()
-      ctx.strokeStyle = '#171b20'; ctx.lineWidth = 2
-      ctx.beginPath(); ctx.moveTo(x - 4, y); ctx.lineTo(x + 4, y)
-      ctx.moveTo(x, y - 4); ctx.lineTo(x, y + 4); ctx.stroke()
-    }
     ctx.font = '16px Arial'; ctx.fillStyle = '#8c969d99'
     ctx.fillText('OPTICAL DISC SYSTEM', 340, 800)
     ctx.font = '11px Arial'; ctx.fillStyle = '#727c8488'
@@ -704,10 +694,6 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   box([0.57, 0.005, 0.1], [0.59, 0.613, 0.09], flexCopper, transport, 0.005)
   for (let i = 0; i < 6; i++) {
     box([0.49, 0.002, 0.003], [0.59, 0.617, 0.05 + i * 0.014], edgeMetal, transport, 0.0005)
-  }
-  for (const x of [-0.89, 0.89]) for (const z of [-0.25, 0.25]) {
-    cylinder(0.026, 0.005, [x, 0.618, z], edgeMetal, transport, 16)
-    box([0.026, 0.002, 0.005], [x, 0.622, z], rubber, transport, 0.001)
   }
   label('BOLT / OPTICAL TRANSPORT', 0.94, 0.06, [0.04, 0.619, -0.16], { top: true, color: '#969b9f' }, transport)
   label('CLASS 1 LASER', 0.52, 0.045, [0.58, 0.619, 0.16], { top: true, color: '#737b80' }, transport)
@@ -823,11 +809,6 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   await load.checkpoint()
   lidPlate(frameOutline(lidWidth, lidLength, 0.18, 0.055), 0.17, lidMetal, -0.164)
   await load.checkpoint()
-  for (const x of [-2.375, 2.375]) for (const z of [0.15, lidLength - 0.15]) {
-    cylinder(0.029, 0.004, [x, 0.011, z], blackChrome, lidPivot, 16)
-    cylinder(0.02, 0.004, [x, 0.014, z], edgeMetal, lidPivot, 16)
-    box([0.024, 0.002, 0.004], [x, 0.017, z], rubber, lidPivot, 0.001)
-  }
   // Keep the upper edge clean, with one centered bank of ventilation slots.
   for (let slot = 0; slot < 12; slot++) {
     const x = -1.155 + slot * 0.21
@@ -1954,7 +1935,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   }
   function softwareFrameKey() {
     return [
-      mobile ? 'machined-graphite-mobile-v32' : 'machined-graphite-v34', camera.fov, camera.position.distanceTo(target).toFixed(6),
+      mobile ? 'machined-graphite-mobile-v33' : 'machined-graphite-v35', camera.fov, camera.position.distanceTo(target).toFixed(6),
       initialView.theta, initialView.phi, 0, 0,
       lidPivot.rotation.x, appearanceKey, renderer.shadowMap.enabled,
     ].join('|')

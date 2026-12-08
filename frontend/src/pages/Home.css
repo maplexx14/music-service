@@ -134,7 +134,7 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: #100d13;
+  background: #19151d;
   --disc-size: min(640px, 48vw, 64vh);
 }
 
@@ -197,7 +197,7 @@
 .hero-flow-ambient {
   position: absolute;
   inset: 0;
-  background: #100d13;
+  background: #19151d;
 }
 
 .hero-flow-ambient > .cd-deck-ambient .cd-deck-ambient-orbit {
