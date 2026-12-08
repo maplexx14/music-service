@@ -19,16 +19,16 @@
          править. Линки идут от крупных к мелким — iOS берёт первый подходящий
          по media-запросу, неподходящие просто не скачиваются (iOS fetch'ит
          только совпавший размер). -->
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1290-2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1179-2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1284-2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1170-2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1125-2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1242-2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-828-1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-1242-2208.png" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-750-1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v8-640-1136.png" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1290-2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1179-2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1284-2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1170-2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1125-2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1242-2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-828-1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1242-2208.png" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-750-1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v9-640-1136.png" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)" />
     <!-- Шрифт свой: @font-face в src/index.css. Google Fonts отсюда убран —
          он блокировал отрисовку двумя цепочками к чужим доменам. -->
     <!-- Рантайм-конфиг: в <head> с defer, чтобы не тормозить парсер. Порядок
@@ -38,38 +38,14 @@
     <!-- Фон до загрузки бандла CSS: иначе после сплэша iOS на мгновение
          показывает белый WebView. Цвет — как у сплэша (make_splash.py). -->
     <style>html, body { background-color: #000; }</style>
-    <!-- The loading indicator repeats the brand heart and its sound-wave pulse. -->
+    <!-- Match the native launch image without animated filters or extra GPU layers. -->
     <style>
-      #boot-splash { position: fixed; inset: 0; z-index: 9999; background: #000; pointer-events: none; transition: opacity 160ms cubic-bezier(.23, 1, .32, 1); }
+      #boot-splash { position: fixed; inset: 0; z-index: 9999; overflow: hidden; background: #000; pointer-events: none; transition: opacity 160ms cubic-bezier(.23, 1, .32, 1); }
       #boot-splash.is-hiding { opacity: 0; }
-      #boot-splash .boot-logo { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; }
-      #boot-splash .boot-mark { position: relative; width: 80px; height: 80px; }
-      #boot-splash .boot-heart, #boot-splash .boot-echo { position: absolute; left: 0; top: 0; width: 80px; height: 80px; }
-      #boot-splash .boot-heart { animation: boot-heartbeat 1200ms ease-in-out infinite; will-change: transform, opacity; }
-      /* Эхо-слои логотипа: голубой и маджентовый сдвиг контура, вспыхивают разрядами. */
-      #boot-splash .boot-echo { mix-blend-mode: screen; opacity: 0; pointer-events: none; animation: boot-glitch 1200ms steps(1, end) infinite; }
-      #boot-splash .boot-echo--cyan { filter: hue-rotate(150deg) saturate(3) brightness(1.2); }
-      #boot-splash .boot-echo--magenta { filter: hue-rotate(-70deg) saturate(3) brightness(1.1); animation-delay: 180ms; }
-      @keyframes boot-heartbeat {
-        0%, 100% { transform: scale(.94); opacity: .6; filter: drop-shadow(0 0 0 rgba(157, 89, 255, 0)); }
-        12% { transform: scale(1.1); opacity: 1; filter: drop-shadow(0 0 16px rgba(157, 89, 255, .95)); }
-        24% { transform: scale(.98); opacity: .8; filter: drop-shadow(0 0 6px rgba(157, 89, 255, .5)); }
-        36% { transform: scale(1.06); opacity: 1; filter: drop-shadow(0 0 11px rgba(157, 89, 255, .75)); }
-        60% { transform: scale(.94); opacity: .6; filter: drop-shadow(0 0 0 rgba(157, 89, 255, 0)); }
-      }
-      @keyframes boot-glitch {
-        0%, 9%, 40%, 100% { opacity: 0; transform: translate(0, 0); }
-        10% { opacity: .85; transform: translate(-3px, 0); }
-        12% { opacity: 0; transform: translate(0, 0); }
-        14% { opacity: .6; transform: translate(-2px, 1px); }
-        16% { opacity: 0; transform: translate(0, 0); }
-        30% { opacity: .7; transform: translate(-1px, -1px); }
-        32% { opacity: 0; transform: translate(0, 0); }
-      }
+      #boot-splash .boot-glow { position: absolute; left: 50%; top: 50%; width: min(140vw, 700px); height: auto; transform: translate(-50%, -50%); }
+      #boot-splash .boot-logo { position: absolute; left: 50%; top: 50%; width: min(46vw, 192px); height: auto; transform: translate(-50%, -50%); }
       @media (prefers-reduced-motion: reduce) {
         #boot-splash { transition: none; }
-        #boot-splash .boot-heart, #boot-splash .boot-echo { animation: none; will-change: auto; }
-        #boot-splash .boot-echo { display: none; }
       }
     </style>
     <!-- Сторож загрузки. SW на медленной сети отдаёт index.html из кэша, и
@@ -117,13 +93,8 @@
   </head>
   <body>
     <div id="boot-splash" role="status" aria-label="Загрузка bolt">
-      <div class="boot-logo">
-        <div class="boot-mark" aria-hidden="true">
-          <img class="boot-echo boot-echo--cyan" src="/src/assets/loader-heart.webp" width="80" height="80" alt="" />
-          <img class="boot-echo boot-echo--magenta" src="/src/assets/loader-heart.webp" width="80" height="80" alt="" />
-          <img class="boot-heart" src="/src/assets/loader-heart.webp" width="80" height="80" alt="" fetchpriority="high" />
-        </div>
-      </div>
+      <img class="boot-glow" src="/launch-glow-v9.webp" alt="" aria-hidden="true" fetchpriority="high" />
+      <img class="boot-logo" src="/src/assets/bolt-wordmark.webp" alt="" aria-hidden="true" fetchpriority="high" />
     </div>
     <script>
       (function () {

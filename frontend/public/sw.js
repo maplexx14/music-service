@@ -31,8 +31,9 @@
 // v16 — прозрачный фон шапки на главной (углы показывают градиент потока).
 importScripts('/offline-response.js')
 // v18 replaces the two application bundles with one responsive shell.
-const CACHE_VERSION = 'bolt-shell-v18'
-const PRECACHE = ['/manifest.webmanifest']
+// v19 refreshes the launch screen and precaches its baked glow.
+const CACHE_VERSION = 'bolt-shell-v19'
+const PRECACHE = ['/manifest.webmanifest', '/launch-glow-v9.webp']
 const NAV_TIMEOUT_MS = 1500
 
 // Обложки внешних треков (/api/tracks/cover-proxy) — отдельный кэш, cache-first.
@@ -50,7 +51,7 @@ const PLAYER_FRAME_CACHE = 'bolt-player-frames-v1'
 const KEEP_CACHES = new Set([CACHE_VERSION, COVER_CACHE, 'bolt-offline-v1', PLAYER_FRAME_CACHE])
 
 const ASSET_CACHE_RE = /^\/assets\//
-const STATIC_CACHE_RE = /^\/(fonts|apple-splash-|icon-|favicon-|apple-touch-icon|logoBolt|config\.js)/
+const STATIC_CACHE_RE = /^\/(fonts|apple-splash-|launch-glow-|icon-|favicon-|apple-touch-icon|logoBolt|config\.js)/
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

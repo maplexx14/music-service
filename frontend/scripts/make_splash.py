@@ -1,23 +1,19 @@
-"""iOS launch images matching the HTML wordmark and equalizer in index.html.
+"""iOS launch images matching the HTML wordmark and baked Flow glow.
 
 Regenerate with python scripts/make_splash.py. Bump VERSION when changing
 the design: iOS caches startup images by URL.
 """
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageEnhance, ImageFilter
 
 BG = (0, 0, 0)
 LOGO_SHARE = 0.46
 LOGO_MAX_WIDTH = 192  # CSS pixels
-CENTER_Y = 0.485
-LOGO_GAP = 28
-BAR_WIDTH = 5
-BAR_GAP = 6
-BAR_HEIGHT = 28
-BAR_COLOR = (157, 89, 255)
-BAR_LEVELS = (0.3, 0.55, 0.8, 1, 0.75, 0.5, 0.25)
-VERSION = "v8"
+GLOW_SHARE = 1.4
+GLOW_MAX_WIDTH = 700  # CSS pixels; keep in sync with .boot-glow in index.html
+CENTER_Y = 0.5
+VERSION = "v9"
 
 # (width_px, height_px, scale)
 SIZES = [
@@ -37,25 +33,36 @@ SIZES = [
 ROOT = Path(__file__).resolve().parents[1] / "public"
 
 
-def make(width: int, height: int, scale: int, wordmark: Image.Image) -> Path:
+def make_glow() -> Image.Image:
+    """Flatten the Flow ray texture and its three tinted layers once."""
+    mask = Image.open(ROOT.parent / "src/assets/cd-ambient-rays.png").getchannel("A")
+    glow = Image.new("RGBA", (768, 768))
+    for color, opacity, angle, size, blur in [
+        ("#b08ce9", .62 * .75, 120, (900, 788), 5),
+        ("#c4b0f0", .95 * .75, 0, (830, 644), 0),
+        ("#8295df", .58 * .75, -123.582, (710, 566), 1),
+    ]:
+        alpha = ImageEnhance.Brightness(mask.filter(ImageFilter.GaussianBlur(blur))).enhance(opacity)
+        layer = Image.new("RGBA", mask.size, color)
+        layer.putalpha(alpha)
+        layer = layer.rotate(-angle, Image.Resampling.BICUBIC).resize(size, Image.Resampling.LANCZOS)
+        glow.alpha_composite(layer, ((768 - size[0]) // 2, (768 - size[1]) // 2))
+    path = ROOT / f"launch-glow-{VERSION}.webp"
+    glow.save(path, quality=95, method=6)
+    # Use the same decoded texture as the HTML splash.
+    return Image.open(path).convert("RGBA")
+
+
+def make(width: int, height: int, scale: int, wordmark: Image.Image, glow: Image.Image) -> Path:
     img = Image.new("RGB", (width, height), BG)
+    glow_size = round(min(width * GLOW_SHARE, GLOW_MAX_WIDTH * scale))
+    light = glow.resize((glow_size, glow_size), Image.Resampling.LANCZOS)
+    img.paste(light, ((width - glow_size) // 2, round(height * CENTER_Y - glow_size / 2)), light)
     logo_width = round(min(width * LOGO_SHARE, LOGO_MAX_WIDTH * scale))
     logo_height = round(logo_width * wordmark.height / wordmark.width)
-    group_height = logo_height + (LOGO_GAP + BAR_HEIGHT) * scale
-    top = round(height * CENTER_Y - group_height / 2)
+    top = round(height * CENTER_Y - logo_height / 2)
     logo = wordmark.resize((logo_width, logo_height), Image.LANCZOS)
     img.paste(logo, ((width - logo_width) // 2, top), logo)
-    eq_width = (len(BAR_LEVELS) * BAR_WIDTH + (len(BAR_LEVELS) - 1) * BAR_GAP) * scale
-    eq_left = (width - eq_width) / 2
-    eq_middle = top + logo_height + (LOGO_GAP + BAR_HEIGHT / 2) * scale
-    draw = ImageDraw.Draw(img)
-    for index, level in enumerate(BAR_LEVELS):
-        left = round(eq_left + index * (BAR_WIDTH + BAR_GAP) * scale)
-        half_height = BAR_HEIGHT * scale * level / 2
-        draw.rounded_rectangle(
-            (left, round(eq_middle - half_height), left + BAR_WIDTH * scale - 1, round(eq_middle + half_height) - 1),
-            radius=round(BAR_WIDTH * scale / 2), fill=BAR_COLOR,
-        )
     out = ROOT / f"apple-splash-{VERSION}-{width}-{height}.png"
     img.save(out, "PNG", optimize=True)
     return out
@@ -63,13 +70,14 @@ def make(width: int, height: int, scale: int, wordmark: Image.Image) -> Path:
 
 def main() -> None:
     wordmark = Image.open(ROOT.parent / "src" / "assets" / "bolt-wordmark.webp").convert("RGBA")
+    glow = make_glow()
     seen = set()
     lines = []
     for w, h, s in SIZES:
         if (w, h) in seen:
             continue
         seen.add((w, h))
-        path = make(w, h, s, wordmark)
+        path = make(w, h, s, wordmark, glow)
         media = f"(device-width: {w // s}px) and (device-height: {h // s}px) and (-webkit-device-pixel-ratio: {s})"
         lines.append(f'    <link rel="apple-touch-startup-image" href="/{path.name}" media="{media}" />')
     print("\n".join(lines))
