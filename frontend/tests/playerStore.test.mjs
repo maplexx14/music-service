@@ -156,6 +156,32 @@ function setQueue(store, queue, extra = {}) {
     flowActive: true, ...extra })
 }
 
+for (const isShuffle of [false, true]) {
+  test(`long flow accepts expired history but rejects recent and queued tracks (shuffle=${isShuffle})`, async () => {
+    const queue = Array.from({ length: 110 }, (_, i) => track(`history-${i}`))
+    const order = isShuffle ? queue.map((_, i) => queue.length - 1 - i) : queue.map((_, i) => i)
+    const old = queue[order[0]]
+    const recent = queue[order[106]]
+    const pending = queue[order[109]]
+    let params
+    const store = await mountStore({ get: async (_url, options) => {
+      if (_url !== '/recommendations/flow') return { data: {} }
+      params = options.params
+      return { data: [old, old, recent, pending, track('fresh')] }
+    } })
+    setQueue(store, queue, {
+      isShuffle, shuffledOrder: order, currentIndex: order[107],
+      currentShuffleIndex: isShuffle ? 107 : -1, currentTrack: queue[order[107]],
+    })
+    assert.equal(await store.getState().extendFlowIfNeeded(), true)
+    assert.ok(!params.exclude.split(',').includes(old.id))
+    assert.ok(params.exclude.split(',').includes(recent.id))
+    assert.ok(params.exclude.split(',').includes(pending.id))
+    assert.deepEqual(Array.from(store.getState().queue.slice(110), (item) => item.id), [old.id, track('fresh').id])
+    assert.equal(store.getState().flowLoading, false)
+  })
+}
+
 test('UUID tracks bypass import and recommendation feedback retains the database ID', async () => {
   const calls = []
   const store = await mountStore({ post: async (url, data) => { calls.push({ url, data }); return { data: {} } } })

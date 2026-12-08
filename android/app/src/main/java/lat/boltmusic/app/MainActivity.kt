@@ -8,8 +8,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.net.ConnectivityManager
-import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -68,15 +66,6 @@ class MainActivity : ComponentActivity() {
 
     private val startOrigin: Uri = Uri.parse(BuildConfig.START_URL)
 
-    // Сеть вернулась (метро, смена Wi-Fi) — экран ошибки перезагружается сам.
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            runOnUiThread {
-                if (!isDestroyed && offlineView.visibility == View.VISIBLE) webView.reload()
-            }
-        }
-    }
-
     private val fileChooser =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uris = WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data)
@@ -102,7 +91,11 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        bridgeScript = assets.open("bridge.js").bufferedReader().use { it.readText() }
+        val diagnostics = getSharedPreferences("restart-diagnostics", MODE_PRIVATE)
+        val restartReason = diagnostics.getString("renderer-restart", null)
+        diagnostics.edit().remove("renderer-restart").apply()
+        bridgeScript = "window.__boltNativeRestart = ${restartReason?.let { JSONObject.quote(it) } ?: "null"};\n" +
+            assets.open("bridge.js").bufferedReader().use { it.readText() }
 
         root = FrameLayout(this).apply { setBackgroundColor(BG) }
         webView = createWebView()
@@ -128,7 +121,6 @@ class MainActivity : ComponentActivity() {
         setContentView(root)
 
         PlayerHub.actionSink = { action, seekTime -> runMediaAction(action, seekTime) }
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -232,7 +224,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback)
         if (PlayerHub.actionSink != null) PlayerHub.actionSink = null
         if (isFinishing) {
             // Вместе со страницей умирает и звук — системный плеер тоже убираем.
@@ -540,6 +531,9 @@ class MainActivity : ComponentActivity() {
             // Рендер WebView упал или убит системой — пересоздаём экран, иначе
             // приложение упадёт следом.
             Log.w(TAG, "render process gone, crashed=${detail.didCrash()}")
+            getSharedPreferences("restart-diagnostics", MODE_PRIVATE).edit()
+                .putString("renderer-restart", if (detail.didCrash()) "renderer-crash" else "renderer-killed")
+                .apply()
             PlayerHub.reset()
             recreate()
             return true

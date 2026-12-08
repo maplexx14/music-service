@@ -187,10 +187,10 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
       const open = windows.find((client) => new URL(client.url).origin === self.location.origin)
       if (!open) return self.clients.openWindow(target)
-      // navigate() работает только у окна под этим SW — иначе новое окно.
+      // A document navigation would restart the player. Let the SPA route it.
       return open
         .focus()
-        .then((client) => client.navigate(target))
+        .then((client) => client.postMessage({ type: 'bolt:navigate', url: target }))
         .catch(() => self.clients.openWindow(target))
     }),
   )

@@ -110,6 +110,7 @@ export function installPageDiagnostics(build) {
     build,
     nav: navigation?.type || 'unknown',
     discarded: document.wasDiscarded,
+    nativeRestart: window.__boltNativeRestart || undefined,
   })
   persistNow()
   window.addEventListener('pagehide', (event) => {

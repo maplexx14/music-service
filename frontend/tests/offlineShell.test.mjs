@@ -73,6 +73,29 @@ function worker() {
   return { context, caches, stores, listeners, didSkipWaiting: () => skippedWaiting }
 }
 
+test('a notification routes the existing player without reloading its document', async () => {
+  const app = worker()
+  let message, task, focused = false
+  const client = {
+    url: 'https://bolt.test/library',
+    focus: async () => { focused = true; return client },
+    navigate: () => { throw new Error('Must preserve the running player') },
+    postMessage: (data) => { message = data },
+  }
+  app.context.self.clients = {
+    matchAll: async () => [client],
+    openWindow: () => { throw new Error('Must reuse the existing window') },
+  }
+  app.listeners.get('notificationclick')({
+    notification: { close() {}, data: { url: '/playlists/123?push=1' } },
+    waitUntil: (promise) => { task = promise },
+  })
+  await task
+  assert.equal(focused, true)
+  assert.equal(message.type, 'bolt:navigate')
+  assert.equal(message.url, 'https://bolt.test/playlists/123?push=1')
+})
+
 test('a new shell is committed only after the lazy player files have been cached', async () => {
   const app = worker()
   await app.context.cacheShell(new Response('<script src="/assets/main.js"></script>'))

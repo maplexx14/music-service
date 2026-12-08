@@ -20,7 +20,7 @@ import PushPrompt from './PushPrompt'
 import RatePrompt from './RatePrompt'
 import ReplyNotification from './ReplyNotification'
 import { syncPushSubscription, trackPushOpen } from '../services/push'
-import { isAndroidApp, runAppAction } from '../services/androidApp'
+import { runAppAction } from '../services/androidApp'
 import { preloadInIdle } from '../services/preloadQueue'
 import { cancelScrollRestoration } from '../services/scrollRestoration'
 import AddToPlaylistDialogView from './AddToPlaylistDialog'
@@ -128,10 +128,19 @@ function Layout({ renderRoutes }) {
   // Android-оболочка открывает ссылки, «Поделиться» и ярлыки внутри уже
   // запущенной страницы, без перезагрузки — иначе оборвалась бы музыка.
   useEffect(() => {
-    if (!isAndroidApp()) return
     window.__boltNavigate = (path) => navigate(path)
+    const onMessage = (event) => {
+      if (event.data?.type !== 'bolt:navigate') return
+      try {
+        const target = new URL(event.data.url, window.location.origin)
+        if (target.origin !== window.location.origin) return
+        navigate(target.pathname + target.search + target.hash)
+      } catch { /* Ignore malformed notification links. */ }
+    }
+    navigator.serviceWorker?.addEventListener('message', onMessage)
     return () => {
       delete window.__boltNavigate
+      navigator.serviceWorker?.removeEventListener('message', onMessage)
     }
   }, [navigate])
 

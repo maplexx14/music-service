@@ -112,6 +112,17 @@ const FLOW_PRELOAD_TTL_MS = 5 * 60 * 1000
 const FLOW_START_LIMIT = 8
 const FLOW_EXTEND_LIMIT = 6
 const FLOW_EXTEND_LEAD = 4
+const FLOW_RECENT_TRACKS = 100
+
+// Keep recent playback and the entire unplayed tail, in playback order.
+// Older history must expire, otherwise a long-running flow exhausts its pool.
+function flowExcludedTracks(state) {
+  const shuffled = state.isShuffle && state.shuffledOrder.length > 0
+  const order = shuffled ? state.shuffledOrder : state.queue.map((_, i) => i)
+  const position = shuffled ? state.currentShuffleIndex : state.currentIndex
+  return order.slice(Math.max(0, position - FLOW_RECENT_TRACKS + 1))
+    .map((index) => state.queue[index]).filter(Boolean)
+}
 // Сколько последних сигналов волны отправлять в sess (см. flow_session.py).
 const FLOW_SESSION_MAX = 30
 // Разрыв больше этого — прошлая сессия: её сигналы в sess не идут, иначе
@@ -959,7 +970,7 @@ const usePlayerStore = create((set, get) => ({
   // В конце подборки готовит поток, затем пополняет его обычным образом.
   // Общий промис позволяет ended дождаться уже летящего запроса.
   extendFlowIfNeeded: async () => {
-    const { flowActive, flowLoading, queue, queuePager, playContext } = get()
+    const { flowActive, flowLoading, queuePager, playContext } = get()
     if (queuePager || (!flowActive && !get().canContinueWithFlow())) return false
     if (get().getNextTrack(FLOW_EXTEND_LEAD)) return false
     if (isOffline()) {
@@ -990,8 +1001,8 @@ const usePlayerStore = create((set, get) => ({
     if (flowActive || previousRequest?.ownsLoading) set({ flowLoading: flowActive })
     request.promise = (async () => {
       try {
-        // Исключаем то, что уже в очереди (хвост до 100 треков).
-        const exclude = queue.slice(-100).map((t) => t.id).join(',')
+        // Исключаем последние прослушанные треки и весь предстоящий хвост.
+        const exclude = flowExcludedTracks(get()).map((t) => t.id).join(',')
         const { data } = await api.get('/recommendations/flow', {
           params: {
             limit: FLOW_EXTEND_LIMIT,
@@ -1004,7 +1015,7 @@ const usePlayerStore = create((set, get) => ({
         })
         const state = get()
         if (state.playContext !== playContext || !state.currentTrack) return false
-        const known = new Set(state.queue.flatMap(trackKeys))
+        const known = new Set(flowExcludedTracks(state).flatMap(trackKeys))
         const fresh = (data || []).filter((track) => {
           const keys = trackKeys(track)
           if (keys.some((key) => known.has(key)) || isDislikedTrack(state, track)) return false
