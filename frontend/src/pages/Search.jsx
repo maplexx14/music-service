@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, useDeferredValue } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useRef, useDeferredValue } from 'react'
 import VirtualTrackBody from '../components/VirtualTrackBody'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { Download, MoreHorizontal, History, X } from '@/components/icons'
@@ -19,6 +19,7 @@ import SourceIcon from '../components/SourceIcon'
 import SearchTrackTable from '../components/SearchTrackTable'
 import './Search.css'
 import { useOffline } from '../hooks/useOffline'
+import { useScreen } from '../hooks/useScreen'
 import { useCompactLayout, useMediaQuery } from '../hooks/useMediaQuery'
 import { useOfflineTracks } from '../services/offlineTracks'
 import { isOffline } from '../services/connectivity'
@@ -129,6 +130,8 @@ const prefetchExternalPlaylist = (id) =>
   })
 
 function Search({ guest = false } = {}) {
+  const { scrollerRef } = useScreen()
+  const headerRef = useRef(null)
   const offline = useOffline()
   const compactLayout = useCompactLayout()
   const wideSearch = useMediaQuery('(min-width: 1025px)')
@@ -489,6 +492,28 @@ function Search({ guest = false } = {}) {
     spotify: providerLoading,
   }
   const loading = !!providerQuery && !musicLink && loadingByFilter[filter]
+  // A new query/filter must start below the sticky header, even when the
+  // previous results or the keyboard left the screen scrolled down.
+  useLayoutEffect(() => {
+    if (loading) return
+    scrollerRef?.current?.scrollTo({ top: 0, behavior: 'instant' })
+  }, [query, selectedFilter, loading, scrollerRef])
+
+  useLayoutEffect(() => {
+    const header = headerRef.current
+    const scroller = scrollerRef?.current
+    if (!header || !scroller) return undefined
+    const update = () => {
+      scroller.style.setProperty('--search-header-height', `${header.offsetHeight}px`)
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(header)
+    return () => {
+      observer.disconnect()
+      scroller.style.removeProperty('--search-header-height')
+    }
+  }, [scrollerRef])
   let searchError = null
   if (!offline) {
     if (PROVIDER_FILTERS.has(filter)) {
@@ -605,7 +630,7 @@ function Search({ guest = false } = {}) {
 
   return (
     <div className="page-container search-page">
-      <div className="search-header">
+      <div className="search-header" ref={headerRef}>
         {/* type=search + enterKeyHint: клавиатура телефона показывает «Найти»,
             а Enter её прячет — результаты ищутся по мере ввода, и нажатие
             означает «хватит, покажи». Автоисправление и заглавная буква в

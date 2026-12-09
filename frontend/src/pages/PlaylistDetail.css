@@ -608,9 +608,9 @@ html.power-save .liked-heart-beat {
     height: 80px;
     padding: 10px 4px;
     border-bottom: 1px solid var(--border-subtle);
-    /* Фиксированная высота сохраняется и у пропущенных строк: уточнение
-       размеров при прокрутке больше не сдвигает весь список. */
-    content-visibility: auto;
+    /* VirtualTrackBody already limits large lists. Paint visible rows normally:
+       content-visibility on flex table rows can leave stale SVG/compositor
+       tiles over the text in Android WebView. */
   }
 
   .track-row .track-artist {
