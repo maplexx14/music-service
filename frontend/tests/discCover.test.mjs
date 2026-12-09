@@ -2,9 +2,14 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import vm from 'node:vm'
+import { transform } from 'esbuild'
 
 const source = await readFile(new URL('../src/hooks/useDiscCover.js', import.meta.url), 'utf8')
 const cacheSource = await readFile(new URL('../src/utils/coverCache.js', import.meta.url), 'utf8')
+// Use the stable VM script API rather than experimental VM module linking.
+// Each mount still gets its own context and independent cover cache.
+const compile = async source => new vm.Script((await transform(source, { format: 'cjs', target: 'es2020' })).code)
+const [coverScript, cacheScript] = await Promise.all([compile(source), compile(cacheSource)])
 
 async function mount(url = '/cover.jpg', upgradeUrl = null, { known = [], ...options } = {}) {
   const images = [], hooks = []
@@ -42,18 +47,22 @@ async function mount(url = '/cover.jpg', upgradeUrl = null, { known = [], ...opt
       load() { this.naturalWidth = 300; this.onload?.() }
     },
   })
-  const cache = new vm.SourceTextModule(cacheSource, { context })
-  await cache.link(() => {})
-  await cache.evaluate()
-  for (const url of known) cache.namespace.markCoverReady(url)
-  const module = new vm.SourceTextModule(source, { context })
-  await module.link((name) => name === '../utils/coverCache' ? cache : new vm.SyntheticModule(Object.keys(react), function () {
-    for (const [key, value] of Object.entries(react)) this.setExport(key, value)
-  }, { context }))
-  await module.evaluate()
+  function run(script) {
+    context.module = { exports: {} }
+    context.exports = context.module.exports
+    script.runInContext(context)
+    return context.module.exports
+  }
+  const cache = run(cacheScript)
+  for (const url of known) cache.markCoverReady(url)
+  context.require = name => {
+    assert.ok(name === 'react' || name === '../utils/coverCache', `Unexpected import: ${name}`)
+    return name === 'react' ? react : cache
+  }
+  const { useDiscCover } = run(coverScript)
   function render() {
     index = 0
-    result = module.namespace.useDiscCover(...props)
+    result = useDiscCover(...props)
     for (const effect of effects.splice(0)) effect()
   }
   async function settle() {
@@ -62,7 +71,7 @@ async function mount(url = '/cover.jpg', upgradeUrl = null, { known = [], ...opt
   render()
   return {
     images,
-    cache: cache.namespace,
+    cache,
     get result() { return result.src },
     get settled() { return result.settled },
     get upgradeSettled() { return result.upgradeSettled },
