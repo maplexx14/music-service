@@ -28,6 +28,8 @@ const responses = {
 
 async function mountSearch(initial = {}, props = {}, { wide = false } = {}) {
   const played = [], prefetched = [], queues = []
+  const scrolls = []
+  const scrollerRef = { current: { scrollTo: (options) => scrolls.push(options) } }
   const hooks = [], effects = [], timers = new Map(), requests = [], snapshots = []
   let index = 0, timerId = 0, dirty = true, tree
   const sameDeps = (a, b) => a && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
@@ -58,6 +60,7 @@ async function mountSearch(initial = {}, props = {}, { wide = false } = {}) {
       effects.push(() => { hook.cleanup?.(); hook.cleanup = callback() })
     },
   }
+  react.useLayoutEffect = react.useEffect
   const jsx = (type, props, key) => type === 'VirtualTrackBody'
     ? { type: props.as || 'tbody', props: { ...props, children: props.tracks.map((track, index) => props.children(track, index)) }, key }
     : { type, props, key }
@@ -66,6 +69,7 @@ async function mountSearch(initial = {}, props = {}, { wide = false } = {}) {
     react,
     '@/components/icons': icons,
     '../hooks/useOffline': { useOffline: () => false },
+    '../hooks/useScreen': { useScreen: () => ({ active: true, scrollerRef }) },
     '../hooks/useMediaQuery': { useCompactLayout: () => !wide, useMediaQuery: () => wide },
     '../services/connectivity': { isOffline: () => false },
     '../services/offlineTracks': {
@@ -158,7 +162,7 @@ async function mountSearch(initial = {}, props = {}, { wide = false } = {}) {
   }
   await settle()
   return {
-    state: useSearchStore.getState, requests, snapshots, settle, render, complete, hasClass, nodes, played, prefetched, queues,
+    state: useSearchStore.getState, requests, snapshots, settle, render, complete, hasClass, nodes, played, prefetched, queues, scrolls,
     loading: () => nodes((node) => node.type === 'Spinner').length,
     titles: () => nodes((node) => node.type === 'h2').map((node) => node.props.children),
     async start() {
@@ -211,11 +215,17 @@ for (const last of endpoints) {
     await app.start()
     for (const url of endpoints.filter((url) => url !== last)) await app.complete(url)
     assert.ok(app.snapshots.every((snapshot) => snapshot.loading === 1 && !snapshot.results))
+    assert.equal(app.scrolls.length, 0, 'Do not reset scrolling while results are still loading')
     await app.complete(last)
     assert.equal(app.loading(), 0)
     assert.equal(app.hasClass('search-results'), true)
     assert.deepEqual(app.titles(), ['Исполнители', 'Плейлисты', 'Плейлисты сервисов', 'Лучшие совпадения', 'YouTube Music', 'SoundCloud'])
     assert.equal(app.state().cachedQuery, 'Muse')
+    assert.equal(app.scrolls.length, 1, 'New results start below the sticky header')
+    assert.equal(app.scrolls[0].top, 0)
+    assert.equal(app.scrolls[0].behavior, 'instant')
+    app.render()
+    assert.equal(app.scrolls.length, 1, 'Unrelated renders preserve the reading position')
   })
 }
 
