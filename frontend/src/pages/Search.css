@@ -581,7 +581,10 @@
 
 @media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   .screen-scroll:has(.search-page) {
-    scroll-padding-top: calc(var(--safe-top) + var(--search-header-height, 0px) + 20px);
+    /* The search header owns the safe area. Padding the scroll container too
+       makes sticky positioning count the status-bar inset twice in iOS PWA. */
+    --main-pad-top: 0px;
+    scroll-padding-top: calc(var(--search-header-height, 0px) + 20px);
   }
   /* Поле поиска прилипает к верху: результаты длинные, и чтобы поправить
      запрос, не нужно листать обратно. Фон — под цвет страницы, иначе
@@ -590,10 +593,10 @@
      статус-бара (Layout.css) — поле встаёт сразу под неё. */
   .search-header {
     position: sticky;
-    top: var(--safe-top);
+    top: 0;
     z-index: 5;
     margin: 0 calc(0px - var(--page-padding)) 20px;
-    padding: 8px var(--page-padding) 12px;
+    padding: calc(var(--safe-top) + 8px) var(--page-padding) 12px;
     /* Сплошной фон: полупрозрачный хвост градиента пускал строки выдачи
        прямо под поле. Тень вверх закрывает полосу между подложкой
        статус-бара и шапкой — в ней тоже просвечивала выдача. */
