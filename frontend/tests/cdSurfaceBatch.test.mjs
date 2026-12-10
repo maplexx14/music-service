@@ -1,7 +1,43 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Float32BufferAttribute, MeshPhysicalMaterial, PlaneGeometry, Texture } from 'three'
+import { readFile } from 'node:fs/promises'
+import vm from 'node:vm'
+import { Color, Float32BufferAttribute, MeshPhysicalMaterial, PlaneGeometry, Texture } from 'three'
+import { DEFAULT_CD_APPEARANCE, normalizeCdAppearance } from '../src/utils/cdPlayerAppearance.js'
 import { canBatchCdSurface, createCdSurfaceBatch, updateCdSurfaceBatch } from '../src/utils/cdSurfaceBatch.js'
+
+test('body colors tint inset and tray surfaces proportionally and restore original materials', async () => {
+  const source = await readFile(new URL('../src/utils/cdDeckScene.js', import.meta.url), 'utf8')
+  const names = ['metal', 'faceMetal', 'blackChrome', 'controlMetal', 'lidMetal', 'plastic', 'rubber']
+  const surfaces = Object.fromEntries(names.map((name, index) => [name, new MeshPhysicalMaterial({ color: ['#22272c', '#30353a', '#1e2328', '#22272b', '#272c31', '#0f1215', '#080b0d'][index], roughness: index === 6 ? 0.9 : 0.6 })]))
+  const originals = names.map(name => surfaces[name].color.clone())
+  const context = vm.createContext({ ...surfaces, Color, DEFAULT_CD_APPEARANCE, normalizeCdAppearance,
+    edgeMetal: new MeshPhysicalMaterial(), accentMetal: new MeshPhysicalMaterial(), activeAccentMetal: new MeshPhysicalMaterial(),
+    glass: new MeshPhysicalMaterial(), glassEdge: new MeshPhysicalMaterial(),
+    disposed: false, appearanceKey: '', activeAccent: '#c4b0f0', accent: '', surfaceBatches: [],
+    glassDirty: false, lightingDirty: false, state: {}, setState() {}, invalidate() {}, updateCdSurfaceBatch,
+  })
+  new vm.Script(source.slice(source.indexOf('  const bodySurfaces ='), source.indexOf('  const performanceHost ='))).runInContext(context)
+  for (const color of ['#657caa', '#aa7787', '#d9cbb4']) {
+    context.setAppearance({ bodyColor: color, finish: 'glossy' })
+    const selected = new Color(color)
+    for (const name of names) {
+      const tint = surfaces[name].color
+      assert.ok(tint.r > 0 && tint.g > 0 && tint.b > 0, `${name} keeps visible color`)
+      const ratio = tint.r / selected.r
+      // The control panel has a small white highlight; all other surfaces
+      // preserve the selected hue with a fixed brightness multiplier.
+      if (name !== 'controlMetal') {
+        assert.ok(Math.abs(tint.g / selected.g - ratio) < 1e-10, `${name} follows the selected green channel`)
+        assert.ok(Math.abs(tint.b / selected.b - ratio) < 1e-10, `${name} follows the selected blue channel`)
+      }
+    }
+    assert.equal(surfaces.rubber.roughness, 0.9, 'Rubber keeps its material finish')
+    assert.ok(surfaces.faceMetal.color.r < surfaces.metal.color.r, 'Inset remains darker than the shell')
+  }
+  context.setAppearance(DEFAULT_CD_APPEARANCE)
+  names.forEach((name, index) => assert.ok(surfaces[name].color.equals(originals[index]), `${name} restores its original color`))
+})
 
 test('only compatible opaque surfaces share parameterized draws', () => {
   assert.equal(canBatchCdSurface(new MeshPhysicalMaterial({ color: '#34393e', roughness: 0.32 })), true)

@@ -2554,7 +2554,10 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
 
   // Update shared materials in place: the chassis and playback caches remain
   // allocated, and neither the view nor the disc's rotation is reset.
-  const bodySurfaces = [metal, faceMetal, blackChrome, controlMetal, lidMetal]
+  const bodySurfaces = [metal, faceMetal, blackChrome, controlMetal, lidMetal, plastic, rubber]
+  // Relative brightness keeps the inset, trim and tray distinct while every
+  // opaque chassis surface follows the selected color in linear color space.
+  const bodySurfaceShades = [1, 0.58, 0.72, 1, 1, 0.28, 0.12]
   const originalBodySurfaces = bodySurfaces.map((surface) => ({
     color: surface.color.clone(), metalness: surface.metalness,
     roughness: surface.roughness, bumpScale: surface.bumpScale,
@@ -2570,14 +2573,12 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     const body = new Color(appearance.bodyColor)
     bodySurfaces.forEach((surface, index) => {
       const original = originalBodySurfaces[index]
-      // The interior face stays dark graphite under every body color.
-      if (appearance.bodyColor === DEFAULT_CD_APPEARANCE.bodyColor || index === 1) surface.color.copy(original.color)
+      if (appearance.bodyColor === DEFAULT_CD_APPEARANCE.bodyColor) surface.color.copy(original.color)
       else {
-        surface.color.copy(body)
-        if (index === 2) surface.color.multiplyScalar(0.72)
+        surface.color.copy(body).multiplyScalar(bodySurfaceShades[index])
         if (index === 3) surface.color.lerp(new Color('#ffffff'), 0.045)
       }
-      if (appearance.finish === 'brushed') {
+      if (appearance.finish === 'brushed' || index >= 5) {
         Object.assign(surface, { metalness: original.metalness, roughness: original.roughness, bumpScale: original.bumpScale, clearcoat: original.clearcoat, clearcoatRoughness: original.clearcoatRoughness })
       } else {
         Object.assign(surface, appearance.finish === 'matte'
