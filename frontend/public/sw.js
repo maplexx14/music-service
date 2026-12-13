@@ -32,9 +32,12 @@
 importScripts('/offline-response.js')
 // v18 replaces the two application bundles with one responsive shell.
 // v19 refreshes the launch screen and precaches its baked glow.
-const CACHE_VERSION = 'bolt-shell-v19'
-const PRECACHE = ['/manifest.webmanifest', '/launch-glow-v9.webp']
-const NAV_TIMEOUT_MS = 1500
+// v20 refreshes the shell for the new Bolt artwork.
+// v21 refreshes the logo outline and icons.
+// v22 replaces the launch screen with the full wordmark and bottom logo glow.
+const CACHE_VERSION = 'bolt-shell-v22'
+const PRECACHE = ['/manifest.webmanifest', '/launch-glow-v10.webp']
+const SHELL_CONCURRENCY = 4
 
 // Обложки внешних треков (/api/tracks/cover-proxy) — отдельный кэш, cache-first.
 // HTTP-кэш WebKit в standalone-PWA на iOS выселяется агрессивно: после
@@ -126,18 +129,21 @@ function cacheShell(response) {
     if (!manifest.ok) throw new Error('Offline player manifest unavailable')
     const playerAssets = await manifest.json()
     if (!Array.isArray(playerAssets)) throw new Error('Invalid offline player manifest')
-    const assets = [...new Set([...html.matchAll(SHELL_ASSET_RE)].map((m) => m[1]).concat(playerAssets))]
-    return caches.open(CACHE_VERSION).then((cache) =>
-      Promise.all(
-        assets.map((path) =>
-          cache.match(path).then((hit) => hit || cache.add(path)),
-        ),
-      ).then(() =>
-        cache.put(
-          '/',
-          new Response(html, { status: response.status, statusText: response.statusText, headers: response.headers }),
-        ),
-      ),
+    const htmlAssets = [...html.matchAll(SHELL_ASSET_RE)].map((m) => m[1])
+    const assets = [...new Set([...htmlAssets, ...playerAssets])]
+    const cache = await caches.open(CACHE_VERSION)
+    let cursor = 0
+    const worker = async () => {
+      while (cursor < assets.length) {
+        const path = assets[cursor++]
+        const hit = await cache.match(path)
+        if (!hit) await cache.add(path)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(SHELL_CONCURRENCY, assets.length) }, worker))
+    return cache.put(
+      '/',
+      new Response(html, { status: response.status, statusText: response.statusText, headers: response.headers }),
     )
   })
 }
@@ -171,7 +177,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title || 'bolt', {
       body: data.body || '',
-      icon: '/apple-touch-icon-v4.png',
+      icon: '/apple-touch-icon-v9.png',
       tag: data.tag || undefined,
       data: { url: data.url || '/' },
     }),
@@ -228,22 +234,18 @@ self.addEventListener('fetch', (event) => {
   // бы каркас из кэша, а успешный ответ записала бы в кэш вместо каркаса.
   if (url.pathname.endsWith('.apk')) return
 
-  // Навигация: network-first с таймаутом. Пока ответа нет, iOS после сплэша
-  // держит пустой белый WebView — на медленной мобильной сети секундами.
-  // Если сеть не ответила за NAV_TIMEOUT_MS, отдаём каркас из кэша (его
-  // хэшированные ассеты лежат там же), а свежий ответ фоном кладём в кэш —
-  // он подхватится при следующем запуске.
+  // Навигация: stale-while-revalidate. Каркас в кэше самодостаточен (его
+  // хэшированные ассеты уже в CACHE_VERSION — см. cacheShell), поэтому при
+  // наличии кэша отдаём '/' мгновенно, без ожидания сети на холодном старте,
+  // а свежий деплой атомарно подтягиваем в фоне к следующему запуску.
   if (request.mode === 'navigate') {
     const network = fetch(request)
     event.waitUntil(network.then((response) => (response.ok ? cacheShell(response.clone()) : undefined)).catch(() => {}))
-    const cachedOrNetwork = () => caches.match('/').then((cached) => cached || network)
-    const online = network.then((response) => response.status >= 500 ? cachedOrNetwork() : response)
-    const timeout = new Promise((resolve) => setTimeout(resolve, NAV_TIMEOUT_MS))
-    const cachedAfterTimeout = timeout.then(cachedOrNetwork)
     event.respondWith(
-      Promise.race([online, cachedAfterTimeout]).catch(() =>
-        caches.match('/').then((cached) => cached || Response.error()),
-      ),
+      caches.match('/').then((cached) => {
+        if (cached) return cached
+        return network.catch(() => Response.error())
+      }),
     )
     return
   }

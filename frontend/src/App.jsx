@@ -10,7 +10,14 @@ import api from './services/api'
 import useNowPlayingReporter from './hooks/useNowPlayingReporter'
 import { createAppHistory, notifyRouteCommitted, safeNextPath } from './services/navigation'
 import { lazyScreen } from './services/staleBuild'
-import { canReplayPlayerSetup, needsOnboarding, needsPlayerFlow, onboardingDestination } from './services/onboarding'
+import {
+  canReplayOnboarding,
+  canReplayPlayerSetup,
+  needsOnboarding,
+  needsPlayerFlow,
+  needsProfileSetupPrompt,
+  onboardingDestination,
+} from './services/onboarding'
 import { offerHandoff } from './services/sessionHandoff'
 import Downloads from './pages/Downloads'
 import { loadOfflineTracks, setOfflineLibrarySync, useOfflineTracks } from './services/offlineTracks'
@@ -39,6 +46,7 @@ const ForgotPassword = lazyScreen(() => import('./pages/ForgotPassword'))
 const ResetPassword = lazyScreen(() => import('./pages/ResetPassword'))
 const PreferencesOnboarding = lazyScreen(() => import('./pages/PreferencesOnboarding'))
 const PlayerSetup = lazyScreen(() => import('./pages/PlayerSetup'))
+const ProfileSetupPrompt = lazyScreen(() => import('./pages/ProfileSetupPrompt'))
 const Home = lazyScreen(() => import('./pages/Home'))
 const Search = lazyScreen(() => import('./pages/Search'))
 const Playlists = lazyScreen(() => import('./pages/Playlists'))
@@ -50,6 +58,7 @@ const Artist = lazyScreen(() => import('./pages/Artist'))
 const Track = lazyScreen(() => import('./pages/Track'))
 const LikedSongs = lazyScreen(() => import('./pages/LikedSongs'))
 const UploadTrack = lazyScreen(() => import('./pages/UploadTrack'))
+const Profile = lazyScreen(() => import('./pages/Profile'))
 const Settings = lazyScreen(() => import('./pages/Settings'))
 const Admin = lazyScreen(() => import('./pages/Admin'))
 
@@ -65,6 +74,20 @@ function AfterLoginRedirect() {
   return <Navigate to={safeNextPath(searchParams)} replace />
 }
 
+function OnboardingRoute({ isAuthenticated, user }) {
+  const [searchParams] = useSearchParams()
+  const replay = searchParams.get('replay') === '1' && canReplayOnboarding(user)
+  if (!isAuthenticated) return <Navigate to="/login" replace />
+  if (!needsOnboarding(user) && !replay) {
+    return <Navigate to={onboardingDestination(user) || '/'} replace />
+  }
+  return (
+    <Suspense fallback={<Spinner page />}>
+      <PreferencesOnboarding key={`${user.id}:${replay ? 'replay' : 'required'}`} replay={replay} />
+    </Suspense>
+  )
+}
+
 function PlayerSetupRoute({ isAuthenticated, user }) {
   const [searchParams] = useSearchParams()
   const diagnosticReplay = searchParams.get('diagnostic') === '1' && canReplayPlayerSetup(user)
@@ -74,6 +97,18 @@ function PlayerSetupRoute({ isAuthenticated, user }) {
   return (
     <Suspense fallback={<Spinner page />}>
       <PlayerSetup key={`${user.id}:${diagnosticReplay ? 'diagnostic' : 'required'}`} diagnostic={diagnosticReplay} />
+    </Suspense>
+  )
+}
+
+function ProfileSetupPromptRoute({ isAuthenticated, user }) {
+  if (!isAuthenticated) return <Navigate to="/login" replace />
+  if (needsOnboarding(user)) return <Navigate to="/onboarding" replace />
+  if (needsPlayerFlow(user)) return <Navigate to="/onboarding/player" replace />
+  if (!needsProfileSetupPrompt(user)) return <Navigate to="/" replace />
+  return (
+    <Suspense fallback={<Spinner page />}>
+      <ProfileSetupPrompt key={user.id} />
     </Suspense>
   )
 }
@@ -224,6 +259,7 @@ function App() {
         <Route path="/artists/:name" element={<Artist />} />
         <Route path="/track/:id" element={<Track />} />
         <Route path="/liked" element={<LikedSongs />} />
+        <Route path="/u/:username" element={<Profile />} />
         <Route path="/upload" element={<UploadScreen />} />
         {/* Один маршрут на меню и разделы: страница не размонтируется при
             переходах, и несохранённые предпочтения не теряются. */}
@@ -289,23 +325,15 @@ function App() {
         />
         <Route
           path="/onboarding"
-          element={
-            isAuthenticated ? (
-              !needsOnboarding(user) ? (
-                <Navigate to={onboardingDestination(user) || '/'} replace />
-              ) : (
-                <Suspense fallback={<Spinner page />}>
-                  <PreferencesOnboarding />
-                </Suspense>
-              )
-            ) : (
-              <Navigate to="/login" />
-            )
-          }
+          element={<OnboardingRoute isAuthenticated={isAuthenticated} user={user} />}
         />
         <Route
           path="/onboarding/player"
           element={<PlayerSetupRoute isAuthenticated={isAuthenticated} user={user} />}
+        />
+        <Route
+          path="/onboarding/profile"
+          element={<ProfileSetupPromptRoute isAuthenticated={isAuthenticated} user={user} />}
         />
         <Route
           path="/*"

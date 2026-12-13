@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Play, Pause, Loader2, Home as HomeIcon, History, Settings } from '@/components/icons'
+import { Play, Pause, Flow, Loader2, Home as HomeIcon, History, Settings } from '@/components/icons'
 import {
   recordRecommendationImpression,
   usePlayerStore,
@@ -11,8 +11,9 @@ import { useWaveSettingsStore } from '../store/waveSettingsStore'
 import { useUiSettingsStore } from '../store/uiSettingsStore'
 import api from '../services/api'
 import { peekCache, writeCache } from '../services/pageCache'
+import PlaylistCover from '../components/PlaylistCover'
 import defaultCover from '../assets/default-cover.webp'
-import brandWordmark from '../assets/bolt-wordmark.webp'
+import brandWordmark from '../assets/bolt-wordmark-desktop.webp'
 import { resolveCoverUrl, handleCoverError } from '../utils/media'
 import { isSoftwareRendering } from '../utils/gpu'
 import { splitArtists } from '../utils/artists'
@@ -26,7 +27,7 @@ import ArtistLink from '../components/ArtistLink'
 import Carousel from '../components/Carousel'
 import FlowDiscArc from '../components/FlowDiscArc'
 import DesktopCdPlayer from '../components/DesktopCdPlayer'
-import CdAmbient from '../components/CdAmbient'
+import FlowAmbient from '../components/FlowAmbient'
 import FlowHeading from '../components/FlowHeading'
 import HeroHearts from '../components/HeroHearts'
 import TasteAvatar from '../components/TasteAvatar'
@@ -274,7 +275,7 @@ function Home({ guest = false } = {}) {
   // и они тоже красятся в тон трека. Разбор — один thumb на трек, дёшево.
   const coverColors = useCoverColors(currentCoverUrl)
   // Пока цвет не разобран (серая обложка, трек без обложки, ошибка canvas) —
-  // дефолтная фиолетовая палитра.
+  // резервная фирменная палитра.
   // Для фона потока снижаем светлоту на 20%, сохраняя тон обложки.
   const heroColors = useMemo(() => (coverColors || DEFAULT_HERO_COLORS).map((color) => {
     const rgb = [1, 3, 5].map((offset) => parseInt(color.slice(offset, offset + 2), 16))
@@ -434,6 +435,7 @@ function Home({ guest = false } = {}) {
   // Пока очередь пуста, центральная кнопка запускает поток. Затем она
   // управляет текущей очередью, а отдельная кнопка включает рекомендации.
   const isFlowSelected = hasCurrentTrack && source === 'flow'
+  const showFlowGlow = !liteMode
   // Поток запускается (список ещё не пришёл) — кнопка сразу показывает, что
   // нажатие принято. Подгрузка следующей порции идёт при flowActive — её не
   // показываем.
@@ -574,7 +576,7 @@ function Home({ guest = false } = {}) {
       {flowStarting ? (
         <Loader2 size={18} className="wave-loading-icon" aria-hidden="true" />
       ) : (
-        <Play size={18} strokeWidth={2.25} aria-hidden="true" />
+        <Flow size={18} strokeWidth={2.25} aria-hidden="true" />
       )}
       <span>{flowLabel}</span>
     </button>
@@ -605,28 +607,20 @@ function Home({ guest = false } = {}) {
         </div>
         <div
           ref={heroRef}
-          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showHeroPlayer ? ' has-solid-backdrop' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
-          // Палитра обложки для фона потока.
-          style={{
+          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
+          style={showFlowGlow ? undefined : {
             '--hero-c1': heroColors[0],
             '--hero-c2': heroColors[1],
             '--hero-c3': heroColors[2],
-            '--cd-ambient-accent': (coverColors || DEFAULT_HERO_COLORS)[1],
           }}
         >
           <div className="hero-grainient">
-            {!hasCurrentTrack ? (
-              <div className="hero-flow-ambient">
-                <div className="hero-flow-ambient-depth">
-                  <CdAmbient blur={22} paused={!screenActive || liteMode || powerSave} />
-                </div>
-                <CdAmbient paused={!screenActive || liteMode || powerSave} />
-                <div className="hero-flow-ambient-secondary">
-                  <CdAmbient blur={3} paused={!screenActive || liteMode || powerSave} />
-                </div>
-              </div>
-            ) : showHeroPlayer && (mobileDeck || !mobileHero) ? (
-              <div className="hero-solid" />
+            {showFlowGlow ? (
+              <FlowAmbient
+                paused={!screenActive || liteMode || powerSave}
+                coverColor={coverColors?.[1]}
+                coverColors={coverColors}
+              />
             ) : liteMode ? (
               <HeroHearts />
             ) : staticMobileBackdrop || isSoftwareRendering() || (hasCurrentTrack && isIOS && isStandalone) ? (
@@ -678,6 +672,7 @@ function Home({ guest = false } = {}) {
                   onPlay={handleCurrentPlayback}
                   onStartFlow={handleWaveClick}
                   busy={flowStarting}
+                  showAmbient={false}
                   intentHandlers={!hasCurrentTrack ? waveIntentHandlers : undefined}
                 />
               )}
@@ -728,9 +723,7 @@ function Home({ guest = false } = {}) {
                   ) : isPlaying ? (
                     <Pause size={38} fill="currentColor" strokeWidth={0} />
                   ) : (
-                    // Треугольник визуально тяжелее слева — сдвиг вправо
-                    // ставит его в оптический центр круга.
-                    <Play size={44} fill="currentColor" strokeWidth={0} className="wave-title-play" />
+                    <Play size={44} fill="currentColor" strokeWidth={0} />
                   )}
                 </button>
               )}
@@ -814,7 +807,7 @@ function Home({ guest = false } = {}) {
               <h2 className="section-title">Скачанные плейлисты</h2>
               <Carousel items={[...(offlineData.liked.tracks.length ? [offlineData.liked] : []), ...offlineData.playlists]} label="Скачанные плейлисты" renderItem={(playlist) => (
                 <Link className="playlist-card" to={playlist.is_liked ? '/liked' : playlist.page_url || `/playlists/${playlist.id}`}>
-                  <img src={resolveCoverUrl(playlist.cover_url) || defaultCover} alt="" className="playlist-cover" onError={handleCoverError} />
+                  <PlaylistCover playlist={playlist} className="playlist-cover" />
                   <div className="playlist-info"><div className="playlist-name">{playlist.name}</div><div className="playlist-description">{playlist.tracks.length} скачанных треков</div></div>
                 </Link>
               )} />

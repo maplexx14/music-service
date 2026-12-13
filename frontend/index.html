@@ -2,11 +2,9 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <!-- Иконки нужных размеров и прозрачный знак генерируются из
-         src/assets/brand-source.png: node scripts/update_brand_assets.mjs.
-         При смене мастера поднимать -vN: iOS хранит иконки и сплэши по URL. -->
-    <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64-v7.png" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v7.png" />
+    <!-- iOS хранит иконки по URL. При обновлении изображения поднимать -vN. -->
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64-v10.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v9.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#050505" />
@@ -19,18 +17,20 @@
          править. Линки идут от крупных к мелким — iOS берёт первый подходящий
          по media-запросу, неподходящие просто не скачиваются (iOS fetch'ит
          только совпавший размер). -->
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1290-2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1179-2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1284-2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1170-2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1125-2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1242-2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-828-1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-1242-2208.png" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-750-1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
-    <link rel="apple-touch-startup-image" href="/apple-splash-v9-640-1136.png" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1290-2796.png" media="(device-width: 430px) and (device-height: 932px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1179-2556.png" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1284-2778.png" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1170-2532.png" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1125-2436.png" media="(device-width: 375px) and (device-height: 812px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1242-2688.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-828-1792.png" media="(device-width: 414px) and (device-height: 896px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-1242-2208.png" media="(device-width: 414px) and (device-height: 736px) and (-webkit-device-pixel-ratio: 3)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-750-1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
+    <link rel="apple-touch-startup-image" href="/apple-splash-v10-640-1136.png" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)" />
     <!-- Шрифт свой: @font-face в src/index.css. Google Fonts отсюда убран —
          он блокировал отрисовку двумя цепочками к чужим доменам. -->
+    <link rel="preload" as="font" href="/fonts/arimo-cyrillic.woff2" type="font/woff2" crossorigin />
+    <link rel="preload" as="font" href="/fonts/arimo-latin.woff2" type="font/woff2" crossorigin />
     <!-- Рантайм-конфиг: в <head> с defer, чтобы не тормозить парсер. Порядок
          с бандлом сохраняется — defer и модули идут в порядке документа. -->
     <script defer src="/config.js"></script>
@@ -42,8 +42,8 @@
     <style>
       #boot-splash { position: fixed; inset: 0; z-index: 9999; overflow: hidden; background: #000; pointer-events: none; transition: opacity 160ms cubic-bezier(.23, 1, .32, 1); }
       #boot-splash.is-hiding { opacity: 0; }
-      #boot-splash .boot-glow { position: absolute; left: 50%; top: 50%; width: min(140vw, 700px); height: auto; transform: translate(-50%, -50%); }
-      #boot-splash .boot-logo { position: absolute; left: 50%; top: 50%; width: min(46vw, 192px); height: auto; transform: translate(-50%, -50%); }
+      #boot-splash .boot-glow { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 34vh; height: 34dvh; object-fit: fill; }
+      #boot-splash .boot-logo { position: absolute; left: 50%; top: 48%; width: min(56vw, 240px); height: auto; transform: translate(-50%, -50%); }
       @media (prefers-reduced-motion: reduce) {
         #boot-splash { transition: none; }
       }
@@ -93,8 +93,8 @@
   </head>
   <body>
     <div id="boot-splash" role="status" aria-label="Загрузка bolt">
-      <img class="boot-glow" src="/launch-glow-v9.webp" alt="" aria-hidden="true" fetchpriority="high" />
-      <img class="boot-logo" src="/src/assets/bolt-wordmark.webp" alt="" aria-hidden="true" fetchpriority="high" />
+      <img class="boot-glow" src="/launch-glow-v10.webp" alt="" aria-hidden="true" fetchpriority="high" />
+      <img class="boot-logo" src="/src/assets/bolt-wordmark-desktop.webp" alt="" aria-hidden="true" fetchpriority="high" />
     </div>
     <script>
       (function () {
