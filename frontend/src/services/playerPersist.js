@@ -242,6 +242,7 @@ function install() {
     saveNow()
     pushNow()
   })
+  window.addEventListener('beforeunload', saveNow)
 }
 
 function readLocal() {

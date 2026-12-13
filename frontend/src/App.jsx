@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect } from 'react'
-import { unstable_HistoryRouter as HistoryRouter, Routes, Route, Navigate, Link, useLocation, useSearchParams } from 'react-router-dom'
+import { unstable_HistoryRouter as HistoryRouter, Routes, Route, Navigate, Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuthStore } from './store/authStore'
 import { usePlayerStore } from './store/playerStore'
 import Layout from './components/Layout'
@@ -171,6 +171,28 @@ function reportActivity(visible) {
 
 // Смена экрана. С задержкой: пролистанные на пути экраны админке не нужны.
 const ACTIVITY_ROUTE_DELAY_MS = 1500
+
+function PwaLaunchHandler() {
+  const navigate = useNavigate()
+  useEffect(() => {
+    const queue = window.launchQueue
+    if (!queue?.setConsumer) return
+    queue.setConsumer((launchParams) => {
+      const rawUrl = launchParams?.targetURL
+      if (!rawUrl) return
+      try {
+        const target = new URL(rawUrl, window.location.origin)
+        if (target.origin !== window.location.origin) return
+        const next = `${target.pathname}${target.search}${target.hash}`
+        const current = `${window.location.pathname}${window.location.search}${window.location.hash}`
+        if (next && next !== current) navigate(next)
+      } catch {
+        // Ignore malformed launch URLs.
+      }
+    })
+  }, [navigate])
+  return null
+}
 
 function ActivityRouteSignal({ enabled }) {
   const { pathname } = useLocation()
@@ -351,6 +373,7 @@ function App() {
       <RouteCommitSignal />
       {/* Установка не перекрывает музыкальный онбординг и распаковку. */}
       {!onboardingDestination(user) && <InstallPrompt />}
+      <PwaLaunchHandler />
       <ActivityRouteSignal enabled={isAuthenticated} />
       <ImportTracker enabled={isAuthenticated} />
     </HistoryRouter>
