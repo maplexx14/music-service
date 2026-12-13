@@ -333,17 +333,22 @@ test('music onboarding precedes unboxing; old profiles see the box exactly once'
   assert.equal(app.onboarding.onboardingDestination(newUser({ onboarding_completed: true })), '/onboarding/player')
 
   // Старый аккаунт (заведён до выката коробки) уже «настроен» миграцией, но
-  // коробку не видел: один раз попадает в распаковку, после отметки — больше нет.
+  // коробку не видел: один раз попадает в распаковку, затем один раз на
+  // оформление профиля (тег/аватар), после обоих отметок — больше нет.
   const oldUser = newUser({ created_at: '2026-01-01T00:00:00Z', onboarding_completed: true, player_setup_completed: true })
   assert.equal(app.onboarding.onboardingDestination(oldUser), '/onboarding/player')
   app.setupProgress.markPlayerSetupSeen(oldUser.id)
-  assert.equal(app.onboarding.onboardingDestination(oldUser), null)
   assert.equal(app.onboarding.needsPlayerSetupReplay(oldUser), false)
+  assert.equal(app.onboarding.onboardingDestination(oldUser), '/onboarding/profile')
+  app.onboarding.markProfileSetupSeen(oldUser.id)
+  assert.equal(app.onboarding.onboardingDestination(oldUser), null)
 
   // Старый кэш профиля без поля player_setup_completed — тоже старый аккаунт.
   const unknownFieldUser = newUser({ id: 2, created_at: '2026-01-01T00:00:00Z', onboarding_completed: true, player_setup_completed: undefined })
   assert.equal(app.onboarding.onboardingDestination(unknownFieldUser), '/onboarding/player')
   app.setupProgress.markPlayerSetupSeen(unknownFieldUser.id)
+  assert.equal(app.onboarding.onboardingDestination(unknownFieldUser), '/onboarding/profile')
+  app.onboarding.markProfileSetupSeen(unknownFieldUser.id)
   assert.equal(app.onboarding.onboardingDestination(unknownFieldUser), null)
 
   for (const user of [null, {}]) {
