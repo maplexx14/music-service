@@ -23,13 +23,15 @@ export default function PlayerSetup({ diagnostic = false }) {
     setSaving(true)
     setError('')
     try {
-      const result = await completePlayerSetup()
-      if (!result.success) { setError(result.error); return }
-      // Диагностический повтор не должен менять выбранную видимость CD.
-      if (!diagnostic) useUiSettingsStore.setState({ vinylDisc: true })
+      if (!diagnostic) {
+        const result = await completePlayerSetup()
+        if (!result.success) { setError(result.error); return }
+        // Диагностический повтор не должен менять выбранную видимость CD.
+        useUiSettingsStore.setState({ vinylDisc: true })
+        // Старые аккаунты проходят коробку один раз: дальше гейт их не трогает.
+        markPlayerSetupSeen(userId)
+      }
       clearPlayerSetupStage(userId)
-      // Старые аккаунты проходят коробку один раз: дальше гейт их не трогает.
-      if (!diagnostic) markPlayerSetupSeen(userId)
       navigate(diagnostic ? '/settings/diag' : '/', { replace: true })
     } finally {
       savingRef.current = false

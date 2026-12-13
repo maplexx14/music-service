@@ -351,6 +351,18 @@ test('music onboarding precedes unboxing; old profiles see the box exactly once'
   app.onboarding.markProfileSetupSeen(unknownFieldUser.id)
   assert.equal(app.onboarding.onboardingDestination(unknownFieldUser), null)
 
+  // Серверные флаги синхронизируются между устройствами: в новом браузере с
+  // пустым localStorage ни распаковка, ни выбор тега повторно не появляются.
+  const syncedOldUser = newUser({
+    id: 3,
+    created_at: '2026-01-01T00:00:00Z',
+    onboarding_completed: true,
+    player_setup_completed: true,
+    player_unboxing_seen: true,
+    profile_setup_seen: true,
+  })
+  assert.equal(app.onboarding.onboardingDestination(syncedOldUser), null)
+
   for (const user of [null, {}]) {
     assert.equal(app.onboarding.onboardingDestination(user), null)
   }

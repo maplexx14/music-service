@@ -67,6 +67,8 @@ class UserResponse(UserBase):
     email_2fa_enabled: bool = False
     onboarding_completed: bool = False
     player_setup_completed: bool = False
+    player_unboxing_seen: bool = False
+    profile_setup_seen: bool = False
     preferred_genres: List[str] = []
     preferred_artists: List[str] = []
     excluded_artists: List[str] = []

@@ -20,7 +20,7 @@ const normalizeTag = (value) => String(value || '').trim().replace(/^@+/, '')
  */
 function ProfileSetupPrompt() {
   const navigate = useNavigate()
-  const { user, saveProfile, uploadProfileImage } = useAuthStore()
+  const { user, saveProfile, uploadProfileImage, completeProfileSetup } = useAuthStore()
 
   const [tag, setTag] = useState(() => user?.username || '')
   const [tagEdited, setTagEdited] = useState(false)
@@ -44,9 +44,19 @@ function ProfileSetupPrompt() {
     return () => URL.revokeObjectURL(nextUrl)
   }, [avatarFile])
 
-  const finish = () => {
-    markProfileSetupSeen(user?.id)
-    navigate('/', { replace: true })
+  const finish = async () => {
+    setSaving(true)
+    try {
+      const done = await completeProfileSetup()
+      if (!done.success) {
+        toast.error(done.error)
+        return
+      }
+      markProfileSetupSeen(user?.id)
+      navigate('/', { replace: true })
+    } finally {
+      setSaving(false)
+    }
   }
 
   const handleAvatarChange = (event) => {
@@ -90,7 +100,7 @@ function ProfileSetupPrompt() {
           return
         }
       }
-      finish()
+      await finish()
     } finally {
       setSaving(false)
     }

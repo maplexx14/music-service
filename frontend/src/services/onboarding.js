@@ -22,6 +22,7 @@ const UNBOXING_ROLLOUT = Date.parse('2026-11-21T00:00:00Z')
 // промежуточного окна с кнопкой.
 export function needsPlayerSetupReplay(user) {
   if (!user?.id || user.onboarding_completed !== true || user.player_setup_completed === false) return false
+  if (user.player_unboxing_seen === true) return false
   const created = Date.parse(user.created_at || '')
   if (!Number.isFinite(created) || created >= UNBOXING_ROLLOUT) return false
   return !playerSetupSeen(user.id)
@@ -70,6 +71,7 @@ export function markProfileSetupSeen(userId) {
 
 export function needsProfileSetupPrompt(user) {
   if (!user?.id || user.onboarding_completed !== true || user.player_setup_completed === false) return false
+  if (user.profile_setup_seen === true) return false
   if (needsPlayerSetupReplay(user)) return false
   const created = Date.parse(user.created_at || '')
   if (!Number.isFinite(created) || created >= PROFILE_SETUP_ROLLOUT) return false

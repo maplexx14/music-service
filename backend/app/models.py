@@ -227,6 +227,8 @@ class User(Base):
     # Завершение или пропуск онбординга — на аккаунт, а не на браузер.
     onboarding_completed = Column(Boolean, default=False, nullable=False, server_default="false")
     player_setup_completed = Column(Boolean, default=False, nullable=False, server_default="false")
+    player_unboxing_seen = Column(Boolean, default=False, nullable=False, server_default="false")
+    profile_setup_seen = Column(Boolean, default=False, nullable=False, server_default="false")
     # Явные музыкальные предпочтения, выбранные при онбординге/в настройках.
     # Списки строк: ключи жанров (из GENRE_KEYWORDS) и имена артистов.
     preferred_genres = Column(JSON, nullable=False, default=list, server_default="[]")

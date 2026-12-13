@@ -561,7 +561,7 @@ const useAuthStore = create((set, get) => ({
           }
           // Не затираем профиль ответом: предпочтения могли обновиться,
           // пока запрос завершения был в пути. subscribe сохранит и кэш.
-          set((state) => ({ user: { ...state.user, onboarding_completed: true } }))
+          set((state) => ({ user: { ...state.user, onboarding_completed: true, profile_setup_seen: true } }))
           return { success: true }
         } catch (error) {
           return {
@@ -574,13 +574,32 @@ const useAuthStore = create((set, get) => ({
       completePlayerSetup: async () => {
         const { user, token } = get()
         if (!user || !token) return { success: false, error: 'Войдите в аккаунт заново' }
-        if (user.player_setup_completed) return { success: true }
+        if (user.player_setup_completed && user.player_unboxing_seen) return { success: true }
         try {
           await api.post('/users/me/player-setup/complete', null, { skipErrorToast: true })
           if (get().token !== token || get().user?.id !== user.id) {
             return { success: false, error: 'Сессия входа изменилась — попробуйте ещё раз' }
           }
-          set((state) => ({ user: { ...state.user, player_setup_completed: true } }))
+          set((state) => ({ user: { ...state.user, player_setup_completed: true, player_unboxing_seen: true } }))
+          return { success: true }
+        } catch (error) {
+          return {
+            success: false,
+            error: error.response?.data?.detail || 'Не удалось сохранить настройку. Попробуйте ещё раз',
+          }
+        }
+      },
+
+      completeProfileSetup: async () => {
+        const { user, token } = get()
+        if (!user || !token) return { success: false, error: 'Войдите в аккаунт заново' }
+        if (user.profile_setup_seen) return { success: true }
+        try {
+          await api.post('/users/me/profile-setup/complete', null, { skipErrorToast: true })
+          if (get().token !== token || get().user?.id !== user.id) {
+            return { success: false, error: 'Сессия входа изменилась — попробуйте ещё раз' }
+          }
+          set((state) => ({ user: { ...state.user, profile_setup_seen: true } }))
           return { success: true }
         } catch (error) {
           return {

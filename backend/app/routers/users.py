@@ -179,8 +179,9 @@ def complete_onboarding(
     db: Session = Depends(get_db),
 ):
     """Запоминает и пустой выбор, не меняя предпочтения и импортированную музыку."""
-    if not current_user.onboarding_completed:
+    if not current_user.onboarding_completed or not current_user.profile_setup_seen:
         current_user.onboarding_completed = True
+        current_user.profile_setup_seen = True
         db.commit()
         db.refresh(current_user)
     return current_user
@@ -194,8 +195,22 @@ def complete_player_setup(
     """Распаковка и оформление идут после музыкального онбординга, один раз на аккаунт."""
     if not current_user.onboarding_completed:
         raise HTTPException(status_code=409, detail="Сначала завершите выбор музыкальных предпочтений")
-    if not current_user.player_setup_completed:
+    if not current_user.player_setup_completed or not current_user.player_unboxing_seen:
         current_user.player_setup_completed = True
+        current_user.player_unboxing_seen = True
+        db.commit()
+        db.refresh(current_user)
+    return current_user
+
+
+@router.post("/me/profile-setup/complete", response_model=UserResponse)
+def complete_profile_setup(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Фиксирует показ выбора тега/аватара для старого аккаунта на всех устройствах."""
+    if not current_user.profile_setup_seen:
+        current_user.profile_setup_seen = True
         db.commit()
         db.refresh(current_user)
     return current_user
