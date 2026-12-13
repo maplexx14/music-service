@@ -35,7 +35,8 @@ importScripts('/offline-response.js')
 // v20 refreshes the shell for the new Bolt artwork.
 // v21 refreshes the logo outline and icons.
 // v22 replaces the launch screen with the full wordmark and bottom logo glow.
-const CACHE_VERSION = 'bolt-shell-v22'
+// v23 updates home-screen PWA and apple-touch icons to v10.
+const CACHE_VERSION = 'bolt-shell-v23'
 const PRECACHE = ['/manifest.webmanifest', '/launch-glow-v10.webp']
 const SHELL_CONCURRENCY = 4
 
