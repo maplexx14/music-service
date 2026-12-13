@@ -1928,7 +1928,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
         const visible = playbackVolume.setVisible(cropped && renderable)
         playbackElement.classList.toggle('has-volume', visible)
         if (visible) staticCanvas.style.visibility = 'hidden'
-        else if (cropped && renderable) staticCanvas.style.visibility = ''
+        else if (cropped && (renderable || hasCachedFrame)) staticCanvas.style.visibility = ''
         if (visible !== wasVisible || (visible && softwareControlsHidden)) {
           updateDiscOverlay(true)
           if (visible) presentSoftwareControls(softwareControlGeometry())
@@ -2797,8 +2797,9 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
           inViewport = true
         }
       }
-      if (!active || contextLost) canvas.style.display = 'none'
+      if (contextLost || (!active && hasCachedFrame)) canvas.style.display = 'none'
       else if (cachedRendering) canvas.style.display = canUseSoftwareFrames() ? 'none' : 'block'
+      else canvas.style.display = ''
       if (!active) hideSoftwareControls()
       spin.setEnabled(canRender() && !powerSave && !reduced.matches)
       if (active) {
