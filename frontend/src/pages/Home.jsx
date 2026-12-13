@@ -267,7 +267,7 @@ function Home({ guest = false } = {}) {
     const timer = window.setTimeout(() => setDeckWarm(true), 600)
     return () => window.clearTimeout(timer)
   }, [cdDisc, mobileHero, screenActive, deckWarm, showHeroPlayer])
-  const renderDeck = (showHeroPlayer && screenActive) || (deckWarm && (!mobileHero || showHeroPlayer))
+  const renderDeck = showHeroPlayer || (deckWarm && !mobileHero)
   const showCdPlayer = cdDisc && showHeroPlayer
   const mobileDeck = mobileHero && showCdPlayer
   const staticMobileBackdrop = mobileHero && ((!playerRevealed && !isPlaying) || (isIOS && isStandalone))

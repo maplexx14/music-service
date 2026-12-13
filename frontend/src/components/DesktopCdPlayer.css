@@ -148,9 +148,10 @@
 }
 
 /* Projected artwork and controls set visibility inline. Hide every layer
-   together when a mounted player belongs to an inactive tab. */
-.cd-deck-scene.is-inactive,
-.cd-deck-scene.is-inactive * { visibility: hidden !important; }
+   together when a mounted player belongs to an inactive tab, unless that tab
+   is actively peeking during a swipe-back or tab-switch gesture. */
+.screen:not([data-active]):not([data-swipe-visible]) .cd-deck-scene.is-inactive,
+.screen:not([data-active]):not([data-swipe-visible]) .cd-deck-scene.is-inactive * { visibility: hidden !important; }
 .cd-deck-scene.is-static { touch-action: auto; }
 .cd-deck-scene:focus-visible { outline: 2px solid #ffffff; outline-offset: -8px; }
 .cd-deck-motion.has-crop:has(.cd-deck-scene:focus-visible) { outline: 2px solid #ffffff; outline-offset: 4px; border-radius: 18px; }

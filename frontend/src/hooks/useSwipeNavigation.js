@@ -202,6 +202,7 @@ export function useSwipeNavigation(containerRef, { enabled, screenKey, onBack, o
       st.zIndex = ''
       st.visibility = ''
       st.boxShadow = ''
+      el.removeAttribute('data-swipe-visible')
     }
 
     const reset = () => {
@@ -236,6 +237,7 @@ export function useSwipeNavigation(containerRef, { enabled, screenKey, onBack, o
         st.visibility = 'visible'
         st.zIndex = '1'
         st.willChange = 'transform'
+        pan.under.setAttribute('data-swipe-visible', '')
       }
       const shadow = pan.under && !pan.tabSwipe && !document.documentElement.classList.contains('no-gpu')
       pan.screen.style.boxShadow = shadow ? `${-dir * 12}px 0 32px rgba(0, 0, 0, 0.55)` : ''
@@ -559,6 +561,7 @@ export function useSwipeNavigation(containerRef, { enabled, screenKey, onBack, o
           }
           screen.style.willChange = 'transform'
           screen.style.zIndex = '2'
+          screen.setAttribute('data-swipe-visible', '')
         }
         if (pan.tabSwipe && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
           pan.dragAnimations = new Map()
