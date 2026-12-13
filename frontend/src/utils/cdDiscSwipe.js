@@ -1,10 +1,21 @@
 import { counterRotation } from './cdDiscExchange.js'
 
+const SCALE_PROBE_PX = 100
+
 // Borrow the queue's real records while the finger moves the disc plane.
 // The exchange takes over at the same offset after the release.
-export function createCdDiscSwipe(overlay, root) {
+export function createCdDiscSwipe(overlay, root, { alignQueue } = {}) {
   let records = [], offset = 0, velocity = 0, scaleX = 1
   const originalWillChange = overlay.style.willChange
+  const measureScale = (restingX) => {
+    const saved = overlay.style.translate
+    overlay.style.translate = `${restingX}px 0px 2px`
+    const base = overlay.getBoundingClientRect()
+    overlay.style.translate = `${restingX + SCALE_PROBE_PX}px 0px 2px`
+    const shifted = overlay.getBoundingClientRect()
+    overlay.style.translate = saved
+    return Math.abs(shifted.left + shifted.width / 2 - base.left - base.width / 2) / SCALE_PROBE_PX || 1
+  }
   const clear = () => {
     for (const { node, parent, nextSibling, style } of records) {
       node.style.cssText = style
@@ -25,11 +36,7 @@ export function createCdDiscSwipe(overlay, root) {
       // Measure its final projection without changing the visible disc pose.
       const target = overlay.getBoundingClientRect()
       const from = parseFloat(overlay.style.translate) || 0
-      const translate = overlay.style.translate
-      overlay.style.translate = `${from + 1}px 0px 2px`
-      const shifted = overlay.getBoundingClientRect()
-      scaleX = Math.abs(shifted.left + shifted.width / 2 - target.left - target.width / 2) || 1
-      overlay.style.translate = translate
+      if (!scaleX) scaleX = measureScale(from)
       const pitch = incoming.localPitch * target.width / overlay.offsetWidth
       return { element: overlay, from, to: -pitch / scaleX, velocity: velocity / scaleX,
         incomingFrom: incoming.node.style.transform, incomingTo: `translateX(${incoming.localPitch}px)` }
@@ -39,15 +46,13 @@ export function createCdDiscSwipe(overlay, root) {
     update(distance) {
       overlay.style.willChange = 'transform, translate'
       if (!records.length) {
+        const restingTranslate = overlay.style.translate || ''
+        overlay.style.translate = '0px 0px 2px'
         const target = overlay.getBoundingClientRect()
+        if (target.width) alignQueue?.(target)
         // CSS perspective magnifies a plane's translate. Calibrate once so
         // finger pixels and the final installed position use the same space.
-        const restingTranslate = overlay.style.translate || ''
-        const restingX = parseFloat(restingTranslate) || 0
-        overlay.style.translate = `${restingX + 1}px 0px 2px`
-        const shifted = overlay.getBoundingClientRect()
-        scaleX = Math.abs(shifted.left + shifted.width / 2 - target.left - target.width / 2) || 1
-        overlay.style.translate = restingTranslate
+        scaleX = measureScale(0)
         const orientation = counterRotation(overlay)
         for (const record of root.querySelectorAll('[data-queue-record]')) {
           if (Math.abs(Number(record.dataset.queueSlot)) !== 1) continue
@@ -66,6 +71,7 @@ export function createCdDiscSwipe(overlay, root) {
           })
           overlay.append(node)
         }
+        overlay.style.translate = restingTranslate
       }
       offset = distance
       overlay.style.translate = `${distance / scaleX}px 0px 2px`

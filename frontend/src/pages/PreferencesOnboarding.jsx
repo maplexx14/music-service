@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Check, Download, Link2 } from '@/components/icons'
+import { Check, Download, Link2, Upload, X } from '@/components/icons'
 import { useAuthStore } from '../store/authStore'
 import { resolveCoverUrl, handleCoverError } from '../utils/media'
 import defaultCover from '../assets/default-cover.webp'
 import GenreSelect from '../components/GenreSelect'
 import ArtistSelect from '../components/ArtistSelect'
+import TasteAvatar from '../components/TasteAvatar'
 import ImportCollectionPicker, {
   allCollectionKeys,
   selectedTrackCount,
@@ -37,15 +38,23 @@ const STEPS = [
   { title: 'Перенесите свою музыку', hint: 'Вставьте ссылку на профиль, плейлист, альбом или избранное — SoundCloud, Yandex Music, Spotify или Deezer. Перенос пойдёт в фоне, пока вы выбираете жанры и артистов.' },
   { title: 'Что вы любите слушать?', hint: 'Выберите жанры — мы соберём поток под ваш вкус. Это можно изменить в настройках в любой момент.' },
   { title: 'Любимые артисты', hint: 'Подсказки собраны по выбранным жанрам. Нужного нет — найдите поиском.' },
+  { title: 'Оформите профиль', hint: 'Выберите тег и аватар — их можно изменить позже в профиле.' },
 ]
 
 const IMPORT_STEP = 0
 const GENRE_STEP = 1
 const ARTIST_STEP = 2
+const PROFILE_STEP = 3
 
-function PreferencesOnboarding() {
+const TAG_PATTERN = /^[A-Za-z0-9_]{3,32}$/
+const MAX_AVATAR_BYTES = 8 * 1024 * 1024
+const ACCEPTED_AVATAR_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
+
+const normalizeTag = (value) => String(value || '').trim().replace(/^@+/, '')
+
+function PreferencesOnboarding({ replay = false } = {}) {
   const navigate = useNavigate()
-  const { updatePreferences, completeOnboarding } = useAuthStore()
+  const { user, saveProfile, uploadProfileImage, updatePreferences, completeOnboarding } = useAuthStore()
 
   const [step, setStep] = useState(0)
   const [genres, setGenres] = useState([])
@@ -54,6 +63,13 @@ function PreferencesOnboarding() {
   const [detected, setDetected] = useState({ genres: [], artists: [] })
   const [saving, setSaving] = useState(false)
   const [savedPreferences, setSavedPreferences] = useState(null)
+
+  const [tag, setTag] = useState(() => user?.username || '')
+  const [tagEdited, setTagEdited] = useState(false)
+  const [tagError, setTagError] = useState('')
+  const [avatarFile, setAvatarFile] = useState(null)
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState(null)
+  const avatarInputRef = useRef(null)
 
   const [importUrl, setImportUrl] = useState('')
   const [preview, setPreview] = useState(null)
@@ -87,7 +103,56 @@ function PreferencesOnboarding() {
     }
   }, [importsCompleted])
 
-  const finish = () => navigate('/onboarding/player', { replace: true })
+  useEffect(() => {
+    if (!tagEdited && user?.username) {
+      setTag(user.username)
+    }
+  }, [tagEdited, user?.username])
+
+  useEffect(() => {
+    if (!avatarFile) {
+      setAvatarPreviewUrl(null)
+      return undefined
+    }
+    const nextUrl = URL.createObjectURL(avatarFile)
+    setAvatarPreviewUrl(nextUrl)
+    return () => {
+      URL.revokeObjectURL(nextUrl)
+    }
+  }, [avatarFile])
+
+  const finish = () => navigate(replay ? '/settings/diag' : '/onboarding/player', { replace: true })
+
+  /** Сохраняет тег и/или аватар, если юзер изменил их на последнем шаге. */
+  const saveProfileStep = async () => {
+    const nextTag = normalizeTag(tag)
+    const currentTag = normalizeTag(user?.username)
+    if (nextTag && nextTag !== currentTag && !TAG_PATTERN.test(nextTag)) {
+      setTagError('От 3 до 32 символов: латиница, цифры или _')
+      return false
+    }
+    setTagError('')
+
+    if (avatarFile) {
+      const uploadResult = await uploadProfileImage('avatar', avatarFile)
+      if (!uploadResult.success) {
+        toast.error(uploadResult.error)
+        return false
+      }
+      setAvatarFile(null)
+    }
+
+    if (nextTag && nextTag !== currentTag) {
+      const profileResult = await saveProfile({ username: nextTag })
+      if (!profileResult.success) {
+        setTagError(profileResult.error)
+        toast.error(profileResult.error)
+        return false
+      }
+    }
+
+    return true
+  }
 
   /** Сохраняет выбор перед уходом с онбординга. Пустой первый выбор не сохраняем:
    *  PUT со пустыми списками затёр бы предпочтения, если юзер уже что-то
@@ -108,18 +173,21 @@ function PreferencesOnboarding() {
     return true
   }
 
-  const goNext = async () => {
-    if (step < ARTIST_STEP) {
+  const goNext = async (skipProfile = false) => {
+    if (step < PROFILE_STEP) {
       setStep(step + 1)
       return
     }
     setSaving(true)
     try {
+      if (!skipProfile && !await saveProfileStep()) return
       if (!await savePreferences()) return
-      const result = await completeOnboarding()
-      if (!result.success) {
-        toast.error(result.error)
-        return
+      if (!replay) {
+        const result = await completeOnboarding()
+        if (!result.success) {
+          toast.error(result.error)
+          return
+        }
       }
       finish()
     } finally {
@@ -127,8 +195,23 @@ function PreferencesOnboarding() {
     }
   }
 
-  // Пропуск артистов не отменяет уже выбранные жанры.
-  const skipStep = goNext
+  // Пропуск профиля не отменяет выбранные жанры/артистов, но не сохраняет тег/аватар.
+  const skipStep = () => (step === PROFILE_STEP ? goNext(true) : goNext(false))
+
+  const handleAvatarChange = (event) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    if (file.type && !ACCEPTED_AVATAR_TYPES.has(file.type)) {
+      toast.error('Поддерживаются изображения JPG, PNG или WebP')
+      return
+    }
+    if (file.size > MAX_AVATAR_BYTES) {
+      toast.error('Файл больше 8 МБ')
+      return
+    }
+    setAvatarFile(file)
+  }
 
   const handlePreview = async () => {
     const url = importUrl.trim()
@@ -167,19 +250,26 @@ function PreferencesOnboarding() {
 
   const nextLabel = () => {
     if (step === GENRE_STEP) return genres.length ? `Далее (${genres.length})` : 'Далее'
-    if (step === ARTIST_STEP) {
+    if (step === PROFILE_STEP) {
       if (saving) return 'Сохранение...'
-      return 'К проигрывателю'
+      return replay ? 'Готово' : 'К проигрывателю'
     }
     return 'Далее'
   }
 
   const busy = saving || previewing
   const ownImports = importIds.map((id) => imports[id]).filter(Boolean)
+  const existingAvatarUrl = resolveCoverUrl(user?.avatar_url, true)
+  const previewUser = {
+    ...user,
+    username: normalizeTag(tag) || user?.username || '',
+    preferred_genres: genres.length ? genres : user?.preferred_genres,
+  }
+  const shownAvatarUrl = avatarPreviewUrl || existingAvatarUrl
 
   return (
     <div className="onboarding-container">
-      <div className={`onboarding-card ${step !== IMPORT_STEP ? 'wide' : ''}`}>
+      <div className={`onboarding-card ${step === GENRE_STEP || step === ARTIST_STEP ? 'wide' : ''}`}>
         <div className="onboarding-steps" aria-label={`Шаг ${step + 1} из ${STEPS.length}`}>
           {STEPS.map((_, index) => (
             <span
@@ -216,6 +306,86 @@ function PreferencesOnboarding() {
               setExcludedArtists(nextExcluded)
             }}
           />
+        )}
+
+        {step === PROFILE_STEP && (
+          <div className="onboarding-profile">
+            <div className="onboarding-avatar-wrap">
+              <button
+                type="button"
+                className="onboarding-avatar-picker"
+                onClick={() => avatarInputRef.current?.click()}
+                disabled={busy}
+                aria-label="Выбрать аватар"
+              >
+                {shownAvatarUrl ? (
+                  <img
+                    src={shownAvatarUrl}
+                    alt=""
+                    className="onboarding-avatar-img"
+                  />
+                ) : (
+                  <TasteAvatar user={previewUser} className="onboarding-avatar-img" />
+                )}
+                <span className="onboarding-avatar-overlay" aria-hidden="true">
+                  <Upload size={18} />
+                </span>
+              </button>
+              {avatarFile && (
+                <button
+                  type="button"
+                  className="onboarding-avatar-remove"
+                  onClick={() => setAvatarFile(null)}
+                  disabled={busy}
+                  aria-label="Убрать выбранный аватар"
+                >
+                  <X size={14} />
+                </button>
+              )}
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="onboarding-avatar-file"
+                onChange={handleAvatarChange}
+              />
+            </div>
+
+            <div className="onboarding-tag-field">
+              <label htmlFor="onboarding-tag-input" className="onboarding-tag-label">
+                Тег профиля
+              </label>
+              <div className={`onboarding-tag-input ${tagError ? 'has-error' : ''}`}>
+                <span className="onboarding-tag-prefix" aria-hidden="true">@</span>
+                <input
+                  id="onboarding-tag-input"
+                  type="text"
+                  value={tag}
+                  onChange={(e) => {
+                    setTagEdited(true)
+                    setTag(e.target.value.replace(/^@+/, ''))
+                    if (tagError) setTagError('')
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      goNext(false)
+                    }
+                  }}
+                  maxLength={32}
+                  autoComplete="username"
+                  spellCheck={false}
+                  placeholder="your_tag"
+                  disabled={busy}
+                />
+              </div>
+              {tagError ? (
+                <p className="onboarding-tag-error" role="alert">{tagError}</p>
+              ) : (
+                <p className="onboarding-tag-hint">3–32 символа: латиница, цифры или _</p>
+              )}
+            </div>
+          </div>
         )}
 
         {step === IMPORT_STEP && (
@@ -319,7 +489,7 @@ function PreferencesOnboarding() {
           <button
             type="button"
             className="btn btn--primary btn--lg onboarding-save"
-            onClick={goNext}
+            onClick={() => goNext(false)}
             disabled={busy}
           >
             {nextLabel()}

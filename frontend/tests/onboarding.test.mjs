@@ -120,6 +120,7 @@ function browser(server = { user: newUser() }) {
       '../assets/default-cover.webp': { default: '' },
       '../components/GenreSelect': { default: 'genre-select' },
       '../components/ArtistSelect': { default: 'artist-select' },
+      '../components/TasteAvatar': { default: 'taste-avatar' },
       '../components/ImportCollectionPicker': { default: 'import-picker', allCollectionKeys() {}, selectedTrackCount() {} },
       '../store/importStore': { useImportStore: (select) => select({ imports: {}, completed: 0 }), importIsFinal() {}, newImportId() {} },
       '../components/ImportProgressModal': { stageCounter() {} },
@@ -234,6 +235,7 @@ test('skipping every step persists completion and the next browser does not repe
   const page = first.mount()
   await page.skip()
   await page.skip()
+  await page.skip()
   assert.equal(server.user.onboarding_completed, false)
   await page.skip()
   assert.equal(server.user.onboarding_completed, true)
@@ -257,6 +259,7 @@ test('a failed completion stays on the final step and can be retried without cle
   await page.skip()
   await page.skip()
   await page.skip()
+  await page.skip()
   assert.equal(app.navigations.length, 0)
   assert.equal(app.errors.length, 1)
   assert.equal(app.store.getState().user.onboarding_completed, false)
@@ -273,6 +276,7 @@ test('skipping artists saves the chosen genres before explicitly completing onbo
   const page = app.mount()
   await page.skip()
   page.selectGenres(['rock'])
+  await page.skip()
   await page.skip()
   await page.skip()
   assert.deepEqual(server.user.preferred_genres, ['rock'])
@@ -292,12 +296,15 @@ test('a failed completion allows clearing saved genres before retrying the final
   page.selectGenres(['rock'])
   await page.skip()
   await page.skip()
+  await page.skip()
   assert.deepEqual(server.user.preferred_genres, ['rock'])
   assert.equal(app.onboarding.needsOnboarding(app.store.getState().user), true)
   assert.equal(app.navigations.length, 0)
 
   page.back()
+  page.back()
   page.selectGenres([])
+  await page.skip()
   await page.skip()
   delete server.complete
   await page.skip()
@@ -351,6 +358,23 @@ test('only an admin with a finished flow can replay player setup from diagnostic
   assert.equal(app.onboarding.canReplayPlayerSetup({ ...completed, is_admin: true }), true)
   assert.equal(app.onboarding.canReplayPlayerSetup({ ...completed, is_admin: true, onboarding_completed: false }), false)
   assert.equal(app.onboarding.canReplayPlayerSetup({ ...completed, is_admin: true, player_setup_completed: false }), false)
+})
+
+test('only admin user founders can replay music onboarding without calling complete', async () => {
+  const server = { user: newUser({ username: 'founders', is_admin: true, onboarding_completed: true }) }
+  const app = browser(server)
+  assert.equal(app.onboarding.canReplayOnboarding(newUser({ username: 'founders', is_admin: false })), false)
+  assert.equal(app.onboarding.canReplayOnboarding(newUser({ username: 'other', is_admin: true })), false)
+  assert.equal(app.onboarding.canReplayOnboarding(server.user), true)
+
+  await app.store.getState().finalizeLogin('browser')
+  const page = app.mount('PreferencesOnboarding', { replay: true })
+  await page.skip()
+  await page.skip()
+  await page.skip()
+  await page.skip()
+  assert.deepEqual(app.requests, [])
+  assert.deepEqual(app.navigations, ['/settings/diag'])
 })
 
 test('customization follows extraction, reload resumes the stage, completion survives another browser', async () => {

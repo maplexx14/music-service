@@ -103,3 +103,30 @@ test('a slow release or opposite velocity lands without overshooting', () => {
     }
   }
 })
+
+test('catching a disc mid-return aligns queue and measures resting pitch without offset drift', () => {
+  globalThis.getComputedStyle = element => ({ transform: 'none', translate: element.style.translate || '0px' })
+  const alignedTargets = []
+  const overlay = { offsetWidth: 512, style: { translate: '-45px 0px 2px' },
+    getBoundingClientRect: () => ({ left: 200 + (parseFloat(overlay.style.translate) || 0), width: 200 }),
+    append(node) { node.parentElement = this },
+  }
+  const records = [-1, 1].map(slot => {
+    const parent = { insertBefore(node) { node.parentElement = this } }
+    const node = { parentElement: parent, style: { cssText: `slot:${slot}` },
+      querySelector: () => ({}),
+      getBoundingClientRect: () => ({ left: 200 + slot * 240, width: 200 }),
+    }
+    return { dataset: { queueSlot: String(slot), queueRecord: String(slot) }, parent, node,
+      querySelector: () => node.parentElement === parent ? node : null }
+  })
+  const swipe = createCdDiscSwipe(overlay, { querySelectorAll: () => records }, {
+    alignQueue: target => alignedTargets.push(target),
+  })
+  swipe.update(-80)
+  assert.equal(alignedTargets.length, 1)
+  assert.equal(alignedTargets[0].left, 200, 'Queue alignment measures the resting disc center')
+  const expectedPitch = 240 / 200 * 512
+  assert.equal(records[1].node.style.transform, `translateX(${expectedPitch}px)`)
+  assert.equal(overlay.style.translate, '-80px 0px 2px')
+})

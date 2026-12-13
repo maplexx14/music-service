@@ -8,7 +8,7 @@ import { usePlayerStore } from '../store/playerStore'
 import { toast } from '../store/toastStore'
 import { haptic, HAPTIC } from '../utils/haptics'
 import { plural } from '../utils/format'
-import { resolveCoverUrl } from '../utils/media'
+import PlaylistCover from './PlaylistCover'
 import BoltLoader from './BoltLoader'
 import { usePresence } from '../hooks/usePresence'
 import { useSheetDrag } from '../hooks/useSheetDrag'
@@ -302,14 +302,8 @@ function Dialog({ request, leaving, onClose }) {
                       disabled={state === 'adding' || submittingNew}
                       aria-busy={state === 'adding'}
                     >
-                      {playlist.cover_url ? (
-                        <img
-                          className="atp-row-cover"
-                          src={resolveCoverUrl(playlist.cover_url, 'thumb')}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                        />
+                      {playlist.cover_url || playlist.cover_urls?.length > 0 ? (
+                        <PlaylistCover playlist={playlist} className="atp-row-cover" thumb />
                       ) : (
                         <span className="atp-row-cover" aria-hidden="true">
                           <ListMusic size={20} />

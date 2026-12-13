@@ -111,6 +111,28 @@ export function createCdPlaybackMotion({ element, canRun, remaining, frameRate =
     const delay = remaining?.()
     if (Number.isFinite(delay)) timer = schedule(sync, Math.max(20, delay + 1))
   }
+  const alignToRest = (immediate, duration, id) => {
+    if (disposed) return
+    // Sample the displayed transform once before canceling the current pose.
+    const from = (animation || skipAnimation || carouselAnimation || alignment) && !immediate && canAlign() ? readTransform() : null
+    cancelActions()
+    cancelAlignment()
+    if (animation) { animation.pause(); animation.currentTime = 0 }
+    if (from && from !== 'none') {
+      alignmentDuration = duration
+      alignment = element.animate([
+        { transform: from }, { transform: cdPlaybackMotionKeyframes(perspective())[0].transform },
+      ], { duration, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'both' })
+      alignment.id = id
+      const current = alignment
+      alignment.onfinish = () => {
+        if (alignment !== current || disposed) return
+        cancelAlignment()
+        sync()
+      }
+    }
+    sync()
+  }
   return {
     setElement(next) {
       if (!next || next === element) return
@@ -118,6 +140,11 @@ export function createCdPlaybackMotion({ element, canRun, remaining, frameRate =
       element = next
     },
     setEnabled(value) { enabled = Boolean(value); sync() },
+    pausePlayback() {
+      enabled = false
+      if (alignment) sync()
+      else alignToRest(false, 360, 'cd-player-pause-align')
+    },
     sync,
     skip(action) {
       if (disposed || alignment || !canAlign() || !canSkip() || typeof skipTransform !== 'function' || typeof element?.animate !== 'function') return false
@@ -184,27 +211,7 @@ export function createCdPlaybackMotion({ element, canRun, remaining, frameRate =
       else alignment.playbackRate = rate
     },
     reset(immediate = true, duration = 420) {
-      if (disposed) return
-      // Capture once at gesture start. The compositor returns the chassis to
-      // neutral while the existing seek camera turns to its frontal view.
-      const from = (animation || skipAnimation || carouselAnimation || alignment) && !immediate && canAlign() ? readTransform() : null
-      cancelActions()
-      cancelAlignment()
-      if (animation) { animation.pause(); animation.currentTime = 0 }
-      if (from && from !== 'none') {
-        alignmentDuration = duration
-        alignment = element.animate([
-          { transform: from }, { transform: cdPlaybackMotionKeyframes(perspective())[0].transform },
-        ], { duration, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'both' })
-        alignment.id = 'cd-player-seek-align'
-        const current = alignment
-        alignment.onfinish = () => {
-          if (alignment !== current || disposed) return
-          cancelAlignment()
-          sync()
-        }
-      }
-      sync()
+      alignToRest(immediate, duration, 'cd-player-seek-align')
     },
     status() {
       const elapsed = animation?.currentTime || 0

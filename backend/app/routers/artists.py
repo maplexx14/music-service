@@ -308,30 +308,37 @@ async def search_artists(
     """Исполнители по строке поиска — карточки для секции «Исполнители».
 
     Сначала свои (у кого в медиатеке есть треки — их пользователь ищет чаще),
-    затем YouTube Music. Обложка локального артиста — обложка его самого
-    слушаемого трека: отдельной картинки артиста в БД нет.
+    затем YouTube Music. Для карточки стараемся брать реальное фото со
+    страницы артиста (YouTube Music), а обложка самого слушаемого трека
+    остаётся только запасным вариантом.
     """
     term = q.strip()
 
     # Берём верхушку по прослушиваниям и группируем в Python: нужен не только
-    # список имён, но и обложка, а тянуть её отдельным запросом на каждого
-    # артиста — лишние round-trip'ы на каждое нажатие клавиши в поиске.
+    # список имён, но и запасная обложка, а тянуть её отдельным запросом на
+    # каждого артиста — лишние round-trip'ы на каждое нажатие клавиши в поиске.
     #
     # Кроме вхождения подстрокой берём и написания из другого алфавита: на
     # запрос «Земфира» пометка «в медиатеке» должна появиться и тогда, когда
     # треки лежат под именем «Zemfira». Для куска слова («зем») список
     # написаний пуст — там работает один ilike.
-    # Вся локальная часть — sync SQLAlchemy, уходит в тредпул одним куском
-    # (второй query зависит от spellings, параллелить внутри нет смысла):
-    # в event loop блокировала бы поиск по каждому нажатию клавиши.
-    rows = await asyncio.to_thread(_search_local_artists, db, term)
+    # Локальную часть (sync SQLAlchemy в тредпуле) и поиск карточек YouTube
+    # Music запускаем параллельно: локальным артистам всё равно нужно реальное
+    # фото со страницы артиста.
+    rows, yt_cards = await asyncio.gather(
+        asyncio.to_thread(_search_local_artists, db, term),
+        ytdlp.search_ytmusic_artist_cards(term, limit=limit),
+    )
 
     out: List[ArtistSummary] = []
     # Ключ карточки — translit_key, а не имя: «Земфира» из медиатеки и
     # «Zemfira» из YouTube Music это один артист, и двумя карточками на один
     # и тот же каталог выдача выглядит сломанной.
     by_key: dict = {}
+    has_artist_photo: set[str] = set()
     for track in rows:
+        if len(out) >= limit:
+            break
         for part in split_artists(track.artist):
             # Часть склеенной строки, не совпавшая с запросом, — чужой артист
             # из коллаборации: в выдаче по «Nirvana» ему не место.
@@ -344,24 +351,41 @@ async def search_artists(
             by_key[key] = card
             out.append(card)
             if len(out) >= limit:
-                return out
+                break
 
-    for card in await ytdlp.search_ytmusic_artist_cards(term, limit=limit):
+    for card in yt_cards:
         key = translit_key(card["name"])
         known = by_key.get(key)
         if known is not None:
             # Тот же артист под другим написанием. Имя берём отсюда: у
             # YouTube Music оно каноническое, а в медиатеке лежит то, как
-            # артиста назвал источник импорта. Пометку «в медиатеке» и уже
-            # найденную обложку сохраняем — карточка та же, сменилась подпись.
+            # артиста назвал источник импорта. Пометку «в медиатеке» сохраняем,
+            # а фото артиста предпочитаем обложке трека.
             known.name = card["name"]
-            known.cover_url = known.cover_url or card.get("cover_url")
+            if card.get("cover_url"):
+                known.cover_url = card["cover_url"]
+                has_artist_photo.add(key)
+            continue
+        if len(out) >= limit:
             continue
         summary = ArtistSummary(name=card["name"], cover_url=card.get("cover_url"))
         by_key[key] = summary
         out.append(summary)
-        if len(out) >= limit:
-            break
+        if card.get("cover_url"):
+            has_artist_photo.add(key)
+
+    missing = [
+        card
+        for card in out
+        if card.in_library and translit_key(card.name) not in has_artist_photo
+    ]
+    if missing:
+        photos = await asyncio.gather(
+            *(ytdlp.ytmusic_artist_cover(card.name) for card in missing)
+        )
+        for card, photo in zip(missing, photos):
+            if photo:
+                card.cover_url = photo
 
     return out
 

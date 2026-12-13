@@ -38,8 +38,10 @@ function controlAt(target) {
 
 function animateControl(control) {
   if (!control) return
+  const boltOnly = control.closest('[data-icon-motion="bolt"]')
   for (const icon of control.querySelectorAll('[data-lucide-animated]')) {
     // A track row can contain several independent buttons.
+    if (boltOnly && !icon.hasAttribute('data-bolt-icon')) continue
     if (icon.closest(CONTROLS) === control && !icon.classList.contains('lucide-loader-2')) animateIcon(icon)
   }
 }

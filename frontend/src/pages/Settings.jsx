@@ -1,6 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { Sparkles, Disc3, Mic2, SlidersHorizontal, Shield, Bug, ChevronRight, LayoutDashboard, LogOut, MessageCircle } from '@/components/icons'
+import {
+  Bug,
+  ChevronRight,
+  Disc3,
+  Flow,
+  LayoutDashboard,
+  LogOut,
+  MessageCircle,
+  Mic2,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  UserRound,
+} from '@/components/icons'
 import { useWaveSettingsStore } from '../store/waveSettingsStore'
 import { useUiSettingsStore } from '../store/uiSettingsStore'
 import { useAuthStore } from '../store/authStore'
@@ -8,7 +21,6 @@ import { toast } from '../store/toastStore'
 import GenreSelect from '../components/GenreSelect'
 import ArtistSelect from '../components/ArtistSelect'
 import api from '../services/api'
-import EmailChangeSettings from '../components/EmailChangeSettings'
 import TrustedDevices from '../components/TrustedDevices'
 import PushSettings from '../components/PushSettings'
 import AndroidDownload from '../components/AndroidDownload'
@@ -16,11 +28,12 @@ import { canConfigureAndroidBackgroundPlayback, openAndroidBackgroundPlaybackSet
 import ContactDeveloper from '../components/ContactDeveloper'
 import RateService from '../components/RateService'
 import TasteAvatar from '../components/TasteAvatar'
-import HeroHearts from '../components/HeroHearts'
+import { resolveCoverUrl } from '../utils/media'
 import CdPlayerAppearance from '../components/CdPlayerAppearance'
 import { useCompactLayout } from '../hooks/useMediaQuery'
 import { formatDiag, clearDiag } from '../utils/playerDiag'
 import { clearPlayerSetupStage } from '../services/playerSetup'
+import { canReplayOnboarding } from '../services/onboarding'
 import {
   clearFrameMeter,
   formatFrameMeter,
@@ -45,15 +58,16 @@ const QUALITY_OPTIONS = [
 // приложение, мой аккаунт, написать нам. Раньше их было десять, и пункт из
 // одного тумблера соседствовал с пунктом на экран артистов.
 const SECTIONS = [
-  { id: 'taste', label: 'Мой вкус', hint: 'Жанры и артисты', icon: Disc3 },
-  { id: 'wave', label: 'Поток', hint: 'Что и как играет в волне', icon: Sparkles },
-  { id: 'app', label: 'Приложение', hint: 'Звук, вид, уведомления', icon: SlidersHorizontal },
-  { id: 'account', label: 'Аккаунт', hint: 'Почта, вход, устройства', icon: Shield },
-  { id: 'feedback', label: 'Обратная связь', hint: 'Оценка и сообщение', icon: MessageCircle },
+  { id: 'profile', label: 'Моя страница', icon: UserRound },
+  { id: 'taste', label: 'Мой вкус', icon: Sparkles },
+  { id: 'wave', label: 'Поток', icon: Flow },
+  { id: 'app', label: 'Приложение', icon: Settings2 },
+  { id: 'account', label: 'Аккаунт', icon: ShieldCheck },
+  { id: 'feedback', label: 'Обратная связь', icon: MessageCircle },
   // Диагностика плеера — отладочный инструмент, обычному пользователю не
   // нужен: лог событий воспроизведения имеет смысл только при разборе багов,
   // о которых сообщили админам.
-  { id: 'diag', label: 'Диагностика', hint: 'Журнал плеера', icon: Bug, adminOnly: true },
+  { id: 'diag', label: 'Диагностика', icon: Bug, adminOnly: true },
 ]
 
 // Прежние разделы → новые. Ссылки на них живут в закладках, в уведомлениях и
@@ -127,6 +141,37 @@ function sameTuning(a, b) {
 const sameList = (a = [], b = []) =>
   a.length === b.length && a.every((item, i) => item === b[i])
 
+function SettingsFrame({ profile, title, children }) {
+  return (
+    <div className={`page-container settings-page${profile ? ' settings-page--profile' : ''}`}>
+      {profile}
+      <div className="settings-sheet">
+        {title && (
+          <header className="settings-header">
+            <h1>{title}</h1>
+          </header>
+        )}
+        {children}
+      </div>
+    </div>
+  )
+}
+
+function SettingsToggleRow({ label, hint, checked, onChange }) {
+  return (
+    <div className="settings-row">
+      <div>
+        <div className="settings-label">{label}</div>
+        {hint && <div className="settings-hint">{hint}</div>}
+      </div>
+      <label className="settings-toggle">
+        <input type="checkbox" role="switch" checked={checked} onChange={onChange} aria-label={label} />
+        <span className="settings-toggle-slider" />
+      </label>
+    </div>
+  )
+}
+
 function Settings({ guest = false } = {}) {
   const navigate = useNavigate()
   const { color, animate, waveGif, setColor, setAnimation, setWaveGif } = useWaveSettingsStore()
@@ -138,6 +183,8 @@ function Settings({ guest = false } = {}) {
     setStreamQuality,
     rememberPlayer,
     toggleRememberPlayer,
+    autoDownload,
+    toggleAutoDownload,
     brushIcons,
     toggleBrushIcons,
     vinylDisc: cdDisc,
@@ -204,7 +251,8 @@ function Settings({ guest = false } = {}) {
   const isMobile = useCompactLayout()
   const sections = SECTIONS.filter((item) => !item.adminOnly || user?.is_admin)
   const requested = sections.find((item) => item.id === sectionParam)
-  const active = requested ?? (isMobile ? null : sections[0])
+  const defaultSection = sections.find((item) => item.id !== 'profile') || sections[0]
+  const active = requested ?? (isMobile ? null : defaultSection)
 
   // Предпочтения живут здесь, а не в разделе: маршрут один (/settings/:section?).
   // На компьютере разделы переключаются в этом же экране; на телефоне меню и
@@ -344,6 +392,10 @@ function Settings({ guest = false } = {}) {
     return <Navigate to={`/settings/${LEGACY_SECTIONS[sectionParam]}`} replace />
   }
 
+  if (sectionParam === 'profile' && user?.username) {
+    return <Navigate to={`/u/${encodeURIComponent(user.username)}`} replace />
+  }
+
   // Неизвестный раздел (опечатка в ссылке, «Диагностика» без прав) — в меню.
   // Пока профиль не загружен, права неизвестны: не уводим раньше времени.
   if (sectionParam && !requested && user) {
@@ -360,91 +412,85 @@ function Settings({ guest = false } = {}) {
     window.location.href = '/login'
   }
 
-  // Профиль — на том же небе с сердцами, что и поток на главной: настройки
-  // начинаются с фирменного экрана, а не с серой строки.
-  const profileCard = user && (
-    <div className="settings-profile">
-      <HeroHearts />
+  const profileBannerUrl = resolveCoverUrl(user?.banner_url, true)
+  const profileHeader = user && (
+    <header
+      className={`settings-profile${profileBannerUrl ? ' has-banner' : ''}`}
+      style={profileBannerUrl ? { backgroundImage: `url(${profileBannerUrl})` } : undefined}
+    >
       <TasteAvatar user={user} className="settings-profile-avatar" />
       <div className="settings-profile-text">
         <div className="settings-profile-name">{user.full_name || user.username}</div>
-        {user.email && <div className="settings-profile-email">{user.email}</div>}
+        {user.username && <div className="settings-profile-tag">@{user.username}</div>}
       </div>
-    </div>
+    </header>
   )
 
   const menu = (
-    <nav className="settings-menu" aria-label="Разделы настроек">
-      {profileCard}
-      <ul>
-        {sections.map(({ id, label, hint, icon: Icon }) => {
-          const current = active?.id === id
-          return (
-            <li key={id}>
-              <Link
-                to={`/settings/${id}`}
-                // На компьютере переключение разделов не копит историю:
-                // «Назад» уводит со страницы. На телефоне раздел — экран, и
-                // «Назад» возвращает в меню.
-                replace={!isMobile}
-                className={`settings-menu-item${current ? ' active' : ''}`}
-                aria-current={current ? 'page' : undefined}
-              >
-                <span className="settings-menu-icon" aria-hidden="true">
-                  <Icon size={18} />
-                </span>
-                <span className="settings-menu-text">
+    <div className="settings-menu">
+      <nav aria-label="Разделы настроек">
+        <h2 className="settings-menu-heading">Разделы</h2>
+        <ul>
+          {sections.map(({ id, label, icon: Icon }) => {
+            const current = active?.id === id
+            return (
+              <li key={id}>
+                <Link
+                  to={id === 'profile' && user?.username ? `/u/${encodeURIComponent(user.username)}` : `/settings/${id}`}
+                  replace={!isMobile && id !== 'profile'}
+                  className={`settings-menu-item${current ? ' active' : ''}`}
+                  aria-current={current ? 'page' : undefined}
+                >
                   <span className="settings-menu-label">
-                    {label}
+                    <Icon size={19} className="settings-menu-icon" />
+                    <span className="settings-menu-text">{label}</span>
+                    {id === 'profile' && <span className="settings-menu-beta">бета</span>}
                   </span>
-                  <span className="settings-menu-hint">{hint}</span>
-                </span>
-                <ChevronRight className="settings-menu-chevron" size={18} aria-hidden="true" />
-              </Link>
-            </li>
-          )
-        })}
-      </ul>
+                  <ChevronRight className="settings-menu-chevron" size={16} aria-hidden="true" />
+                </Link>
+              </li>
+            )
+          })}
+        </ul>
+      </nav>
 
-      {/* Действия с аккаунтом — отдельной группой: это не разделы настроек,
-          а переходы и выход. */}
+      <div className="settings-menu-group">
+        <h2 className="settings-menu-heading">Быстрые настройки</h2>
+        <SettingsToggleRow label="Запоминать плеер" checked={rememberPlayer} onChange={toggleRememberPlayer} />
+        <SettingsToggleRow label="Автоскачивание" checked={autoDownload} onChange={toggleAutoDownload} />
+        <SettingsToggleRow label="Облегчённый режим" checked={liteMode} onChange={toggleLiteMode} />
+      </div>
+
       <ul className="settings-menu-group">
         {user?.is_admin && (
           <li>
             <Link to="/admin" className="settings-menu-item">
-              <span className="settings-menu-icon" aria-hidden="true">
-                <LayoutDashboard size={18} />
+              <span className="settings-menu-label">
+                <LayoutDashboard size={19} className="settings-menu-icon" />
+                <span>Админ-панель</span>
               </span>
-              <span className="settings-menu-text">
-                <span className="settings-menu-label">Админ-панель</span>
-              </span>
-              <ChevronRight className="settings-menu-chevron" size={18} aria-hidden="true" />
+              <ChevronRight className="settings-menu-chevron" size={16} aria-hidden="true" />
             </Link>
           </li>
         )}
         <li>
           <button type="button" className="settings-menu-item settings-menu-danger" onClick={handleLogout}>
-            <span className="settings-menu-icon" aria-hidden="true">
-              <LogOut size={18} />
-            </span>
-            <span className="settings-menu-text">
-              <span className="settings-menu-label">Выйти</span>
+            <span className="settings-menu-label">
+              <LogOut size={19} className="settings-menu-icon" />
+              <span>Выйти</span>
             </span>
           </button>
         </li>
       </ul>
-    </nav>
+    </div>
   )
 
   // Телефон, корень: только меню.
   if (!active || guest) {
     return (
-      <div className="page-container settings-page">
-        <div className="settings-header">
-          <h1>Настройки</h1>
-        </div>
+      <SettingsFrame profile={profileHeader}>
         {menu}
-      </div>
+      </SettingsFrame>
     )
   }
 
@@ -456,13 +502,7 @@ function Settings({ guest = false } = {}) {
   })
 
   return (
-    <div className="page-container settings-page">
-      <div className="settings-header">
-        {/* На телефоне заголовок экрана — название раздела: «Настройки» уже
-            остались в меню позади. */}
-        <h1>{isMobile ? active.label : 'Настройки'}</h1>
-      </div>
-
+    <SettingsFrame profile={isMobile ? null : profileHeader} title={isMobile ? active.label : undefined}>
       {/* Жанры и артисты — плитки и сетка фото: им нужна вся ширина, а не
           колонка в 600px, как у разделов с формами. */}
       <div className={`settings-layout${activeTab === 'taste' ? ' wide' : ''}`}>
@@ -654,84 +694,44 @@ function Settings({ guest = false } = {}) {
                   </div>
                 </div>
 
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-label">Запоминать плеер</div>
-                    <div className="settings-hint">
-                      Продолжать с того же места при открытии. Очередь хранится 48 часов.
-                    </div>
-                  </div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={rememberPlayer}
-                      onChange={toggleRememberPlayer}
-                      aria-label="Запоминать плеер"
-                    />
-                    <span className="settings-toggle-slider" />
-                  </label>
-                </div>
+                <SettingsToggleRow
+                  label="Запоминать плеер"
+                  hint="Продолжать с того же места при открытии. Очередь хранится 48 часов."
+                  checked={rememberPlayer}
+                  onChange={toggleRememberPlayer}
+                />
+                <SettingsToggleRow
+                  label="Автоскачивание треков"
+                  hint="Прослушанные треки автоматически сохраняются на устройство для прослушивания без интернета."
+                  checked={autoDownload}
+                  onChange={toggleAutoDownload}
+                />
               </div>
 
               <div className="settings-card">
                 <div className="settings-section-title">Оформление</div>
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-label">Облегчённый режим</div>
-                    <div className="settings-hint">
-                      {liteModeAuto && liteMode
-                        ? 'Включён автоматически: аппаратное ускорение недоступно. Можно отключить вручную'
-                        : liteModeAuto
-                          ? 'Аппаратное ускорение недоступно, но режим отключён вручную'
-                          : 'Отключает тяжёлые анимации и фоновые эффекты, снижая нагрузку на процессор'}
-                    </div>
-                  </div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={liteMode}
-                      onChange={toggleLiteMode}
-                      aria-label="Облегчённый режим"
-                    />
-                    <span className="settings-toggle-slider" />
-                  </label>
-                </div>
-
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-label">Иконки кистью</div>
-                    <div className="settings-hint">
-                      Иконки нарисованы мазками, как сердце на логотипе
-                    </div>
-                  </div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={brushIcons}
-                      onChange={toggleBrushIcons}
-                      aria-label="Иконки кистью"
-                    />
-                    <span className="settings-toggle-slider" />
-                  </label>
-                </div>
-
-                <div className="settings-row">
-                  <div>
-                    <div className="settings-label">Компакт-диски</div>
-                    <div className="settings-hint">
-                      Обложки треков на CD с прозрачным центром и радужными бликами
-                    </div>
-                  </div>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={cdDisc}
-                      onChange={toggleCdDisc}
-                      aria-label="Компакт-диски"
-                    />
-                    <span className="settings-toggle-slider" />
-                  </label>
-                </div>
+                <SettingsToggleRow
+                  label="Облегчённый режим"
+                  hint={liteModeAuto && liteMode
+                    ? 'Включён автоматически: аппаратное ускорение недоступно. Можно отключить вручную'
+                    : liteModeAuto
+                      ? 'Аппаратное ускорение недоступно, но режим отключён вручную'
+                      : 'Отключает тяжёлые анимации и фоновые эффекты, снижая нагрузку на процессор'}
+                  checked={liteMode}
+                  onChange={toggleLiteMode}
+                />
+                <SettingsToggleRow
+                  label="Иконки кистью"
+                  hint="Иконки нарисованы мазками, как сердце на логотипе"
+                  checked={brushIcons}
+                  onChange={toggleBrushIcons}
+                />
+                <SettingsToggleRow
+                  label="Компакт-диски"
+                  hint="Обложки треков на CD с прозрачным центром и радужными бликами"
+                  checked={cdDisc}
+                  onChange={toggleCdDisc}
+                />
 
                 <div className="settings-row">
                   <div className="settings-label">GIF вместо текста</div>
@@ -766,10 +766,6 @@ function Settings({ guest = false } = {}) {
 
           {activeTab === 'account' && (
             <div {...panelProps('account')}>
-              {/* Почта первой: на неё завязан второй фактор. Дальше сам
-                  фактор, потом устройства — доверенное устройство как раз то,
-                  что второй фактор позволяет пропускать при входе. */}
-              <EmailChangeSettings />
               <TrustedDevices />
             </div>
           )}
@@ -783,6 +779,24 @@ function Settings({ guest = false } = {}) {
 
           {activeTab === 'diag' && (
             <div {...panelProps('diag')}>
+              {canReplayOnboarding(accountUser) && (
+                <div className="settings-card">
+                  <div className="settings-section-title">Онбординг</div>
+                  <p className="settings-hint settings-section-hint">
+                    Тестовый повтор онбординга (импорт, жанры, артисты, тег и аватар).
+                    Статус завершения в аккаунте не сбрасывается.
+                  </p>
+                  <div className="settings-prefs-actions">
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm settings-save-btn"
+                      onClick={() => navigate('/onboarding?replay=1')}
+                    >
+                      Пройти онбординг заново
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="settings-card">
                 <div className="settings-section-title">Получение проигрывателя</div>
                 <p className="settings-hint settings-section-hint">
@@ -863,7 +877,7 @@ function Settings({ guest = false } = {}) {
           )}
         </div>
       </div>
-    </div>
+    </SettingsFrame>
   )
 }
 

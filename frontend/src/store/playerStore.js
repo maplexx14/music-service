@@ -320,6 +320,7 @@ function capturePlayContext(source, track, context = {}) {
     kind: context.kind || source || null,
     path: context.path ?? (typeof window !== 'undefined' ? window.location.pathname : null),
     title: context.title ?? (source === 'album' ? track?.album || null : null),
+    ...(context.playlistId ? { playlistId: context.playlistId } : {}),
     ...(context.offline ? { offline: true } : {}),
   }
 }

@@ -4,6 +4,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Request
@@ -172,7 +173,7 @@ async def _match_track(request: Request, item: dict) -> Optional[ExternalTrackRe
     wanted = yandex_music._track_from_web(item)
     if wanted is None or ytdlp._ytmusic is None:
         return None
-    key = f"artist_releases:yandex_track:v1:{wanted.id}"
+    key = f"artist_releases:yandex_track:v2:{wanted.id}"
     cached = await get_cache_async(key)
     if cached is not None:
         return ExternalTrackResponse(**cached["track"]) if cached.get("track") else None
@@ -216,7 +217,8 @@ async def _match_track(request: Request, item: dict) -> Optional[ExternalTrackRe
             "title": wanted.title, "artist": wanted.artist, "album": wanted.album,
             "cover_url": wanted.cover_url or candidate.cover_url,
             "is_explicit": item.get("contentWarning") == "explicit",
-            "stream_url": "",
+            # Cache the SoundCloud token without binding it to this request's host.
+            "stream_url": urlsplit(candidate.stream_url).path if candidate.source == "soundcloud" else "",
         })
     await set_cache_async(key, {"track": candidate.model_dump() if candidate else None},
                           expire=6 * 3600 if candidate else _MISS_TTL)
@@ -242,8 +244,10 @@ async def yandex_album(request: Request, album_id: str) -> Optional[ExternalAlbu
     tracks = [track for track in results if track]
     base_url = str(request.base_url).rstrip("/")
     for track in tracks:
-        path = "soundcloud" if track.source == "soundcloud" else "ytdlp"
-        track.stream_url = f"{base_url}/api/{path}/stream/{track.external_id}"
+        if track.source == "soundcloud":
+            track.stream_url = f"{base_url}{track.stream_url}"
+        else:
+            track.stream_url = f"{base_url}/api/ytdlp/stream/{track.external_id}"
     return ExternalAlbumDetail(album=album, tracks=tracks)
 
 

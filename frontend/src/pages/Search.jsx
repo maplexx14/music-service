@@ -10,6 +10,7 @@ import Spinner from '../components/Spinner'
 import ArtistLink from '../components/ArtistLink'
 import Carousel from '../components/Carousel'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
+import PlaylistCover from '../components/PlaylistCover'
 import defaultCover from '../assets/default-cover.webp'
 import { resolveCoverUrl, handleCoverError } from '../utils/media'
 import { artistPath } from '../utils/artists'
@@ -742,14 +743,7 @@ function Search({ guest = false } = {}) {
                     className="playlist-card"
                     onClick={() => navigate(playlist.page_url || `/playlists/${playlist.id}`)}
                   >
-                    <img
-                      src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-                      alt={playlist.name}
-                      className="playlist-cover"
-                      loading="lazy"
-                      decoding="async"
-                      onError={handleCoverError}
-                    />
+                    <PlaylistCover playlist={playlist} className="playlist-cover" alt={playlist.name} />
                     <div className="playlist-info">
                       <div className="playlist-name" title={playlist.name}>{playlist.name}</div>
                       {playlist.description && (

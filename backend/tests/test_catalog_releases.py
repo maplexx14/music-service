@@ -193,19 +193,36 @@ def test_short_artist_name_does_not_match_a_substring(monkeypatch):
     assert asyncio.run(releases._match_track(request(), song_item(artists=[{"name": "ST"}]))) is None
 
 
-def test_soundcloud_recording_keeps_its_stream_endpoint(monkeypatch):
+def test_soundcloud_recording_keeps_its_stream_endpoint(monkeypatch, offline):
+    token = releases.soundcloud._encode_token("123", "https://soundcloud.com/artist/sokoly")
+
     async def sc(*_a, **_kw):
-        return [track("Соколы", "soundcloud", "123")]
+        candidate = track("Соколы", "soundcloud", "123")
+        candidate.stream_url = f"https://one.example/api/soundcloud/stream/{token}"
+        return [candidate]
 
     async def api(*_a, **_kw):
         return album_item(volumes=[[song_item()]])
 
     monkeypatch.setattr(releases.soundcloud, "search_soundcloud", sc)
     monkeypatch.setattr(releases.yandex_music, "_api", api)
+    # The old cache discarded the permalink and must not be reused.
+    values, _ = offline
+    values["artist_releases:yandex_track:v1:158024650"] = {
+        "track": track("Соколы", "soundcloud", "123").model_dump(),
+    }
     detail = asyncio.run(releases.yandex_album(request("one.example"), "44853444"))
-    assert detail.tracks[0].stream_url == "https://one.example/api/soundcloud/stream/123"
+    assert detail.tracks[0].stream_url == f"https://one.example/api/soundcloud/stream/{token}"
+
+    async def unexpected_search(*_a, **_kw):
+        raise AssertionError("The cached SoundCloud token should be reused")
+
+    monkeypatch.setattr(releases.soundcloud, "search_soundcloud", unexpected_search)
     cached = asyncio.run(releases.yandex_album(request("two.example"), "44853444"))
-    assert cached.tracks[0].stream_url == "https://two.example/api/soundcloud/stream/123"
+    assert cached.tracks[0].stream_url == f"https://two.example/api/soundcloud/stream/{token}"
+    assert releases.soundcloud._decode_token(cached.tracks[0].stream_url.rsplit("/", 1)[1]) == (
+        "123", "https://soundcloud.com/artist/sokoly",
+    )
 
 
 def test_artist_page_includes_new_single_and_its_playable_track(client, monkeypatch, member_headers):

@@ -6,13 +6,14 @@ const identity = track => track && `${track.source || 'local'}:${track.external_
 // queue toward the latest selection, reusing its real adjacent records.
 export function createCdDiscNavigation({ initial, move, apply, expedite = () => {},
   schedule = callback => requestAnimationFrame(callback), cancel = id => cancelAnimationFrame(id) }) {
-  let visible = initial, desired = initial, moving = false, frame = null, disposed = false, version = 0, urgent = false
+  let visible = initial, desired = initial, moving = false, frame = null, disposed = false, version = 0, urgent = false, retries = 0
   const drain = () => {
     frame = null
     if (disposed || moving) return
     if (identity(visible.currentTrack) === identity(desired.currentTrack)) {
       visible = desired
       urgent = false
+      retries = 0
       apply(visible)
       return
     }
@@ -38,12 +39,14 @@ export function createCdDiscNavigation({ initial, move, apply, expedite = () => 
       apply(visible)
       // React places the next neighboring record before we read its position.
       frame = schedule(drain)
-    })
+    }, retries)
     if (started === false && moving && currentVersion === version) {
       moving = false
+      retries++
       frame = schedule(drain)
       return
     }
+    retries = 0
     if (urgent && moving) expedite()
   }
   return {
@@ -64,6 +67,7 @@ export function createCdDiscNavigation({ initial, move, apply, expedite = () => 
       frame = null
       moving = false
       urgent = false
+      retries = 0
       visible = desired = next
       apply(next)
     },

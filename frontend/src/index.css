@@ -171,18 +171,24 @@
      пока WOFF2 ещё не загрузился. */
   --font-text: 'Arimo', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --font-display: var(--font-text);
-  /* Service palette: приглушённый фиолетовый — интерактив; зелёный — только успех.
-     Два оттенка: светлый для текста и иконок на чёрном (контраст ~11:1),
-     тёмный для заливок — пилюль, активных кнопок (белый текст ~8:1). */
-  --brand-accent: #c4b0f0;
-  --brand-accent-hover: #d6c6f5;
-  --brand-accent-active: #a98be6;
-  --brand-accent-text: #dccbf7;
-  --brand-accent-fill: #5b3a9e;
-  --brand-accent-fill-hover: #6b4ab4;
-  --brand-accent-fill-active: #4b2c86;
-  --brand-accent-soft: rgba(196, 176, 240, 0.14);
-  --brand-accent-soft-strong: rgba(196, 176, 240, 0.22);
+  /* Палитра логотипа. Коралловый используется в активных элементах,
+     синий и мятный дополняют его в подсветке и градиентах. */
+  --brand-blue-rgb: 139, 167, 245;
+  --brand-mint-rgb: 145, 217, 194;
+  --brand-coral-rgb: 255, 191, 180;
+  --brand-gradient: linear-gradient(
+    90deg,
+    rgb(var(--brand-blue-rgb)) 0%,
+    rgb(var(--brand-mint-rgb)) 52%,
+    rgb(var(--brand-coral-rgb)) 100%
+  );
+  --brand-accent: rgb(var(--brand-coral-rgb));
+  --brand-accent-hover: #ffd1c9;
+  --brand-accent-active: #e9a69c;
+  --brand-accent-text: #ffdad3;
+  --brand-accent-fill: #693f47;
+  --brand-accent-soft: rgba(var(--brand-coral-rgb), 0.14);
+  --brand-accent-soft-strong: rgba(var(--brand-coral-rgb), 0.22);
   /* Промо-ролик: фиолетовый градиент, розовая жёсткая тень, глитч
      циан/розовый у заголовков. Применение — styles/promo.css. */
   --promo-violet-deep: #2f086d;
@@ -198,6 +204,7 @@
   --status-success-border: rgba(74, 222, 128, 0.3);
   /* Один красный на весь сервис: ошибки, удаление, дизлайк. */
   --status-danger: #ff5c63;
+  --text-danger-inverse: #9c2e36;
   --status-danger-soft: rgba(255, 92, 99, 0.14);
   --status-warning: #e8b44c;
   --status-warning-soft: rgba(232, 180, 76, 0.14);
@@ -205,6 +212,11 @@
      поля и hover → активное. Нейтральные, без оттенка: обложки дают цвет. */
   --bg-app: #121212;
   --bg-app-mobile: #050505;
+  --liked-cover-background:
+    linear-gradient(180deg, transparent 57%, rgb(16 16 16 / 27%) 69%, rgb(16 16 16 / 50%) 85%, #101010),
+    radial-gradient(ellipse 64% 22% at 27% 97%, #ffcfc8 4%, transparent),
+    radial-gradient(ellipse 50% 13% at 25% 77%, rgb(146 225 196 / 74%), transparent),
+    linear-gradient(184deg, #101010 0%, #1c1c1b 52%, #242e51 59%, #4666b8 68%, #89cbbb 78%, #f3aaa0 87%, #ffc1b8 100%);
   --surface-1: #1c1c1e;
   --surface-2: #2c2c2e;
   --surface-3: #3a3a3c;
@@ -225,8 +237,14 @@
   /* Тени для приподнятых поверхностей (меню, диалоги, тосты). */
   --shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.06),
     0 8px 24px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
-  --shadow-dialog: 0 0 0 1px rgba(255, 255, 255, 0.06),
-    0 24px 64px rgba(0, 0, 0, 0.6), 0 4px 12px rgba(0, 0, 0, 0.35);
+  --dialog-backdrop: rgba(5, 5, 8, 0.72);
+  --dialog-surface: rgba(22, 22, 26, 0.96);
+  --dialog-border: rgba(255, 255, 255, 0.09);
+  --dialog-radius: 22px;
+  --dialog-sheet-radius: 24px 24px 0 0;
+  --shadow-dialog: 0 0 0 1px var(--dialog-border),
+    0 28px 80px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
   /* Жёсткая тень-сдвиг из промо: чернильная ступень, под ней розовая. */
   --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.1), 6px 6px 0 var(--promo-ink),
     9px 9px 0 var(--promo-pink);
@@ -235,6 +253,10 @@
   --image-outline: 1px solid rgba(255, 255, 255, 0.1);
   /* Нажатие: одно значение на весь сервис. */
   --press-scale: 0.96;
+  /* Заливки кнопок. */
+  --button-fill-light-hover: #ededed;
+  --button-fill-light-active: #d9d9d9;
+  --button-fill-selected: #3a3a3a;
   /* Высоты контролов. */
   --control-h-sm: 32px;
   --control-h-md: 40px;
@@ -395,6 +417,33 @@ a[href],
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background-color: rgba(28, 28, 30, .92);
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .player-track-menu,
+  .mobile-nav,
+  .mobile-player,
+  .flow-start-button,
+  .wave-settings-link,
+  .tg-profile-cover-action {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .player-track-menu {
+    background-color: rgba(26, 23, 32, 0.96);
+  }
+
+  .mobile-nav,
+  .mobile-player {
+    background-color: rgba(28, 28, 30, 0.92);
+  }
+
+  .flow-start-button,
+  .wave-settings-link,
+  .tg-profile-cover-action {
+    background-color: rgba(16, 16, 20, 0.78);
   }
 }
 

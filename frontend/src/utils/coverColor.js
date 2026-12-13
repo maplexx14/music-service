@@ -299,8 +299,5 @@ export function paletteFromPixels(data) {
   return neutralPalette(stats, soft)
 }
 
-// Палитра по умолчанию — для трека без обложки и на время разбора. Это тот же
-// фиолетовый, что и прежний фон hero, сведённый к тем же пределам светлоты, что
-// и палитры из обложек (см. MID_LIGHTNESS/LIGHT_LIGHTNESS/DARK_LIGHTNESS), —
-// иначе фон мигал бы на дефолт другим по светлоте.
-export const DEFAULT_HERO_COLORS = ['#8a6fc4', '#5b3a9e', '#2a1a4f']
+// Резервная палитра потока согласована по светлоте с палитрами из обложек.
+export const DEFAULT_HERO_COLORS = ['#7293cf', '#436093', '#222b3e']

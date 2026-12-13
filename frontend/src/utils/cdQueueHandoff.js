@@ -34,6 +34,19 @@ export function settleCdQueueRecord(node, slot) {
   delete node.dataset.cdQueueOriginalTransform
   delete node.dataset.cdQueueOriginalTransition
 }
+export function settleOrphanedCdQueueRecords(queue) {
+  if (!queue?.querySelectorAll) return
+  for (const node of queue.querySelectorAll('[data-cd-queue-target-slot]')) {
+    node.style.transition = 'none'
+    node.style.transform = node.dataset.cdQueueOriginalTransform || ''
+    node.getBoundingClientRect?.()
+    node.style.transition = node.dataset.cdQueueOriginalTransition || ''
+    delete node.dataset.cdQueueTargetSlot
+    delete node.dataset.cdQueueOriginalTransform
+    delete node.dataset.cdQueueOriginalTransition
+  }
+}
+
 export function isCdQueueFrameReady(queue, position, record, direction) {
   return Boolean(queue && queue.dataset.cdQueuePosition === String(position) &&
     record?.dataset.queueSlot === String(direction) && record.querySelector('canvas') &&

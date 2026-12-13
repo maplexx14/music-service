@@ -12,7 +12,7 @@
 // затираются, а через Web Animations — их transition'ы тоже.
 
 export const PRESSABLE = 'button, a[href], [role="button"], .track-card, [data-press]'
-const TOUCH_DELAY_MS = 70
+const TOUCH_DELAY_MS = 45
 // Задержка нужна только там, где касание может оказаться началом прокрутки.
 // Нижнее меню, плеер, панель «Назад» лежат вне прокручиваемого контента —
 // там кнопка вдавливается сразу, как нативный контрол.
@@ -53,30 +53,34 @@ export function installPressFeedback() {
     current = null
     if (!c) return
     cancelAnimationFrame(c.frame)
-    if (!c.animation) {
-      // Тап короче задержки: нажатие не успело проявиться — даём короткий
-      // «пульс», иначе быстрые тапы остались бы вовсе без отклика.
-      if (e?.type === 'pointerup') {
-        const scale = canPress(c.el) && pressedScale(c.el)
-        if (scale) {
-          c.el
-            .animate([{ scale: '1' }, { scale: String(scale), offset: 0.35 }, { scale: '1' }], {
-              duration: 240,
-              easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
-            })
-            .finished.catch(() => {})
+    const isPointerUp = e?.type === 'pointerup'
+    requestAnimationFrame(() => {
+      if (!c.el.isConnected) return
+      if (!c.animation) {
+        // Тап короче задержки: нажатие не успело проявиться — даём короткий
+        // «пульс», иначе быстрые тапы остались бы вовсе без отклика.
+        if (isPointerUp) {
+          const scale = canPress(c.el) && pressedScale(c.el)
+          if (scale) {
+            c.el
+              .animate([{ scale: '1' }, { scale: String(scale), offset: 0.35 }, { scale: '1' }], {
+                duration: 240,
+                easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+              })
+              .finished.catch(() => {})
+          }
         }
+        return
       }
-      return
-    }
-    const from = getComputedStyle(c.el).scale
-    c.animation.cancel()
-    c.el
-      .animate([{ scale: from === 'none' ? '1' : from }, { scale: '1' }], {
-        duration: 220,
-        easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
-      })
-      .finished.catch(() => {})
+      const from = getComputedStyle(c.el).scale
+      c.animation.cancel()
+      c.el
+        .animate([{ scale: from === 'none' ? '1' : from }, { scale: '1' }], {
+          duration: 220,
+          easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+        })
+        .finished.catch(() => {})
+    })
   }
 
   const press = (c) => {

@@ -20,7 +20,7 @@ import { createCdBodyMotion, cdBodyKeyframes } from '../utils/cdBodyMotion'
 import { createCdDiscExchange } from '../utils/cdDiscExchange'
 import { createCdDiscNavigation } from '../utils/cdDiscNavigation'
 import { cdDiscRecordKey, cdQueueRecords, parkCdDiscRecord } from '../utils/cdDiscRecords'
-import { isCdQueueFrameReady } from '../utils/cdQueueHandoff'
+import { isCdQueueFrameReady, settleOrphanedCdQueueRecords } from '../utils/cdQueueHandoff'
 import { useDiscCover } from '../hooks/useDiscCover'
 import { useScreen } from '../hooks/useScreen'
 import { usePowerSave } from '../hooks/usePowerSave'
@@ -432,6 +432,8 @@ function SoftwareDiscOverlay({ geometry, geometryRef, coverSrc, coverSettled, tr
       },
       changeDisc(direction, transfer, onComplete, targetKey) { exchangeRef.current?.begin(direction, transfer, onComplete, targetKey) },
       expedite() { exchangeRef.current?.expedite() },
+      settle() { exchangeRef.current?.settle() },
+      isActive() { return Boolean(exchangeRef.current?.isActive()) },
       settleQueueHandoffs() { exchangeRef.current?.settleQueueHandoffs() },
       setVisible(visible) {
         if (visibleRef.current === visible) return
@@ -464,6 +466,7 @@ function SoftwareDiscOverlay({ geometry, geometryRef, coverSrc, coverSettled, tr
     document.addEventListener('visibilitychange', onEnvironmentChange)
     reduced.addEventListener('change', onEnvironmentChange)
     sync()
+    if (spin.isAnimating()) artworkChangeRef.current?.()
     return () => {
       spin.setEnabled(false)
       clearTimeout(timer)
@@ -499,7 +502,7 @@ function SoftwareDiscOverlay({ geometry, geometryRef, coverSrc, coverSettled, tr
   </span>
 }
 
-function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHandlers, presentation = 'default', interactive = true, onReady }) {
+function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHandlers, presentation = 'default', interactive = true, showAmbient = true, onReady }) {
   const setupPreview = presentation === 'setup'
   const mobile = presentation === 'mobile'
   const [sceneAttempt, setSceneAttempt] = useState(0)
@@ -534,11 +537,18 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   const swipeAnimationRef = useRef(null)
   const discSwipeRef = useRef(null)
   const discSwipeMotionRef = useRef(null)
+  const discSwipeOwnedRef = useRef(false)
+  const swipeFallbackTimerRef = useRef(0)
   const enteredRef = useRef(false)
   const hoverActionRef = useRef(null)
   const sceneApiRef = useRef(null)
+  const flushSourcePositionRef = useRef(null)
   const softwareDiscApiRef = useRef(null)
-  const onQueueCommit = useCallback(() => softwareDiscApiRef.current?.settleQueueHandoffs(), [])
+  const onQueueCommit = useCallback(() => {
+    const queue = sceneRef.current?.closest('.desktop-cd-player')?.querySelector('.cd-deck-queue')
+    settleOrphanedCdQueueRecords(queue)
+    softwareDiscApiRef.current?.settleQueueHandoffs()
+  }, [])
   const discNavigationRef = useRef(null)
   const discControlRef = useRef(null)
   const playbackControlRef = useRef(null)
@@ -614,6 +624,8 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
     }
   }
   useEffect(() => () => {
+    clearTimeout(swipeFallbackTimerRef.current)
+    swipeFallbackTimerRef.current = 0
     bodyAnimationRef.current?.cancel()
     swipeAnimationRef.current?.stop()
     discSwipeMotionRef.current?.clear()
@@ -649,6 +661,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
     const stage = sceneRef.current?.closest('.cd-deck-stage')
     const header = hero?.parentElement.querySelector('.mobile-header')
     let sourceFrame = null
+    let sourceDirty = false
     const positionSource = ({ y }) => {
       sourceFrame = { y }
       if (disposed || !hero || !stage) return
@@ -660,7 +673,18 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       const center = `${((headerBottom + chassisTop) / 2 - heroTop).toFixed(3)}px`
       if (hero.style.getPropertyValue('--cd-source-center-y') !== center) hero.style.setProperty('--cd-source-center-y', center)
     }
+    flushSourcePositionRef.current = () => {
+      if (sourceDirty && sourceFrame) {
+        sourceDirty = false
+        positionSource(sourceFrame)
+      }
+    }
     const sourceObserver = mobile && hero && stage ? new ResizeObserver(() => {
+      if (!latestRef.current?.screenActive) {
+        sourceDirty = true
+        return
+      }
+      sourceDirty = false
       if (sourceFrame) positionSource(sourceFrame)
     }) : null
     sourceObserver?.observe(hero)
@@ -688,10 +712,8 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
             }
             const projectedCenter = project(center), projectedLeft = project(left), projectedRight = project(right)
             const diameter = Math.hypot(projectedRight.x - projectedLeft.x, projectedRight.y - projectedLeft.y)
-            const sceneBounds = sceneRef.current?.getBoundingClientRect()
-            const rootBounds = root?.getBoundingClientRect()
-            root?.style.setProperty('--cd-queue-center-x', `${projectedCenter.x + (mobile ? sceneBounds.left - rootBounds.left : 0)}px`)
-            root?.style.setProperty('--cd-queue-center-y', `${projectedCenter.y + (mobile ? sceneBounds.top - rootBounds.top : -20)}px`)
+            root?.style.setProperty('--cd-queue-center-x', `${projectedCenter.x}px`)
+            root?.style.setProperty('--cd-queue-center-y', `${projectedCenter.y + (mobile ? 0 : -20)}px`)
             root?.style.setProperty('--cd-queue-disc-size', `${diameter}px`)
           }
           // The control faces the screen while the disc tilts. Clear the
@@ -749,6 +771,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       discOverlayFrameRef.current = 0
       pendingDiscOverlayRef.current = null
       unsubscribe?.()
+      flushSourcePositionRef.current = null
       discNavigationRef.current?.dispose()
       discNavigationRef.current = null
       api?.dispose()
@@ -774,7 +797,9 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
           setQueueDisplay(previous => ({ snapshot: state, held: false, generation: previous.generation + 1 }))
           setVisualTrack(state.currentTrack)
         },
-        move: (direction, previous, next, done) => {
+        move: (direction, previous, next, done, retries = 0) => {
+          clearTimeout(swipeFallbackTimerRef.current)
+          swipeFallbackTimerRef.current = 0
           const departingKey = cdDiscRecordKey(previous.currentTrack, previous.currentIndex)
           playedRecordsRef.current.add(departingKey)
           const root = sceneRef.current?.closest('.desktop-cd-player')
@@ -786,7 +811,8 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
           const neighbor = queueStep(previous, direction)
           const queue = root?.querySelector('.cd-deck-queue')
           const position = previous.isShuffle ? previous.currentShuffleIndex : previous.currentIndex
-          if (!setupPreview && neighbor &&
+          if (retries >= 6) settleOrphanedCdQueueRecords(queue)
+          if (retries < 6 && !setupPreview && neighbor &&
             cdDiscRecordKey(previous.queue[neighbor.index], neighbor.index) === key &&
             (!incoming || !(isCdQueueFrameReady(queue, position, record, direction) ||
               discSwipeMotionRef.current?.incomingFor(key) && queue?.dataset.cdQueuePosition === String(position) && record?.dataset.queueSlot === String(direction)))) {
@@ -795,6 +821,15 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
             setQueueSnapshot(previous)
             setQueueGeneration(value => value + 1)
             return false
+          }
+          const consumeSwipe = () => {
+            const activeSwipe = discSwipeMotionRef.current
+            discSwipeOwnedRef.current = false
+            if (!activeSwipe) return 0
+            const offset = activeSwipe.prepare()
+            discSwipeMotionRef.current = null
+            sceneApiRef.current?.setDiscSwipeActive(false)
+            return offset
           }
           let transfer = null
           if (incoming) {
@@ -812,12 +847,8 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
             const placement = swipe?.placementFor(key)
             // Return borrowed queue nodes before the exchange measures them,
             // retaining the finger's offset on the shared belt's first frame.
-            const prepare = swipe ? () => {
-              const offset = swipe.prepare()
-              discSwipeMotionRef.current = null
-              sceneApiRef.current?.setDiscSwipeActive(false)
-              return offset
-            } : undefined
+            const prepare = swipe ? consumeSwipe : undefined
+            if (swipe) discSwipeOwnedRef.current = true
             transfer = {
               incoming, parent: placement?.parent || incoming.parentElement, nextSibling: placement ? placement.nextSibling : incoming.nextSibling,
               style: placement ? placement.style : incoming.style.cssText, outgoing, outgoingVisibility: outgoing?.style.visibility,
@@ -845,9 +876,15 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
               },
               park: keepsDeparture ? record => parkCdDiscRecord(departingKey, record) : undefined,
             }
+          } else if (discSwipeMotionRef.current) {
+            consumeSwipe()
           }
           const controls = softwareDiscApiRef.current
-          if (!controls) { done(); return }
+          if (!controls) {
+            if (discSwipeMotionRef.current) consumeSwipe()
+            done()
+            return
+          }
           queueHeldRef.current = true
           setQueueHeld(true)
           setVisualTrack(next.currentTrack)
@@ -890,7 +927,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       api.setPlaybackMotionEnabled(latest.playbackMotionActive)
       api.setCover(latest.coverSrc)
       unsubscribe = usePlayerStore.subscribe((state, previous) => {
-        if (['currentTrack', 'currentTime', 'currentIndex', 'duration', 'volume', 'isPlaying', 'isShuffle', 'isRepeatOne', 'source'].some((key) => state[key] !== previous[key])) {
+        if (['currentTrack', 'currentTime', 'currentIndex', 'duration', 'volume', 'isPlaying', 'isShuffle', 'isRepeatOne', 'source', 'audibleTrackId'].some((key) => state[key] !== previous[key])) {
           api?.setState(state, latestRef.current.busy)
         }
       })
@@ -906,6 +943,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       discOverlayFrameRef.current = 0
       pendingDiscOverlayRef.current = null
       unsubscribe?.()
+      flushSourcePositionRef.current = null
       discNavigationRef.current?.dispose()
       discNavigationRef.current = null
       api?.dispose()
@@ -925,13 +963,22 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   useEffect(() => { sceneApiRef.current?.setAppearance(appearance) }, [appearance])
   useEffect(() => { sceneApiRef.current?.setState(usePlayerStore.getState(), deckBusy) }, [deckBusy])
   useLayoutEffect(() => { sceneApiRef.current?.setInitialPlayback(initialPlayback) }, [initialPlayback])
-  useLayoutEffect(() => { sceneApiRef.current?.setActive(screenActive) }, [screenActive])
+  useLayoutEffect(() => {
+    sceneApiRef.current?.setActive(screenActive)
+    if (screenActive) flushSourcePositionRef.current?.()
+  }, [screenActive])
   useEffect(() => { sceneApiRef.current?.setPowerSave(powerSave) }, [powerSave])
 
   useEffect(() => {
     const cancelGesture = () => {
       const drag = dragRef.current
-      resetSwipeMotion(true)
+      clearTimeout(swipeFallbackTimerRef.current)
+      swipeFallbackTimerRef.current = 0
+      if (discSwipeOwnedRef.current || softwareDiscApiRef.current?.isActive?.()) {
+        softwareDiscApiRef.current?.settle?.()
+      } else {
+        resetSwipeMotion(true)
+      }
       if (!drag) return
       clearTimeout(drag.holdTimer)
       dragRef.current = null
@@ -1035,9 +1082,16 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
     // Freeze the accepted pose immediately; a delayed React commit must not
     // let a moving control slip out from under a held pointer.
     api.setPlaybackMotionEnabled(false)
+    clearTimeout(swipeFallbackTimerRef.current)
+    swipeFallbackTimerRef.current = 0
+    if (mode === 'disc' && (discSwipeOwnedRef.current || softwareDiscApiRef.current?.isActive?.())) {
+      softwareDiscApiRef.current?.settle?.()
+    }
     swipeAnimationRef.current?.stop()
     swipeAnimationRef.current = null
-    const swipeOffset = discSwipeMotionRef.current?.visibleOffset() ?? (discSwipeRef.current ? parseFloat(getComputedStyle(discSwipeRef.current).translate) || 0 : 0)
+    const swipeOffset = discSwipeOwnedRef.current
+      ? 0
+      : (discSwipeMotionRef.current?.visibleOffset() ?? (discSwipeRef.current ? parseFloat(getComputedStyle(discSwipeRef.current).translate) || 0 : 0))
     event.currentTarget.setPointerCapture(event.pointerId)
     const progress = api.progress()
     dragRef.current = {
@@ -1098,7 +1152,17 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
         const distance = drag.swipe.dx + drag.swipeOffset
         if (discSwipeRef.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
           api.setDiscSwipeActive(true)
-          discSwipeMotionRef.current ||= createCdDiscSwipe(discSwipeRef.current, sceneRef.current.closest('.desktop-cd-player'))
+          if (!discSwipeMotionRef.current) {
+            const root = sceneRef.current.closest('.desktop-cd-player')
+            const alignQueue = target => {
+              const bounds = root?.getBoundingClientRect?.()
+              if (!bounds || !root?.style?.setProperty) return
+              root.style.setProperty('--cd-queue-center-x', `${target.left + target.width / 2 - bounds.left}px`)
+              root.style.setProperty('--cd-queue-center-y', `${target.top + target.height / 2 - bounds.top}px`)
+              root.style.setProperty('--cd-queue-disc-size', `${target.width}px`)
+            }
+            discSwipeMotionRef.current = createCdDiscSwipe(discSwipeRef.current, root, { alignQueue })
+          }
           discSwipeMotionRef.current.update(available ? distance : cdTrackSwipeResistance(distance, discControlRef.current?.clientWidth || 240))
         }
       }
@@ -1159,7 +1223,19 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       softwareDiscApiRef.current?.release()
     }
     if (event.type === 'pointerup' && drag.mode === 'volume') api?.reactToAction('volume')
-    if (swipeCommitted) haptic(HAPTIC.selection, { allowDomFallback: false })
+    if (swipeCommitted) {
+      haptic(HAPTIC.selection, { allowDomFallback: false })
+      const committedTrackId = usePlayerStore.getState().currentTrack?.id
+      clearTimeout(swipeFallbackTimerRef.current)
+      swipeFallbackTimerRef.current = setTimeout(() => {
+        swipeFallbackTimerRef.current = 0
+        if (!discSwipeOwnedRef.current && discSwipeMotionRef.current && !dragRef.current &&
+          !discNavigationRef.current?.isBusy() && usePlayerStore.getState().currentTrack?.id === committedTrackId) {
+          resetSwipeMotion()
+          restorePlaybackMotion()
+        }
+      }, 350)
+    }
     if (!swipeCommitted) resetSwipeMotion()
     event.currentTarget.style.cursor = ''
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
@@ -1187,7 +1263,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       {!setupPreview && mobile && <div className="cd-hidden-queue" aria-hidden="true" inert="">
         <QueueDiscs snapshot={queueSnapshot} held={queueHeld} generation={queueGeneration} playedRecords={playedRecordsRef.current} onCommit={onQueueCommit} />
       </div>}
-      {!setupPreview && <div className="cd-deck-ambient-stage">
+      {!setupPreview && showAmbient && <div className="cd-deck-ambient-stage">
         <CdAmbient paused={!screenActive || powerSave || liteMode} />
       </div>}
       <div className="cd-deck-stage">
@@ -1199,7 +1275,9 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
                   must create a fresh canvas before initializing the next scene. */}
               <canvas key={`${presentation}:${safeRendering ? 'software' : 'hardware'}:${sceneAttempt}`} ref={canvasRef} className={`cd-deck-canvas${modelStatus === 'ready' ? ' is-ready' : ''}`} aria-hidden="true" />
               <span ref={pointerPlaneRef} className="cd-deck-pointer-plane" aria-hidden="true"><span /><span /><span /><span /></span>
-              {cachedRendering && modelStatus === 'ready' && <SoftwareDiscOverlay geometry={discOverlay} geometryRef={discGeometryRef} coverSrc={coverSrc} coverSettled={coverSettled} trackKey={track?.id} active={screenActive} powerSave={powerSave} gestureRef={softwareDiscApiRef} swipeRef={discSwipeRef} lid={appearance.lid} softwareRendering={safeRendering} mobile={mobile} sceneApiRef={sceneApiRef} onArtworkChange={() => sceneApiRef.current?.refreshDiscArtwork()} />}
+              {cachedRendering && modelStatus === 'ready' && <div className="cd-deck-disc-stage">
+                <SoftwareDiscOverlay geometry={discOverlay} geometryRef={discGeometryRef} coverSrc={coverSrc} coverSettled={coverSettled} trackKey={track?.id} active={screenActive} powerSave={powerSave} gestureRef={softwareDiscApiRef} swipeRef={discSwipeRef} lid={appearance.lid} softwareRendering={safeRendering} mobile={mobile} sceneApiRef={sceneApiRef} onArtworkChange={() => sceneApiRef.current?.refreshDiscArtwork()} />
+              </div>}
               {mobile && modelStatus === 'ready' && (!cachedRendering || coverSrc) && <span
                 ref={discControlRef}
                 className="cd-mobile-disc-control"

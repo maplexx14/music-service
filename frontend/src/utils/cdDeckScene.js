@@ -27,8 +27,9 @@ import { squareToQuadTransform, cdQuadToQuadTransform } from './cdProjection.js'
 import { DEFAULT_CD_APPEARANCE, normalizeCdAppearance } from './cdPlayerAppearance.js'
 import { paintCdDiscPrint } from './cdDiscArtwork.js'
 import { createCdSceneLoadTask } from './cdSceneLoadTask.js'
+import hubLogo from '../assets/bolt-logo.png'
 import logoHeart from '../assets/loader-heart.webp'
-import boltWordmark from '../assets/bolt-wordmark.webp'
+import boltWordmark from '../assets/bolt-wordmark-desktop.webp'
 
 const TAU = Math.PI * 2
 const DISC_RADIUS = 2.1
@@ -204,7 +205,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   if (initialSize) { canvas.width = initialSize.pixelWidth; canvas.height = initialSize.pixelHeight }
   // Firefox resolves an antialiased canvas on every presentation, even when
   // only the disc changes. Keep MSAA in the render target instead.
-  const renderer = new WebGLRenderer({ canvas, alpha: true, antialias: cachedRendering, stencil: false, preserveDrawingBuffer: false, powerPreference: 'low-power' })
+  const renderer = new WebGLRenderer({ canvas, alpha: true, antialias: cachedRendering && !(mobile && (window.devicePixelRatio || 1) >= 2), stencil: false, preserveDrawingBuffer: false, powerPreference: 'low-power' })
   load.onCleanup(() => { renderer.dispose(); renderer.forceContextLoss() })
   applyCdDrawingBufferSize(renderer, initialSize)
   renderer.setClearColor(0x000000, 0)
@@ -239,6 +240,13 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   })
   let gpuDiscTransform
   let gpuEnvelopeKey = '', gpuEnvelope
+  function clearGpuDiscStage() {
+    const discStage = canvas.parentElement?.querySelector('.cd-deck-disc-stage')
+    if (discStage) {
+      discStage.style.transform = ''
+      discStage.style.transformOrigin = ''
+    }
+  }
   // Use the bounded multisampled presenter on desktop Chromium too. Separate
   // CSS 3D walls can expose unsmoothed seams at grazing angles.
   if (cachedRendering && !softwareRendering && presentation !== 'setup') {
@@ -271,10 +279,17 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
           return gpuEnvelope
         },
         onFailure: () => {
+          clearGpuDiscStage()
           projectionElement = playbackElement
           playbackMotion?.setElement(playbackElement)
           gpuProjectionNode?.remove(); gpuProjectionNode = null
           gpuVolume?.dispose(); gpuVolume = null
+        },
+        onMotionProjection: (transform, originX, originY) => {
+          const discStage = canvas.parentElement?.querySelector('.cd-deck-disc-stage')
+          if (!discStage) return
+          discStage.style.transformOrigin = `${originX}px ${originY}px`
+          discStage.style.transform = transform && transform !== 'none' ? transform : ''
         },
         onDiscProjection: quad => {
           const projection = squareToQuadTransform(quad, 512)
@@ -594,8 +609,8 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     return own(new MeshBasicMaterial({ map, transparent: !background, depthWrite: Boolean(background), toneMapped: false }))
   }
   const heartSurface = logoSurface(logoHeart, 256, 256)
-  const wordmarkSurface = logoSurface(boltWordmark, 512, 200)
-  const hubSurface = logoSurface(logoHeart, 128, 128, { background: '#242a2e', padding: 16 })
+  const wordmarkSurface = logoSurface(boltWordmark, 512, 191)
+  const hubSurface = logoSurface(hubLogo, 128, 128, { background: '#242a2e', padding: 16 })
   const logo = (surface, width, height, position, parent = deck) => {
     const object = mesh(new PlaneGeometry(width, height), surface, position, parent, false)
     object.userData.ignoreHit = true
@@ -834,7 +849,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   // broad face. Each action stays a direct deck child for hit testing.
   const controlStart = deck.children.length
   box([4.63, 0.445, 0.066], [0, 0.35, 2.244], controlMetal, deck, 0.035)
-  logo(wordmarkSurface, 0.86, 0.334, [0, 0.354, 2.319])
+  logo(wordmarkSurface, 0.9, 0.336, [0, 0.354, 2.319])
 
   const buttons = {}
   for (const [action, x, y, radius] of [
@@ -879,7 +894,6 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   const volumeMarker = new Group()
   volume.add(volumeMarker)
   box([0.009, 0.041, 0.006], [0, 0.128, 0.108], chrome, volumeMarker, 0.002)
-
 
   const controlOrigin = new Vector3(0, 0.35, 2.3)
   const controlPosition = new Vector3(0, 0.72, 2.32)
@@ -1859,11 +1873,14 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       ]),
     ]
   }
-  function canUseSoftwareFrames() {
+  function isViewAligned() {
     const thetaOffset = view.theta - initialView.theta
-    return Boolean(staticContext) && !initialPlayback && !seekFocus.value && !seekFocusMotion && !lidMotion && !viewMotion && !reactionMotion &&
+    return !viewMotion &&
       Math.abs(Math.atan2(Math.sin(thetaOffset), Math.cos(thetaOffset))) < 1e-7 &&
       Math.abs(view.phi - initialView.phi) < 1e-7
+  }
+  function canUseSoftwareFrames() {
+    return Boolean(staticContext) && !initialPlayback && !seekFocus.value && !seekFocusMotion && !lidMotion && !reactionMotion && isViewAligned()
   }
   // When a seek falls back to the frontal camera focus (the chassis volume is
   // not on screen yet), the scene is already rendered live. Show its textured
@@ -1874,12 +1891,13 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       Boolean(artworkMaterial.map) && (seekFocus.value > 0.001 || Boolean(seekFocusMotion))
   }
   function syncPlaybackMotion() {
+    const renderable = canRender()
     if (playbackElement && cachedRendering && presentation !== 'setup') {
       let volumeMapping = null
       const status = softwareFrames?.status()
       const cropped = !contextLost && frameWidth > 0 && canUseSoftwareFrames() && (!carouselActive || volumeCarouselActive) &&
         !softwareFrames?.camera && !status?.playing && !status?.pending
-      if (cropped) {
+      if (cropped && renderable) {
         volumeMapping = playbackVolume ? cdCssCameraMatrix(camera, target, frameWidth, frameHeight, staticCanvas.offsetLeft) : null
         const bounds = cdMotionRegion(reactionCorners, camera, frameWidth, frameHeight, 12)
         const top = frameHeight - bounds.y - bounds.height
@@ -1900,37 +1918,44 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       }
       // Clip only the resting chassis. Keep the same pivot when a gesture or
       // a prepared skip needs the full scene, so pausing cannot move the body.
-      playbackElement.classList.toggle('has-crop', cropped)
+      if (renderable || !cropped) playbackElement.classList.toggle('has-crop', cropped)
       if (playbackVolume) {
         const wasVisible = playbackVolume.visible
-        if (cropped) {
+        if (cropped && renderable) {
           playbackVolume.setView(volumeMapping.viewMatrix, volumeMapping.scale)
           playbackVolume.refresh(`${volumeCaptureVersion}|${appearanceKey}|${renderer.shadowMap.enabled}`)
         }
-        const visible = playbackVolume.setVisible(cropped && canRender())
+        const visible = playbackVolume.setVisible(cropped && renderable)
         playbackElement.classList.toggle('has-volume', visible)
         if (visible) staticCanvas.style.visibility = 'hidden'
-        else if (cropped && canRender()) staticCanvas.style.visibility = ''
-        if (visible !== wasVisible) {
+        else if (cropped && renderable) staticCanvas.style.visibility = ''
+        if (visible !== wasVisible || (visible && softwareControlsHidden)) {
           updateDiscOverlay(true)
           if (visible) presentSoftwareControls(softwareControlGeometry())
           else if (!softwareFrames?.camera && !carouselCamera) hideSoftwareControls()
         }
       }
     }
-    playbackMotion?.sync()
+    const liveGpuDisc = Boolean(discExchangeSliding || discSwipeActive || discExchangeSettling)
+    const showGpu = Boolean(gpuVolume && playbackVolume?.visible && renderable)
     if (gpuVolume) {
-      // The camera/volume mapping changes here, not on every playback tick.
-      // Keep projection work and DOM layout reads off the GPU refresh clock.
-      gpuDiscTransform = discOverlayGeometry(camera)?.transform
-      gpuVolume.refresh()
-      const showGpu = playbackVolume?.visible && canRender() && !discExchangeSliding && !discSwipeActive &&
-        !discExchangeSettling
       // The visible CSS shell must inherit the same paused animation as the
       // GPU projection. Leaving it on the hidden marker snaps the body flat.
       projectionElement = showGpu ? gpuProjectionNode : playbackElement
       playbackMotion?.setElement(projectionElement)
-      gpuVolume.sync(showGpu)
+    }
+    playbackMotion?.sync()
+    if (gpuVolume) {
+      if (showGpu) {
+        // The camera/volume mapping changes here, not on every playback tick.
+        // Keep projection work and DOM layout reads off the GPU refresh clock.
+        gpuDiscTransform = discOverlayGeometry(camera)?.transform
+        gpuVolume.refresh()
+        if (!liveGpuDisc) clearGpuDiscStage()
+      } else {
+        clearGpuDiscStage()
+      }
+      gpuVolume.sync(showGpu, undefined, { hideDisc: liveGpuDisc })
     }
   }
   function softwareFrameKey() {
@@ -2114,7 +2139,9 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       }
     })
   }
+  let softwareControlsHidden = false
   function presentSoftwareControls(geometry) {
+    softwareControlsHidden = !active
     softwareControls.forEach((item, index) => {
       const pose = geometry[index]
       if (!item.sourceInverse || !pose.facing) { item.patch.style.display = 'none'; return }
@@ -2125,6 +2152,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     })
   }
   function hideSoftwareControls() {
+    softwareControlsHidden = true
     for (const { patch } of softwareControls) patch.style.display = 'none'
   }
   function updateSoftwareControls() {
@@ -2196,7 +2224,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     syncPlaybackMotion()
   })
   load.onCleanup(() => intersection.disconnect())
-  intersection.observe(staticCanvas || canvas)
+  intersection.observe(canvas.parentElement || stageElement || canvas)
   const onVisibility = () => {
     spin.setEnabled(canRender() && !powerSave && !reduced.matches)
     if (document.hidden) { softwareFrames?.suspend(); finishControls(); snapLid(); if (viewMotion) snapView(); cancelRender() }
@@ -2452,7 +2480,8 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
 
   function setState(next, loading = busy) {
     updateControls()
-    spin.sync(next)
+    const audioReady = next.audibleTrackId === next.currentTrack?.id || next.currentTime > 0
+    spin.sync({ ...next, isPlaying: next.isPlaying && audioReady })
     const trackChanged = next.currentTrack?.id !== state.currentTrack?.id
     const initialized = playbackInitialized
     if (next.currentTrack !== undefined) playbackInitialized = true
@@ -2465,7 +2494,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     const direction = trackChanged ? Math.sign((next.isShuffle ? next.currentShuffleIndex : next.currentIndex) -
       (state.isShuffle ? state.currentShuffleIndex : state.currentIndex)) : 0
     const controlsChanged = trackChanged || loading !== busy ||
-      ['currentIndex', 'duration', 'volume', 'isPlaying', 'isShuffle', 'isRepeatOne', 'source'].some((key) => next[key] !== state[key])
+      ['currentIndex', 'duration', 'volume', 'isPlaying', 'isShuffle', 'isRepeatOne', 'source', 'audibleTrackId'].some((key) => next[key] !== state[key])
     if (trackChanged || next.currentTime !== state.currentTime || next.isPlaying !== state.isPlaying) {
       timeAnchor = next.currentTime || 0
       timeChangedAt = performance.now()
@@ -2513,6 +2542,10 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
         else if (!(mobile && trackCarouselMotion.isConnected())) reactToAction(direction < 0 ? 'previous' : 'next')
       }
       else if (!playbackChanged && modeChanged) reactToAction(next.isShuffle !== previousShuffle ? 'shuffle' : 'repeat')
+    }
+    if (initialized && playbackChanged && !state.isPlaying && presentation !== 'setup') {
+      playbackMotion?.pausePlayback()
+      if (!isViewAligned()) resetView()
     }
     // Only control or appearance changes need a WebGL frame in cached mode.
     // Ordinary audio ticks keep the prepared chassis idle.
@@ -2681,14 +2714,12 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       stopReaction()
       let viewAligned = Promise.resolve()
       if (!mobile) {
-        // Pausing holds the current tilt. Return both the compositor and any
-        // manually rotated camera to frontal before the incoming disc moves.
+        // Align the chassis and any manually rotated camera before the
+        // incoming disc moves.
         if (carouselActive || carouselCamera) restoreCarousel()
         else softwareFrames?.stop()
         playbackMotion?.reset(powerSave || reduced.matches || !canRender(), 220)
-        const thetaOffset = view.theta - initialView.theta
-        if (viewMotion || Math.abs(Math.atan2(Math.sin(thetaOffset), Math.cos(thetaOffset))) > 1e-7 ||
-            Math.abs(view.phi - initialView.phi) > 1e-7) {
+        if (!isViewAligned()) {
           if (softwareRendering) { snapView(); updateDiscOverlay(); invalidate() }
           else resetView()
           if (viewMotion) viewAligned = new Promise(resolve => viewAlignmentWaiters.add(resolve))
@@ -2758,13 +2789,24 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     },
     setActive(value) {
       active = value
-      if (staticCanvas) staticCanvas.style.display = active ? 'block' : 'none'
+      if (active && !inViewport) {
+        const rect = (canvas.parentElement || stageElement || canvas)?.getBoundingClientRect?.()
+        if (rect && rect.width > 0 && rect.height > 0 &&
+          rect.bottom > 0 && rect.top < window.innerHeight &&
+          rect.right > 0 && rect.left < window.innerWidth) {
+          inViewport = true
+        }
+      }
       if (!active || contextLost) canvas.style.display = 'none'
       else if (cachedRendering) canvas.style.display = canUseSoftwareFrames() ? 'none' : 'block'
       if (!active) hideSoftwareControls()
       spin.setEnabled(canRender() && !powerSave && !reduced.matches)
-      if (active) invalidate()
-      else { softwareFrames?.suspend(); finishControls(); snapLid(); if (viewMotion) snapView(); cancelRender() }
+      if (active) {
+        if (cachedRendering && !hasCachedFrame && canRender() && frameWidth > 0 && frameHeight > 0) render()
+        else invalidate()
+      } else {
+        softwareFrames?.suspend(); finishControls(); snapLid(); if (viewMotion) snapView(); cancelRender()
+      }
       syncPlaybackMotion()
     },
     setPowerSave(value) {
@@ -2905,6 +2947,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       delete performanceHost.cdPerformance
       clearTimeout(discExchangeSettleTimer)
       discExchangeSettleTimer = 0
+      clearGpuDiscStage()
       playbackMotion?.dispose()
       gpuVolume?.dispose()
       gpuProjectionNode?.remove()

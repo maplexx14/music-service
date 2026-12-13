@@ -66,66 +66,101 @@
   margin-bottom: 24px;
 }
 
-/* Обложка плейлиста в hero-карточке (Artist.css) — квадрат, а не круг. */
 .artist-avatar.playlist-hero-cover {
   border-radius: var(--radius-lg);
 }
 
-/* «Понравившиеся» без своей обложки: сердце на градиенте в тон шапки. */
-.liked-hero-cover {
-  display: grid;
-  place-items: center;
-  color: #fff;
-  background:
-    radial-gradient(90% 90% at 30% 20%, color-mix(in srgb, var(--hero-c1) 90%, #fff 10%), transparent 70%),
-    linear-gradient(135deg, var(--hero-c2) 0%, var(--hero-c3) 100%);
+:is(.playlist-page, .artist-page-desktop) .cover-backdrop {
+  background-color: var(--bg-app);
 }
 
-/* Сердце из логотипа. Это не обложка, а значок на ней — контур картинок
-   обложек (styles/controls.css) обводил его квадратом. */
-.liked-hero-cover > img {
-  width: 50%;
-  height: 50%;
-  object-fit: contain;
-  outline: none;
+.playlist-page .artist-hero-content {
+  text-align: left;
 }
 
-/* Сердце выпрыгивает при открытии и дальше мягко бьётся «тук-тук». Только
-   transform — композитор, без перерисовки. На скрытом экране (вкладка
-   висит в фоне, Layout.css) стук на паузе. */
-.liked-heart-beat {
-  will-change: transform;
-  animation:
-    liked-heart-pop 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) both,
-    liked-heart-beat 2.4s ease-in-out 1.2s infinite;
+.playlist-page .artist-stats {
+  justify-content: flex-start;
 }
 
-.screen:not([data-active]) .liked-heart-beat {
-  animation-play-state: paused;
-}
+@media (min-width: 769px) {
+  :is(.playlist-page, .artist-page-desktop) {
+    --cover-hero-height: clamp(296px, 35vw, 450px);
+    --cover-backdrop-height: calc(var(--cover-hero-height) + 96px);
+  }
 
-@keyframes liked-heart-pop {
-  from { opacity: 0; transform: scale(0.6); }
-  to { opacity: 1; transform: scale(1); }
-}
+  :is(.playlist-page, .artist-page-desktop) .artist-hero {
+    padding-inline: 0;
+  }
 
-@keyframes liked-heart-beat {
-  0%, 40%, 100% { transform: scale(1); }
-  8% { transform: scale(1.08); }
-  16% { transform: scale(1); }
-  24% { transform: scale(1.05); }
-}
+  :is(.playlist-page, .artist-page-desktop).has-cover-hero .artist-hero {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    min-height: var(--cover-hero-height);
+  }
 
-@media (prefers-reduced-motion: reduce) {
-  .liked-heart-beat {
-    animation: none;
+  :is(.playlist-page, .artist-page-desktop).has-cover-hero .cover-backdrop-hero {
+    display: block;
+    position: sticky;
+    top: 0;
+    height: var(--cover-backdrop-height);
+    overflow: hidden;
+    mask-image: linear-gradient(#000 48%, rgb(0 0 0 / 76%) 72%, transparent);
+  }
+
+  :is(.playlist-page, .artist-page-desktop) .cover-backdrop-hero::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background:
+      linear-gradient(90deg, rgb(0 0 0 / 62%), transparent 76%),
+      linear-gradient(to top, rgb(0 0 0 / 42%), transparent 66%);
   }
 }
 
-html.no-gpu .liked-heart-beat,
-html.power-save .liked-heart-beat {
-  animation: none;
-  will-change: auto;
+.liked-page:has(.liked-hero-art) .cover-backdrop {
+  background-color: #101010;
+}
+
+.liked-page:has(.liked-hero-art) .cover-backdrop-tint {
+  background-image: var(--liked-cover-background);
+  background-repeat: no-repeat;
+  background-size: 100% calc(var(--cover-hero-height, 324px) + 96px);
+}
+
+.liked-hero-art {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding-bottom: 68px;
+}
+
+.liked-hero-heart {
+  width: clamp(128px, 22vw, 208px);
+  height: auto;
+}
+
+@media (max-width: 768px) {
+  .playlist-page .cover-backdrop-hero:has(.cover-backdrop-hero-img)::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: linear-gradient(transparent 28%, rgb(0 0 0 / 55%) 57%, rgb(0 0 0 / 75%) 84%);
+  }
+
+  .liked-page:has(.liked-hero-art) .cover-backdrop-tint {
+    background-size: 100% calc(100vw + 65px);
+  }
+
+  .liked-hero-art {
+    padding: var(--main-pad-top, 0px) 0 30vw;
+  }
+
+  .liked-hero-heart {
+    width: 36vw;
+  }
 }
 
 .playlist-hero-description {
@@ -449,7 +484,7 @@ html.power-save .liked-heart-beat {
 @media (hover: hover) and (pointer: fine) {
   .track-action-btn:hover {
     color: var(--text-primary);
-    background-color: var(--brand-accent-soft);
+    background-color: var(--surface-2);
   }
 
   .track-action-btn.liked:hover {
@@ -459,7 +494,7 @@ html.power-save .liked-heart-beat {
 
 .track-action-btn:active {
   color: var(--brand-accent);
-  background-color: var(--brand-accent-soft-strong);
+  background-color: var(--button-fill-selected);
 }
 
 .track-action-btn:focus-visible {
@@ -673,15 +708,6 @@ html.power-save .liked-heart-beat {
   }
 }
 
-
-/* Без color-mix (старый Android WebView) — без осветления пятна, см. Artist.css. */
-@supports not (color: color-mix(in srgb, red, blue)) {
-  .liked-hero-cover {
-    background:
-      radial-gradient(90% 90% at 30% 20%, var(--hero-c1), transparent 70%),
-      linear-gradient(135deg, var(--hero-c2) 0%, var(--hero-c3) 100%);
-  }
-}
 
 /* Учитываем ширину списка, в том числе при развёрнутой боковой панели. */
 @media (min-width: 769px) {

@@ -1,5 +1,5 @@
 import { memo } from 'react'
-import { Download, MoreHorizontal, Plus } from '@/components/icons'
+import { Download, MoreHorizontal, Plus } from 'lucide-react'
 import LikeHeart from './LikeHeart'
 import { openAddToPlaylist } from '../store/addToPlaylistStore'
 import { trackIntentHandlers } from '../store/playerStore'

@@ -182,7 +182,12 @@ def _reset_external_search_cache():
     получил бы выдачу предыдущего вместо своего мока."""
     from app.cache import clear_pattern
 
-    patterns = ("ytmusic:search:*", "ytmusic:artist_cards:*", "soundcloud:search:*")
+    patterns = (
+        "ytmusic:search:*",
+        "ytmusic:artist_cards:*",
+        "ytmusic:artist_cover:*",
+        "soundcloud:search:*",
+    )
     for pattern in patterns:
         clear_pattern(pattern)
     yield
@@ -289,6 +294,11 @@ def _no_external_pool_network(request, monkeypatch):
         # Artist pages supplement YouTube with a metadata catalogue. Tests of
         # the catalogue patch its HTTP layer explicitly; other tests stay offline.
         monkeypatch.setattr("app.catalog_releases.yandex_artist_albums", _empty)
+
+        async def _no_artist_cover(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr("app.routers.ytdlp.ytmusic_artist_cover", _no_artist_cover)
 
     # Фоновой матчинг ytmusic→SoundCloud (порция потока/поиск) тоже не должен
     # ходить в сеть из юнит-тестов: стабим сам поиск эквивалента, а не

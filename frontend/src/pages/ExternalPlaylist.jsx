@@ -2,21 +2,20 @@ import { isUuid } from '../utils/identifiers'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePlayerStore, trackLikeKey } from '../store/playerStore'
-import { Play, Plus } from '@/components/icons'
+import { Plus } from '@/components/icons'
 import api from '../services/api'
 import { peekCache, writeCache, patchCache, cacheAge } from '../services/pageCache'
 import Spinner from '../components/Spinner'
 import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
+import PlaylistPlayButton from '../components/PlaylistPlayButton'
 import { useOffline } from '../hooks/useOffline'
 import { useOfflineTracks } from '../services/offlineTracks'
 import { offlineCollections } from '../services/offlineLibrary'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useLazyBatch } from '../hooks/useLazyBatch'
 import { toast } from '../store/toastStore'
-import defaultCover from '../assets/default-cover.webp'
-import { handleCoverError, resolveCoverUrl } from '../utils/media'
 import { titleFitStyle } from '../utils/titleFit'
 import { plural } from '../utils/format'
 import CoverBackdrop, { useCoverBackdrop } from '../components/CoverBackdrop'
@@ -44,7 +43,7 @@ function ExternalPlaylist() {
   const tracks = offline ? savedPlaylist?.tracks || [] : onlineTracks
   const loading = offline ? !offlineState.ready : onlineLoading
   const [importing, setImporting] = useState(false)
-  const backdrop = useCoverBackdrop(playlist?.cover_url)
+  const backdrop = useCoverBackdrop(playlist?.cover_url, { forceHero: true })
   // Атомарные селекторы вместо подписки на весь store: страница со списком
   // треков больше не перерисовывается на каждом тике currentTime (~4/сек).
   const playPlaylist = usePlayerStore((s) => s.playPlaylist)
@@ -109,12 +108,7 @@ function ExternalPlaylist() {
     }
   }
 
-  const playOptions = { context: { kind: 'playlist', title: playlist?.title } }
-  const handlePlay = () => {
-    if (tracks.length > 0) {
-      playPlaylist(tracks, 0, 'external', null, playOptions)
-    }
-  }
+  const playOptions = { context: { kind: 'playlist', title: playlist?.title, playlistId: `soundcloud:playlist:${id}` } }
 
   const handlePlayTrack = (track, index) => {
     playPlaylist(tracks, index, 'external', null, playOptions)
@@ -188,17 +182,10 @@ function ExternalPlaylist() {
   }
 
   return (
-    <div className="page-container hero-page">
-      <CoverBackdrop solid {...backdrop} />
+    <div className={`page-container hero-page playlist-page${backdrop.hero ? ' has-cover-hero' : ''}`}>
+      <CoverBackdrop {...backdrop} />
       <header className="artist-hero">
         <div className="artist-hero-content">
-          <img
-            src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-            alt={playlist.title}
-            decoding="async"
-            className="artist-avatar playlist-hero-cover"
-            onError={handleCoverError}
-          />
           <div className="artist-hero-info">
             <div className="artist-kicker">Плейлист · SoundCloud</div>
             <h1 className="artist-name" style={titleFitStyle(playlist.title)}>{playlist.title}</h1>
@@ -212,14 +199,7 @@ function ExternalPlaylist() {
 
       <div className="artist-toolbar">
         <div className="playlist-actions round-actions">
-          <button
-            className="btn btn--primary btn--lg play-button-large round-actions__play"
-            onClick={handlePlay}
-            aria-label="Воспроизвести"
-          >
-            <Play size={24} fill="currentColor" />
-            <span className="round-actions__label">Воспроизвести</span>
-          </button>
+          <PlaylistPlayButton tracks={tracks} playOptions={playOptions} source="external" />
           <OfflinePlaylistDownloadButton
             playlist={{ ...playlist, id: `soundcloud:playlist:${id}`, name: playlist.title || playlist.name, tracks,
               download_source: { type: 'soundcloud', id }, page_url: `/external/soundcloud/playlists/${id}` }}

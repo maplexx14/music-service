@@ -5,7 +5,7 @@ import vm from 'node:vm'
 
 const source = await readFile(new URL('../src/services/fastTap.js', import.meta.url), 'utf8')
 
-async function setup() {
+async function setup({ standalone = false } = {}) {
   const actions = []
   const listeners = { document: new Map(), window: new Map() }
   let hit = null
@@ -37,7 +37,8 @@ async function setup() {
     elementFromPoint: () => hit,
   }
   const window = { addEventListener: (type, listener) => listeners.window.set(type, listener) }
-  const context = vm.createContext({ document, window, Element, performance: { now: () => 1000 } })
+  const navigator = { standalone }
+  const context = vm.createContext({ document, window, navigator, Element, performance: { now: () => 1000 } })
   const module = new vm.SourceTextModule(source, { context })
   await module.link(() => { throw new Error('Unexpected import') })
   await module.evaluate()
@@ -137,4 +138,18 @@ test('A long press does not trigger fast playback or artist navigation', async (
   app.emit('pointerdown', app.artist)
   app.emit('pointerup', app.artist, { timeStamp: 550 })
   assert.deepEqual(app.actions, [])
+})
+
+test('Left-edge touches use fastTap outside iOS standalone and are skipped in iOS standalone', async () => {
+  const androidApp = await setup({ standalone: false })
+  androidApp.setHit(androidApp.button)
+  androidApp.emit('pointerdown', androidApp.button, { clientX: 12 })
+  androidApp.emit('pointerup', androidApp.button, { clientX: 12 })
+  assert.deepEqual(androidApp.actions, ['like'])
+
+  const iosApp = await setup({ standalone: true })
+  iosApp.setHit(iosApp.button)
+  iosApp.emit('pointerdown', iosApp.button, { clientX: 12 })
+  iosApp.emit('pointerup', iosApp.button, { clientX: 12 })
+  assert.deepEqual(iosApp.actions, [])
 })

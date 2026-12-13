@@ -1,1 +1,1 @@
-export { Library } from 'lucide-react'
+export { Library } from './BoltIcons'

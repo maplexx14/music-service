@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { usePlayerStore } from '../store/playerStore'
-import { Play, Share, Shuffle } from '@/components/icons'
+import { Share, Shuffle } from '@/components/icons'
 import api from '../services/api'
 import { peekCache, writeCache, PLAYLIST_PAGE_SIZE, LIKED_CACHE_KEY } from '../services/pageCache'
 import Spinner from '../components/Spinner'
@@ -8,14 +8,11 @@ import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
 import VirtualTrackBody from '../components/VirtualTrackBody'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
+import PlaylistPlayButton from '../components/PlaylistPlayButton'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll'
 import { toast } from '../store/toastStore'
-import defaultCover from '../assets/default-cover.webp'
-// Прозрачный фирменный знак в высоком разрешении для крупного сердца.
-// и на весь верх экрана мылился.
-import logoHeart from '../assets/liked-hero-heart.webp'
-import { resolveCoverUrl, handleCoverError } from '../utils/media'
+import logoHeart from '../assets/liked-logo-heart.webp'
 import { titleFitStyle } from '../utils/titleFit'
 import { plural } from '../utils/format'
 import { shareLink } from '../utils/shareLink'
@@ -29,19 +26,7 @@ import { useOfflineTracks } from '../services/offlineTracks'
 import { offlineCollections } from '../services/offlineLibrary'
 
 const TRACKS_PAGE_SIZE = PLAYLIST_PAGE_SIZE
-// Тёмный край градиента сердца (--hero-c3, Artist.css).
-const LIKED_TINT = '#2A1A4F'
-// Молнии, что вылетают из сердца при открытии, — как у BoltLoader, но
-// веером только вверх и в стороны: вниз они летели бы по названию.
-// a — направление (0 — вверх), spin — доворот в полёте, v — форма спрайта,
-// k — масштаб.
-const LIKED_BOLTS = [
-  { a: -80, spin: -15, v: 1, k: 0.9 },
-  { a: -40, spin: 20, v: 2, k: 1.1 },
-  { a: 0, spin: -10, v: 3, k: 0.85 },
-  { a: 40, spin: 25, v: 1, k: 1 },
-  { a: 80, spin: -20, v: 2, k: 1.05 },
-]
+const LIKED_TINT = '#101010'
 
 // «Понравившиеся» — это обычный плейлист (is_liked=true на бэке), поэтому
 // интерфейс страницы полностью повторяет PlaylistDetail.
@@ -55,28 +40,15 @@ function LikedSongs({ guest = false } = {}) {
     ? { id: 'guest-preview', name: 'Понравившиеся', tracks: [], cover_url: null, is_public: false }
     : peekCache(LIKED_CACHE_KEY)?.playlist ?? null)
   const playlist = offline ? offlineCollections(offlineState).liked : onlinePlaylist
-  const coverBackdrop = useCoverBackdrop(playlist?.cover_url)
-  // Своей обложки у «Понравившихся» обычно нет — тогда обложка во весь верх
-  // это сердце логотипа на фирменном градиенте (как квадрат в шапке), а
-  // фон — тёмный край этого градиента, в который оно растворяется.
-  const backdrop = playlist?.cover_url
+  const coverBackdrop = useCoverBackdrop(playlist?.cover_url, { forceHero: true })
+  // Для плейлиста без своей обложки шапку украшает фирменное сердце.
+  const backdrop = coverBackdrop.hero
     ? coverBackdrop
     : {
         tint: LIKED_TINT,
         art: (
-          <div className="liked-hero-cover liked-hero-art">
-            {/* Ключ по active: вылет молний проигрывается при каждом
-                открытии вкладки, а не один раз, пока она висела скрытой. */}
-            <span key={active ? 'on' : 'off'} className="liked-hero-heart">
-              {LIKED_BOLTS.map((b, i) => (
-                <i
-                  key={i}
-                  className={`liked-hero-bolt v${b.v}`}
-                  style={{ '--a': `${b.a}deg`, '--spin': `${b.spin}deg`, '--k': b.k, '--i': i }}
-                />
-              ))}
-              <img className="liked-heart-beat" src={logoHeart} alt="" decoding="async" />
-            </span>
+          <div className="liked-hero-art">
+            <img className="liked-hero-heart" src={logoHeart} alt="" decoding="async" data-no-fade="" />
           </div>
         ),
       }
@@ -209,13 +181,7 @@ function LikedSongs({ guest = false } = {}) {
   // загруженном треке: для плеера это выглядело как конец списка. Пейджер
   // говорит плееру, откуда дотянуть хвост самому, не дожидаясь прокрутки.
   const queuePager = () => offline ? null : ({ url: '/playlists/me/liked', total: totalTracks })
-  const playOptions = { context: { kind: 'liked', title: 'Любимое' } }
-
-  const handlePlay = () => {
-    if (playlist.tracks && playlist.tracks.length > 0) {
-      playPlaylist(playlist.tracks, 0, null, queuePager(), playOptions)
-    }
-  }
+  const playOptions = { context: { kind: 'liked', title: 'Любимое', playlistId: 'liked' } }
 
   const handleShuffle = async () => {
     if (shuffling || !playlist.tracks || playlist.tracks.length === 0) return
@@ -286,26 +252,10 @@ function LikedSongs({ guest = false } = {}) {
   }
 
   return (
-    <div className={`page-container hero-page${backdrop.hero || backdrop.art ? ' has-cover-hero' : ''}`}>
+    <div className="page-container hero-page playlist-page liked-page has-cover-hero">
       <CoverBackdrop {...backdrop} />
       <header className="artist-hero">
         <div className="artist-hero-content">
-          {/* Своей обложки у «Понравившихся» обычно нет, а заглушка с нотой —
-              чёрный квадрат. Вместо неё — сердце из логотипа на градиенте
-              шапки. */}
-          {playlist.cover_url ? (
-            <img
-              src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-              alt={playlist.name}
-              decoding="async"
-              className="artist-avatar playlist-hero-cover"
-              onError={handleCoverError}
-            />
-          ) : (
-            <div className="artist-avatar playlist-hero-cover liked-hero-cover" aria-hidden="true">
-              <img className="liked-heart-beat" src={logoHeart} alt="" decoding="async" />
-            </div>
-          )}
           <div className="artist-hero-info">
             <div className="artist-kicker">Плейлист</div>
             <h1 className="artist-name" style={titleFitStyle('Любимое')}>Любимое</h1>
@@ -331,14 +281,7 @@ function LikedSongs({ guest = false } = {}) {
             <Shuffle size={20} />
             <span className="round-actions__label">{shuffling ? 'Загрузка…' : 'Перемешать'}</span>
           </button>
-          <button
-            className="btn btn--primary btn--lg play-button-large round-actions__play"
-            onClick={handlePlay}
-            aria-label="Воспроизвести"
-          >
-            <Play size={24} fill="currentColor" />
-            <span className="round-actions__label">Воспроизвести</span>
-          </button>
+          <PlaylistPlayButton tracks={playlist.tracks} playOptions={playOptions} getQueuePager={queuePager} />
           {!guest && <OfflinePlaylistDownloadButton playlist={{ ...playlist, is_liked: true }} totalTracks={totalTracks} />}
           <button
             className="btn btn--secondary btn--lg play-button-large round-actions__icon"

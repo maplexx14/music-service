@@ -203,7 +203,7 @@ const cancelIdle = (handle) =>
 // конкуренции за сеть и главный поток.
 const WARM_DELAY_MS = 250
 
-function ScreenStack({ renderRoutes, isMobile, warmTabs, onBack }) {
+function ScreenStack({ renderRoutes, isMobile, warmTabs, tabShells = false, onBack }) {
   const location = useLocation()
   const [, forceUpdate] = useReducer((n) => n + 1, 0)
   const mountedTabsRef = useRef(new Set())
@@ -316,7 +316,7 @@ function ScreenStack({ renderRoutes, isMobile, warmTabs, onBack }) {
     <>
       {/* Оболочки всех вкладок готовы сразу: даже до загрузки чанка сосед
           едет под пальцем. Содержимое прогревается по одной странице. */}
-      {TAB_ROOTS.filter((path) => warmTabs || mountedTabsRef.current.has(path)).map((path) => (
+      {TAB_ROOTS.filter((path) => warmTabs || tabShells || mountedTabsRef.current.has(path)).map((path) => (
         <Screen
           key={path}
           id={tabScreenId(path)}

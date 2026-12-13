@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 
 from app import storage
-from app.artist_utils import norm_artist_name, query_names_artist, translit_key
+from app.artist_utils import norm_artist_name, query_names_artist, same_artist, translit_key
 from app.cache import get_cache_async, record_proxy_traffic, set_cache_async
 from app.provider_work import audio_call, background as provider_background, provider_call
 from app.schemas import (
@@ -429,6 +429,76 @@ async def search_ytmusic_artists(q: str, limit: int = 20) -> List[str]:
     return results
 
 
+_ARTIST_COVER_TTL = 7 * 24 * 3600
+_ARTIST_COVER_MISS_TTL = 6 * 3600
+_artist_cover_inflight: dict = {}
+
+
+def _artist_cover_cache_key(name: str) -> str:
+    return f"ytmusic:artist_cover:v1:{translit_key(name)}"
+
+
+async def _cache_artist_cover(name: str, cover_url: Optional[str]) -> None:
+    if cover_url and translit_key(name):
+        await set_cache_async(
+            _artist_cover_cache_key(name),
+            {"cover_url": cover_url},
+            expire=_ARTIST_COVER_TTL,
+        )
+
+
+async def _fetch_artist_cover(display: str, key: str) -> Optional[str]:
+    try:
+        raw = await provider_call(_ytmusic.search, display, filter="artists", limit=5)
+    except Exception:  # noqa: BLE001 — провайдер, временный сбой не кэшируем
+        logger.warning("YouTube Music artist cover lookup failed for %s", display)
+        return None
+
+    cover_url: Optional[str] = None
+    partial_match: Optional[str] = None
+    for item in raw or []:
+        canonical = (item.get("artist") or item.get("title") or item.get("name") or "").strip()
+        thumb = _thumb(item.get("thumbnails"))
+        if not canonical or not thumb:
+            continue
+        if same_artist(display, canonical):
+            cover_url = thumb
+            break
+        if len(key) >= 3 and partial_match is None and _query_names_artist(display, canonical):
+            partial_match = thumb
+
+    cover_url = cover_url or partial_match
+    await set_cache_async(
+        f"ytmusic:artist_cover:v1:{key}",
+        {"cover_url": cover_url},
+        expire=_ARTIST_COVER_TTL if cover_url else _ARTIST_COVER_MISS_TTL,
+    )
+    return cover_url
+
+
+async def ytmusic_artist_cover(name: str) -> Optional[str]:
+    """Фото артиста со страницы YouTube Music с кэшем и дедупликацией."""
+    display = (name or "").strip()
+    key = translit_key(display)
+    if not key:
+        return None
+
+    cache_key = _artist_cover_cache_key(display)
+    cached = await get_cache_async(cache_key)
+    if isinstance(cached, dict):
+        return cached.get("cover_url")
+
+    if _ytmusic is None:
+        return None
+
+    task = _artist_cover_inflight.get(key)
+    if task is None:
+        task = asyncio.ensure_future(_fetch_artist_cover(display, key))
+        _artist_cover_inflight[key] = task
+        task.add_done_callback(lambda _t: _artist_cover_inflight.pop(key, None))
+    return await asyncio.shield(task)
+
+
 async def search_ytmusic_artist_cards(q: str, limit: int = 6) -> List[dict]:
     """То же, что search_ytmusic_artists, но с аватаром: [{name, cover_url}].
 
@@ -471,6 +541,9 @@ async def search_ytmusic_artist_cards(q: str, limit: int = 6) -> List[dict]:
             break
     if out:
         await set_cache_async(cache_key, out, expire=_SEARCH_CACHE_TTL)
+        await asyncio.gather(
+            *(_cache_artist_cover(c["name"], c.get("cover_url")) for c in out if c.get("cover_url"))
+        )
     return out
 
 
@@ -750,6 +823,10 @@ async def ytmusic_artist_profile(request: Request, name: str, limit: int = 60) -
         )
         if complete:
             await set_cache_async(f"{cache_key}:last_good", payload, expire=_ARTIST_PROFILE_LAST_GOOD_TTL)
+        if profile.get("cover_url"):
+            await _cache_artist_cover(display, profile["cover_url"])
+            if profile.get("name") and translit_key(profile["name"]) != translit_key(display):
+                await _cache_artist_cover(profile["name"], profile["cover_url"])
 
     base_url = str(request.base_url).rstrip("/")
     for t in profile["tracks"]:

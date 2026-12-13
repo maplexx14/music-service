@@ -28,6 +28,7 @@ import { noteSpan } from '../utils/frameMeter'
 // updated_at, локальный отбрасываем по savedAt.
 
 export const PLAYER_PERSIST_KEY = 'bolt-player-v2'
+export const PLAYER_POSITION_KEY = 'bolt-player-pos-v2'
 
 // Окно очереди вокруг текущего трека: длинный плейлист целиком раздул бы
 // localStorage (квота ~5 МБ на всё приложение), а дальний хвост дотянется
@@ -54,6 +55,7 @@ const enabled = () => useUiSettingsStore.getState().rememberPlayer
 let userId = null
 let position = 0
 let saveTimer = null
+let posTimer = null
 let installed = false
 let pushTimer = null
 let lastPushAt = 0
@@ -104,7 +106,8 @@ function snapshot() {
 
 function saveNow() {
   clearTimeout(saveTimer)
-  saveTimer = null
+  clearTimeout(posTimer)
+  saveTimer = posTimer = null
   if (!enabled()) return
   const data = snapshot()
   if (!data) return
@@ -112,11 +115,30 @@ function saveNow() {
   const startedAt = performance.now()
   try {
     localStorage.setItem(PLAYER_PERSIST_KEY, JSON.stringify(data))
+    localStorage.removeItem(PLAYER_POSITION_KEY)
   } catch {
     // переполнение квоты / приватный режим — без сохранения, плеер работает
   }
   noteSpan('плеер: сохранение очереди', performance.now() - startedAt)
   if (pushPending) schedulePush()
+}
+
+function savePositionNow() {
+  clearTimeout(posTimer)
+  posTimer = null
+  if (!enabled() || userId == null) return
+  const trackId = usePlayerStore.getState().currentTrack?.id
+  if (trackId == null) return
+  const savedAt = Date.now()
+  localSavedAt = savedAt
+  try {
+    localStorage.setItem(
+      PLAYER_POSITION_KEY,
+      JSON.stringify({ userId, trackId, position, savedAt }),
+    )
+  } catch {
+    /* переполнение квоты / приватный режим */
+  }
 }
 
 function pushNow() {
@@ -151,21 +173,24 @@ function scheduleSave() {
 }
 
 // Позиция текущего трека. Пишем не чаще раза в несколько секунд — зовущая
-// сторона (timeupdate) сама троттлит; здесь только откладываем запись.
+// сторона (timeupdate) сама троттлит; здесь пишем только маленький объект позиции,
+// не сериализуя всю очередь из сотен треков.
 export function notePosition(seconds) {
   if (!Number.isFinite(seconds)) return
   position = seconds
-  scheduleSave()
+  if (!posTimer) posTimer = setTimeout(savePositionNow, SAVE_DEBOUNCE_MS)
 }
 
 function forget() {
   clearTimeout(saveTimer)
+  clearTimeout(posTimer)
   clearTimeout(pushTimer)
-  saveTimer = pushTimer = null
+  saveTimer = posTimer = pushTimer = null
   pushPending = false
   lastPushedKey = null
   try {
     localStorage.removeItem(PLAYER_PERSIST_KEY)
+    localStorage.removeItem(PLAYER_POSITION_KEY)
   } catch {
     /* noop */
   }
@@ -229,6 +254,26 @@ function readLocal() {
   if (data && !(Date.now() - (Number(data.savedAt) || 0) <= MAX_AGE_MS)) {
     forget()
     return null
+  }
+  if (data) {
+    try {
+      const pos = JSON.parse(localStorage.getItem(PLAYER_POSITION_KEY) || 'null')
+      const trackId = data.queue?.[data.currentIndex]?.id
+      if (
+        pos &&
+        pos.userId === data.userId &&
+        trackId != null &&
+        pos.trackId === trackId &&
+        Number.isFinite(pos.position) &&
+        Number(pos.savedAt) >= (Number(data.savedAt) || 0) &&
+        Date.now() - Number(pos.savedAt) <= MAX_AGE_MS
+      ) {
+        data.position = pos.position
+        data.savedAt = pos.savedAt
+      }
+    } catch {
+      /* битая запись позиции не ломает очередь */
+    }
   }
   return data
 }
@@ -308,6 +353,7 @@ async function pullServer(anyPaused = false) {
   lastPushedKey = JSON.stringify(rest)
   try {
     localStorage.setItem(PLAYER_PERSIST_KEY, JSON.stringify({ ...data, userId }))
+    localStorage.removeItem(PLAYER_POSITION_KEY)
   } catch {
     /* noop */
   }
@@ -321,8 +367,9 @@ export function restorePlayer(currentUserId) {
     // Выход: снимки дальше не пишутся ни локально, ни на сервер.
     userId = null
     clearTimeout(saveTimer)
+    clearTimeout(posTimer)
     clearTimeout(pushTimer)
-    saveTimer = pushTimer = null
+    saveTimer = posTimer = pushTimer = null
     pushPending = false
     lastPushedKey = null
     localSavedAt = 0

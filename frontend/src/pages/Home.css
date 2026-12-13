@@ -38,6 +38,7 @@
 /* Переключатель рекомендаций и истории без внешнего кольца. */
 .home-tabs {
   position: relative;
+  z-index: 1;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin: 0;
@@ -60,7 +61,7 @@
   left: 6px;
   width: calc(50% - 6px);
   border-radius: var(--radius-pill);
-  background: #3a3a3c;
+  background: var(--button-fill-selected);
   transition: transform 0.38s var(--ease-drawer);
 }
 
@@ -98,7 +99,7 @@
 }
 
 .home-tab:focus-visible {
-  outline: 2px solid #ffffff;
+  outline: 2px solid var(--brand-accent);
   outline-offset: 2px;
 }
 
@@ -124,7 +125,6 @@
 }
 
 .hero-section {
-  border-radius: 24px;
   padding: 0;
   min-height: 0;
   container-type: size;
@@ -134,14 +134,17 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: #19151d;
   --disc-size: min(640px, 48vw, 64vh);
 }
 
+.hero-section:has(.hero-flow-ambient) {
+  overflow: visible;
+}
+
 /* Typed colors let CSS backgrounds share the shader's gradual palette change. */
-@property --hero-c1 { syntax: '<color>'; inherits: true; initial-value: #8a6fc4; }
-@property --hero-c2 { syntax: '<color>'; inherits: true; initial-value: #5b3a9e; }
-@property --hero-c3 { syntax: '<color>'; inherits: true; initial-value: #2a1a4f; }
+@property --hero-c1 { syntax: '<color>'; inherits: true; initial-value: #7293cf; }
+@property --hero-c2 { syntax: '<color>'; inherits: true; initial-value: #436093; }
+@property --hero-c3 { syntax: '<color>'; inherits: true; initial-value: #222b3e; }
 
 .hero-section {
   transition: --hero-c1 900ms ease-in-out, --hero-c2 900ms ease-in-out, --hero-c3 900ms ease-in-out;
@@ -153,16 +156,6 @@
 
 .hero-section.has-cd {
   --disc-size: min(600px, 44vw, 54vh);
-}
-
-/* A subdued backdrop keeps the records and controls in the foreground. */
-.hero-section::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  background: linear-gradient(180deg, rgba(8, 6, 10, 0.5), rgba(8, 6, 10, 0.68));
-  pointer-events: none;
 }
 
 /* Нижний край потока — на 16px выше плеера, включая его вариант в два ряда. */
@@ -177,35 +170,81 @@
   position: absolute;
   inset: 0;
   z-index: 0;
-  border-radius: inherit;
 }
 
-.hero-section.has-solid-backdrop {
-  transition: none;
+.hero-grainient:not(:has(.hero-flow-ambient)) {
+  background: #171717;
+  mask-image:
+    linear-gradient(transparent, #000 48px, #000 calc(100% - 64px), transparent),
+    linear-gradient(90deg, transparent, #000 48px, #000 calc(100% - 48px), transparent);
+  mask-composite: intersect;
 }
 
-.hero-section.has-solid-backdrop::after {
-  background: rgba(8, 6, 10, 0.28);
-}
-
-.hero-solid {
+/* A subdued backdrop keeps the records and controls in the foreground. */
+.hero-grainient:not(:has(.hero-flow-ambient))::after {
+  content: '';
   position: absolute;
   inset: 0;
-  background: var(--hero-c3);
+  z-index: 0;
+  background: linear-gradient(180deg, rgba(8, 6, 10, 0.5), rgba(8, 6, 10, 0.68));
+  pointer-events: none;
 }
 
 .hero-flow-ambient {
+  --flow-glow-block-outset: 48px;
+  --flow-glow-inline-outset: var(--page-padding, 32px);
+  --flow-glow-mask-width: 50%;
   position: absolute;
-  inset: 0;
-  background: #19151d;
+  inset: calc(-1 * var(--flow-glow-block-outset)) calc(-1 * var(--flow-glow-inline-outset));
+  overflow: hidden;
+  pointer-events: none;
+  mask-image: radial-gradient(ellipse var(--flow-glow-mask-width) 50%, #000 36%, rgb(0 0 0 / 65%) 70%, transparent);
+  --cd-ambient-accent: #414d66;
 }
 
-.hero-flow-ambient > .cd-deck-ambient .cd-deck-ambient-orbit {
+@supports (height: 1cqh) {
+  .hero-flow-ambient {
+    --flow-glow-block-outset: min(16cqh, 96px);
+  }
+}
+
+/* Keep the rays centered on the player as the canvas extends beyond it. */
+.hero-flow-ambient-orbits {
+  position: absolute;
+  inset: var(--flow-glow-block-outset) var(--flow-glow-inline-outset);
+}
+
+.hero-flow-ambient-orbits > .cd-deck-ambient img.cd-deck-ambient-artwork {
+  content: url('../assets/flow-rays.png');
+}
+
+.hero-flow-ambient[data-flow-composed] .cd-deck-ambient-artwork {
+  visibility: hidden;
+}
+
+.flow-ambient-canvas {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.hero-flow-ambient[data-flow-composed] > .flow-ambient-canvas {
+  display: block;
+}
+
+.hero-flow-ambient:has(.hero-flow-ambient-orbits > .cd-deck-ambient[data-paused='false']) > .flow-ambient-canvas {
+  will-change: transform;
+}
+
+.hero-flow-ambient-orbits > .cd-deck-ambient .cd-deck-ambient-orbit {
   width: min(190%, 1400px);
   scale: 1.16 0.9;
 }
 
-.hero-flow-ambient > .cd-deck-ambient {
+.hero-flow-ambient-orbits > .cd-deck-ambient {
   opacity: 0.95;
 }
 
@@ -213,7 +252,6 @@
   position: absolute;
   inset: 0;
   opacity: 0.62;
-  --cd-ambient-accent: #b08ce9;
 }
 
 .hero-flow-ambient-depth .cd-deck-ambient-orbit {
@@ -227,7 +265,7 @@
   position: absolute;
   inset: 0;
   opacity: 0.58;
-  --cd-ambient-accent: #8295df;
+  --cd-ambient-accent: #52665c;
 }
 
 .hero-flow-ambient-secondary .cd-deck-ambient-orbit {
@@ -238,10 +276,6 @@
   --cd-ambient-duration: 67;
   --cd-ambient-direction: -1;
   --cd-ambient-phase: 123.5820895522;
-}
-
-.hero-section:has(.hero-flow-ambient)::after {
-  content: none;
 }
 
 /* Проигрыватель собран заранее и скрыт; по показу выезжает снизу. */
@@ -491,10 +525,6 @@
   transition: transform 0.2s ease, background 0.2s ease;
 }
 
-.wave-title-play {
-  transform: translateX(2px);
-}
-
 /* Поток запускается: иконка крутится, пока не придёт список. */
 .wave-loading-icon {
   animation: wave-loading-spin 0.8s linear infinite;
@@ -634,16 +664,9 @@
   box-shadow: none;
 }
 
-/* Стартовая кнопка на тёмном фоне: мягкое свечение вместо грязной тени и
-   светлое кольцо, чтобы круг отделялся от фона. Треугольник сдвинут вправо
-   на 2px: визуальный центр play сидит левее геометрического. */
 .wave-gif-button--initial {
   border-color: transparent;
   box-shadow: none;
-}
-
-.wave-gif-button--initial .wave-gif-icon > svg {
-  transform: translateX(2px);
 }
 
 /* Иконки и GIF блока потока меняются с затуханием, а не мгновенно
@@ -1013,8 +1036,8 @@
   height: 44px;
   border-radius: 999px;
   border: none;
-  background: var(--brand-accent-fill);
-  color: #ffffff;
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
   display: grid;
   place-items: center;
   cursor: pointer;
@@ -1023,8 +1046,8 @@
 @media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   .page-container.home-page {
     padding-top: 0;
-    --home-logo-height: 48px;
-    --home-header-padding: 8px;
+    --home-logo-height: 44px;
+    --home-header-padding: 4px;
     --home-header-height: calc(var(--safe-top) + var(--home-logo-height) + 2 * var(--home-header-padding));
     --home-header-overlap: 18px;
     --home-intro-bottom: calc(var(--player-bottom) + var(--player-height) + 8px);
@@ -1049,26 +1072,20 @@
     font-size: 14px;
   }
 
-  /* Поток на всю ширину, как шапка: иначе по бокам между шапкой и потоком
-     проглядывает фон экрана. Верхние углы потока прямые — их перекрывают
-     скруглённые нижние углы шапки, и в просвете виден градиент потока. */
+  /* Шапка и поток занимают всю ширину экрана. Шапка перекрывает верх потока. */
   .home-page .home-intro > .hero-section {
     height: max(var(--home-hero-min-height), calc(100vh - var(--home-header-height) + var(--home-header-overlap) - var(--home-intro-bottom) - var(--home-tabs-space)));
     height: max(var(--home-hero-min-height), calc(100dvh - var(--home-header-height) + var(--home-header-overlap) - var(--home-intro-bottom) - var(--home-tabs-space)));
     max-height: none;
     margin: calc(0px - var(--home-header-overlap)) calc(0px - var(--page-padding)) 0;
-    border-radius: 0;
   }
 
-  /* Поток виден за скруглёнными углами шапки. */
   .home-page .home-intro > .mobile-header {
     background-color: transparent;
   }
 
-  /* Шапка — логотип слева, аватар справа, во всю ширину от самого верха
-     экрана, со скруглёнными нижними углами. */
+  /* Шапка на всю ширину с логотипом слева и аватаром справа. */
   .mobile-header {
-    --mobile-header-radius: 24px;
     position: relative;
     z-index: 2;
     isolation: isolate;
@@ -1081,12 +1098,11 @@
     transition: background-color 900ms ease-in-out;
   }
 
-  .mobile-header::before {
+  .home-intro:not(:has(.hero-flow-ambient)) > .mobile-header::before {
     content: '';
     position: absolute;
     inset: 0;
     z-index: -1;
-    border-radius: 0 0 var(--mobile-header-radius) var(--mobile-header-radius);
     background: #000;
     pointer-events: none;
   }
@@ -1115,10 +1131,26 @@
   .mobile-header .mobile-avatar {
     width: 44px;
     height: 44px;
+    background: transparent;
   }
 
-  .hero-grainient {
-    border-radius: 0;
+  .mobile-header .mobile-avatar-img {
+    width: 34px;
+    height: 34px;
+  }
+
+  .hero-grainient:not(:has(.hero-flow-ambient)) {
+    mask-image: linear-gradient(
+      transparent var(--home-header-overlap),
+      #000 calc(var(--home-header-overlap) + 36px),
+      #000 calc(100% - 56px),
+      transparent
+    );
+  }
+
+  .hero-flow-ambient {
+    --flow-glow-inline-outset: 0px;
+    --flow-glow-mask-width: 80%;
   }
 
   .hero-section {

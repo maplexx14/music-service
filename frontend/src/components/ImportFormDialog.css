@@ -6,7 +6,9 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.6);
+  background: var(--dialog-backdrop);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   overscroll-behavior: contain;
   animation: import-form-backdrop-in 180ms var(--ease-out) backwards;
 }
@@ -17,6 +19,7 @@
   max-height: calc(100dvh - 48px);
   min-width: 0;
   outline: none;
+  animation: import-form-pop 220ms cubic-bezier(0.2, 0.9, 0.25, 1) backwards;
 }
 
 .import-form-dialog .import-playlist-form {
@@ -26,6 +29,9 @@
   margin: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  background: var(--dialog-surface);
+  border: none;
+  border-radius: var(--dialog-radius);
   box-shadow: var(--shadow-dialog);
 }
 
@@ -33,6 +39,20 @@
   from { opacity: 0; }
 }
 
+@keyframes import-form-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
+html.no-gpu .import-form-backdrop,
+html.power-save .import-form-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .import-form-backdrop { animation: none; }
+  .import-form-backdrop,
+  .import-form-dialog { animation: none; }
 }

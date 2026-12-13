@@ -1,3 +1,5 @@
+import re
+
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Dict, Optional, List
 from datetime import datetime
@@ -39,9 +41,26 @@ class CaptchaConfig(BaseModel):
     site_key: Optional[str] = None
 
 
+PROFILE_WIDGET_KEYS = (
+    "listening_time",
+    "member_since",
+    "liked_tracks_count",
+    "favorite_track",
+    "favorite_artist",
+    "favorite_genre",
+)
+PROFILE_WIDGET_KEY_SET = frozenset(PROFILE_WIDGET_KEYS)
+
+
 class UserResponse(UserBase):
     id: UUIDString
     avatar_url: Optional[str] = None
+    banner_url: Optional[str] = None
+    bio: Optional[str] = None
+    profile_accent: str = "#ff2d55"
+    profile_show_likes: bool = True
+    profile_show_playlists: bool = True
+    profile_widgets: List[str] = []
     is_active: bool
     is_admin: bool = False
     email_verified: bool = False
@@ -57,6 +76,53 @@ class UserResponse(UserBase):
 
     class Config:
         from_attributes = True
+
+
+class UserProfileUpdate(BaseModel):
+    username: Optional[str] = None
+    full_name: Optional[str] = Field(None, max_length=80)
+    bio: Optional[str] = Field(None, max_length=280)
+    profile_accent: Optional[str] = Field(None, max_length=7)
+    profile_show_likes: Optional[bool] = None
+    profile_show_playlists: Optional[bool] = None
+    profile_widgets: Optional[List[str]] = None
+
+    @field_validator("profile_widgets")
+    @classmethod
+    def validate_profile_widgets(cls, value: Optional[List[str]]) -> Optional[List[str]]:
+        if value is None:
+            return None
+        cleaned = list(dict.fromkeys(str(item).strip() for item in value if str(item).strip()))
+        for key in cleaned:
+            if key not in PROFILE_WIDGET_KEY_SET:
+                raise ValueError(f"Unknown profile widget: {key}")
+        return cleaned
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        value = value.strip().lstrip("@")
+        if not re.fullmatch(r"[A-Za-z0-9_]{3,32}", value):
+            raise ValueError("username must be 3-32 characters using letters, digits or underscore")
+        return value
+
+    @field_validator("profile_accent")
+    @classmethod
+    def validate_accent(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return value
+        value = value.strip()
+        if not value:
+            return "#ff2d55"
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            raise ValueError("profile_accent must be a hex color")
+        return value.lower()
+
+
+class UserProfileUpdateResponse(UserResponse):
+    access_token: Optional[str] = None
 
 
 class PendingRegistrationResponse(UserBase):
@@ -379,6 +445,19 @@ class PlaylistSummaryResponse(PlaylistBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
     track_count: int = 0
+    cover_urls: List[str] = []
+
+    @field_validator("cover_urls", mode="before")
+    @classmethod
+    def _normalize_cover_urls(cls, value) -> List[str]:
+        if not value:
+            return []
+        result: List[str] = []
+        for item in value:
+            normalized = storage.normalize_cover_url(item)
+            if normalized and normalized not in result:
+                result.append(normalized)
+        return result[:4]
 
     class Config:
         from_attributes = True
@@ -386,6 +465,56 @@ class PlaylistSummaryResponse(PlaylistBase):
 
 class PlaylistResponse(PlaylistSummaryResponse):
     tracks: List[TrackResponse] = []
+
+
+class ProfileFavoriteTrack(BaseModel):
+    id: UUIDString
+    title: str
+    artist: str
+    cover_url: Optional[str] = None
+    play_count: int = 0
+
+
+class ProfileFavoriteArtist(BaseModel):
+    name: str
+    play_count: int = 0
+    cover_url: Optional[str] = None
+
+
+class ProfileFavoriteGenre(BaseModel):
+    key: str
+    label: str
+
+
+class UserProfileWidgetsData(BaseModel):
+    listening_time_seconds: int = 0
+    member_since: datetime
+    liked_tracks_count: int = 0
+    favorite_track: Optional[ProfileFavoriteTrack] = None
+    favorite_artist: Optional[ProfileFavoriteArtist] = None
+    favorite_genre: Optional[ProfileFavoriteGenre] = None
+
+
+class UserProfileResponse(BaseModel):
+    id: UUIDString
+    username: str
+    full_name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    banner_url: Optional[str] = None
+    bio: Optional[str] = None
+    profile_accent: str = "#ff2d55"
+    profile_show_likes: bool = True
+    preferred_genres: List[str] = []
+    preferred_artists: List[str] = []
+    created_at: datetime
+    profile_show_playlists: bool = True
+    profile_widgets: List[str] = []
+    widgets_data: Optional[UserProfileWidgetsData] = None
+    is_owner: bool = False
+    stats: Dict[str, int] = {}
+    playlists: List[PlaylistSummaryResponse] = []
+    owner_playlists: List[PlaylistSummaryResponse] = []
+    liked_tracks: List[TrackResponse] = []
 
 
 class PlaylistUpdate(BaseModel):

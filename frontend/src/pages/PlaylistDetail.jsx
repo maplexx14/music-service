@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePlayerStore } from '../store/playerStore'
-import { Play, Share, Shuffle } from '@/components/icons'
+import { Share, Shuffle } from '@/components/icons'
 import api from '../services/api'
 import {
   peekCache,
@@ -15,11 +15,10 @@ import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
 import VirtualTrackBody from '../components/VirtualTrackBody'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
+import PlaylistPlayButton from '../components/PlaylistPlayButton'
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll'
 import { toast } from '../store/toastStore'
-import defaultCover from '../assets/default-cover.webp'
-import { resolveCoverUrl, handleCoverError } from '../utils/media'
 import { titleFitStyle } from '../utils/titleFit'
 import { plural } from '../utils/format'
 import CoverBackdrop, { useCoverBackdrop } from '../components/CoverBackdrop'
@@ -65,7 +64,10 @@ function PlaylistDetail() {
   const likedTrackIds = usePlayerStore((s) => s.likedTrackIds)
   const toggleTrackLike = usePlayerStore((s) => s.toggleTrackLike)
   const fetchLikedTracks = usePlayerStore((s) => s.fetchLikedTracks)
-  const backdrop = useCoverBackdrop(playlist?.cover_url)
+  const backdrop = useCoverBackdrop(
+    playlist?.cover_url || playlist?.cover_urls?.[0] || playlist?.tracks?.[0]?.cover_url,
+    { forceHero: true },
+  )
 
   useEffect(() => {
     // Смена id без размонтирования: подставляем кэш нового плейлиста, а не
@@ -154,13 +156,7 @@ function PlaylistDetail() {
   // загруженном треке: для плеера это выглядело как конец плейлиста. Пейджер
   // говорит плееру, откуда дотянуть хвост самому, не дожидаясь прокрутки.
   const queuePager = () => offline ? null : ({ url: `/playlists/${id}`, total: totalTracks })
-  const playOptions = { context: { kind: 'playlist', title: playlist?.name } }
-
-  const handlePlay = () => {
-    if (playlist.tracks && playlist.tracks.length > 0) {
-      playPlaylist(playlist.tracks, 0, null, queuePager(), playOptions)
-    }
-  }
+  const playOptions = { context: { kind: 'playlist', title: playlist?.name, playlistId: id } }
 
   const handleShuffle = async () => {
     if (shuffling || !playlist.tracks || playlist.tracks.length === 0) return
@@ -206,17 +202,10 @@ function PlaylistDetail() {
   if (!playlist) return <PageLoadError title="Не удалось загрузить плейлист" onRetry={fetchPlaylist} />
 
   return (
-    <div className="page-container hero-page">
-      <CoverBackdrop solid {...backdrop} />
+    <div className={`page-container hero-page playlist-page${backdrop.hero ? ' has-cover-hero' : ''}`}>
+      <CoverBackdrop {...backdrop} />
       <header className="artist-hero">
         <div className="artist-hero-content">
-          <img
-            src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-            alt={playlist.name}
-            decoding="async"
-            className="artist-avatar playlist-hero-cover"
-            onError={handleCoverError}
-          />
           <div className="artist-hero-info">
             <div className="artist-kicker">Плейлист</div>
             <h1 className="artist-name" style={titleFitStyle(playlist.name)}>{playlist.name}</h1>
@@ -243,14 +232,7 @@ function PlaylistDetail() {
             <Shuffle size={20} />
             <span className="round-actions__label">{shuffling ? 'Загрузка…' : 'Перемешать'}</span>
           </button>
-          <button
-            className="btn btn--primary btn--lg play-button-large round-actions__play"
-            onClick={handlePlay}
-            aria-label="Воспроизвести"
-          >
-            <Play size={24} fill="currentColor" />
-            <span className="round-actions__label">Воспроизвести</span>
-          </button>
+          <PlaylistPlayButton tracks={playlist.tracks} playOptions={playOptions} getQueuePager={queuePager} />
           <OfflinePlaylistDownloadButton playlist={playlist} totalTracks={totalTracks} />
           <button
             className="btn btn--secondary btn--lg play-button-large round-actions__icon"

@@ -41,7 +41,7 @@ export function tabForLocation(location) {
 }
 
 const resumablePath = (path) => typeof path === 'string' &&
-  /^\/(?:$|search(?:[?#]|$)|liked(?:[?#]|$)|playlists(?:[/?#]|$)|artists\/|albums\/|track\/|external\/|settings(?:[/?#]|$))/.test(path) &&
+  /^\/(?:$|search(?:[?#]|$)|liked(?:[?#]|$)|playlists(?:[/?#]|$)|artists\/|albums\/|track\/|external\/|u\/|settings(?:[/?#]|$))/.test(path) &&
   !path.startsWith('//')
 
 const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
@@ -69,6 +69,7 @@ export const canGoBack = () => (window.history.state?.idx ?? 0) > 0
 const viewTransitionsEnabled = () =>
   typeof document !== 'undefined' &&
   typeof document.startViewTransition === 'function' &&
+  !((isStandalone || Boolean(window.__boltAndroid)) && isMobileViewport()) &&
   !prefersReducedMotion() &&
   !document.documentElement.classList.contains('lite-mode')
 

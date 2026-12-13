@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
+        requestHighRefreshRate()
 
         val diagnostics = getSharedPreferences("restart-diagnostics", MODE_PRIVATE)
         val restartReason = diagnostics.getString("renderer-restart", null)
@@ -134,7 +136,7 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null) {
             suggestWebViewUpdate()
-            updater.checkOnStart()
+            webView.postDelayed({ if (!isFinishing && !isDestroyed) updater.checkOnStart() }, 4000L)
         }
 
         if (savedInstanceState != null) {
@@ -276,6 +278,9 @@ class MainActivity : ComponentActivity() {
         // У сайта своя тёмная тема — принудительное затемнение WebView её портит.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(view.settings, false)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         }
 
         CookieManager.getInstance().apply {
@@ -604,6 +609,22 @@ class MainActivity : ComponentActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = (16 * density).toInt() },
             )
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun requestHighRefreshRate() {
+        val currentDisplay: Display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display ?: windowManager.defaultDisplay
+        } else {
+            windowManager.defaultDisplay
+        } ?: return
+        val currentMode = currentDisplay.mode ?: return
+        val best = currentDisplay.supportedModes
+            .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        if (best.modeId != currentMode.modeId) {
+            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
         }
     }
 

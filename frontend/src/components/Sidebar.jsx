@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { Home, Search, Library, Heart, ChevronLeft, Shield, Settings2, MessageCircle } from '@/components/icons'
 import { useAuthStore } from '../store/authStore'
 import { prefetchRouteChunk } from './Layout'
+import PlaylistCover from './PlaylistCover'
 import TasteAvatar from './TasteAvatar'
 import api from '../services/api'
 import {
@@ -15,10 +16,8 @@ import {
 } from '../services/pageCache'
 import { useImportStore } from '../store/importStore'
 import { isTabRoot, tabForLocation } from '../services/navigation'
-import defaultCover from '../assets/default-cover.webp'
-import logoHeart from '../assets/loader-heart.webp'
-import brandWordmark from '../assets/bolt-wordmark.webp'
-import { resolveCoverUrl, handleCoverError } from '../utils/media'
+import logoHeart from '../assets/bolt-logo.png'
+import brandWordmark from '../assets/bolt-wordmark-desktop.webp'
 import { plural } from '../utils/format'
 import './Sidebar.css'
 import { useOffline } from '../hooks/useOffline'
@@ -87,7 +86,12 @@ function Sidebar({ isCollapsed, onToggleCollapse }) {
               onPointerDown={() => prefetchRouteChunk(item.path)}
             >
               <Icon size={28} fill={isActive ? 'currentColor' : 'none'} />
-              {!isCollapsed && <span>{item.label}</span>}
+              {!isCollapsed && (
+                <span className="nav-item-text">
+                  <span>{item.label}</span>
+                  {item.beta && <span className="nav-item-beta">бета</span>}
+                </span>
+              )}
             </Link>
           )
         })}
@@ -116,14 +120,7 @@ function Sidebar({ isCollapsed, onToggleCollapse }) {
                 title={isCollapsed ? playlist.name : undefined}
                 {...(!offline && intentPrefetchHandlers(() => prefetchPlaylist(playlist.id)))}
               >
-                <img
-                  src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-                  alt=""
-                  className="sidebar-playlist-cover"
-                  loading="lazy"
-                  decoding="async"
-                  onError={handleCoverError}
-                />
+                <PlaylistCover playlist={playlist} className="sidebar-playlist-cover" thumb />
                 {!isCollapsed && (
                   <div className="sidebar-playlist-text">
                     <div className="sidebar-playlist-name" title={playlist.name}>{playlist.name}</div>
@@ -167,6 +164,7 @@ function Sidebar({ isCollapsed, onToggleCollapse }) {
               <TasteAvatar user={user} className="user-avatar" />
               <div className="user-details">
                 <div className="user-name">{user?.full_name || user?.username || 'Гость'}</div>
+                {user?.username && <div className="user-tag">@{user.username}</div>}
               </div>
               <Settings2 size={16} className="profile-chevron" aria-hidden="true" />
             </div>

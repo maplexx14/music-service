@@ -6,7 +6,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-app-mobile);
+  background:
+    radial-gradient(60% 55% at 15% 15%, rgba(var(--brand-blue-rgb), 0.14) 0%, transparent 70%),
+    radial-gradient(50% 45% at 85% 20%, rgba(var(--brand-mint-rgb), 0.08) 0%, transparent 70%),
+    radial-gradient(55% 50% at 75% 88%, rgba(var(--brand-coral-rgb), 0.11) 0%, transparent 72%),
+    var(--bg-app-mobile, #050505);
   padding: 20px;
 }
 

@@ -362,7 +362,7 @@ function Layout({ renderRoutes }) {
       }}>
       {!isMobile && <Sidebar isCollapsed={isCollapsed} onToggleCollapse={toggleCollapse} />}
       <main ref={mainRef} className="main-content">
-        <ScreenStack renderRoutes={renderRoutes} isMobile={isMobile} warmTabs={swipeEnabled} onBack={goBack} />
+        <ScreenStack renderRoutes={renderRoutes} isMobile={isMobile} warmTabs={false} tabShells={swipeEnabled} onBack={goBack} />
         {!isAuthenticated && location.pathname !== '/search' && <GuestPageLock />}
       </main>
       <MeterProfiler id="мини-плеер">

@@ -364,3 +364,44 @@ test('swipe release samples the aligned plane before moving without reparenting 
   assert.equal(draws.length, 2, 'Normalize the padded queue bitmap only after the animation finishes')
   exchange.dispose()
 })
+
+test('settle finishes an active swipe exchange and tolerates missing incoming canvas', async () => {
+  const animations = []
+  let held = false, sliding = false, completed = false, prepared = false, released = false
+  globalThis.document = { timeline: { currentTime: 10 } }
+  globalThis.getComputedStyle = () => ({ transform: 'rotate(12deg)' })
+  const animate = function (frames, options) {
+    const animation = { element: this, frames, options, cancel() { this.cancelled = true } }
+    animations.push(animation)
+    return animation
+  }
+  const overlay = { animate, style: { translate: '-60px 0px 2px' } }
+  let hasCanvas = true
+  const arriving = { width: 512, height: 512, style: {}, classList: { contains: () => false, remove() {} } }
+  const incoming = { parentElement: overlay, animate, querySelector: () => hasCanvas ? arriving : null }
+  const original = { width: 512, height: 512, style: {}, classList: { add() {} }, remove() {} }
+  const layer = { parentElement: overlay, append() {} }
+  const exchange = createCdDiscExchange({
+    canvas: original, layer, canAnimate: () => true, align: () => Promise.resolve(),
+    paint() {}, onCanvas() {},
+    onHold: value => { held = value }, onSlide: value => { sliding = value }, onChange() {},
+  })
+  exchange.begin(1, {
+    incoming,
+    swipe: () => ({ element: overlay, from: -60, to: -240, velocity: -1 }),
+    prepare: () => { prepared = true; overlay.style.translate = '' },
+    release: () => { released = true },
+  }, () => { completed = true })
+  assert.equal(exchange.isActive(), true)
+  await Promise.resolve()
+  hasCanvas = false
+  exchange.settle()
+  assert.equal(exchange.isActive(), false)
+  assert.equal(held, false)
+  assert.equal(sliding, false)
+  assert.equal(prepared, true)
+  assert.equal(released, true)
+  assert.equal(completed, true)
+  assert.ok(animations.every(a => a.cancelled))
+  exchange.dispose()
+})

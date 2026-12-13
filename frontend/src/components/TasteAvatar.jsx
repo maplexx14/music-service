@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import api from '../services/api'
 import heartImage from '../assets/loader-heart.webp'
+import { resolveCoverUrl } from '../utils/media'
 import './TasteAvatar.css'
 
 // Аватарка по музыкальному вкусу в стилистике логотипа: рисунок из жидкого
@@ -158,7 +159,14 @@ function useDetectedGenres(userId) {
 
 function TasteAvatar({ user, className }) {
   const id = useId()
+  const avatarUrl = resolveCoverUrl(user?.avatar_url, true)
+  const [avatarFailed, setAvatarFailed] = useState(false)
   const detected = useDetectedGenres(user?.id)
+
+  useEffect(() => {
+    setAvatarFailed(false)
+  }, [avatarUrl])
+
   // Слушает сервис — верим ему; выбор в онбординге — запасной вариант.
   const keys = [...new Set([...(detected || []), ...(user?.preferred_genres || [])].map(toKey).filter(Boolean))]
   const name = user?.username || ''
@@ -180,6 +188,14 @@ function TasteAvatar({ user, className }) {
   const lightX = Math.round(20 + rand() * 60)
   const wobbleSeed = hash(name) % 97
   const [tr, tg, tb] = rgb01(colors[2])
+
+  if (avatarUrl && !avatarFailed) {
+    return (
+      <span className={`taste-avatar taste-avatar--photo ${className || ''}`} aria-hidden={true}>
+        <img src={avatarUrl} alt={''} onError={() => setAvatarFailed(true)} />
+      </span>
+    )
+  }
 
   // Четыре статичных пятна с положением и размером, выбранными по имени.
   const blobs = [colors[1], colors[2], second[1], second[2]].map((color, i) => ({

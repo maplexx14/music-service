@@ -26,11 +26,11 @@
 // Нельзя менять видимое на pointerdown: WebKit принимает это за меню по
 // наведению и не отправляет клик вовсе. Здесь действие идёт на pointerup.
 
-const SLOP_PX = 10
+const SLOP_PX = 12
 // Меньше LONG_PRESS_MS в TrackContextMenu (450): к этому моменту меню уже
 // открылось, и тап поверх него был бы лишним.
 const LONG_PRESS_MS = 400
-const EDGE_PX = 20
+const hasEdgeGuard = () => typeof navigator !== 'undefined' && navigator.standalone === true
 // Сколько ждать событий WebKit, которые надо погасить. Они могут и не прийти:
 // если наше действие изменило экран, WebKit клик не отправляет.
 const SUPPRESS_MS = 700
@@ -88,7 +88,7 @@ export function installFastTap() {
       pending = null
       // Новое осознанное нажатие — уже не дубль предыдущего тапа.
       if (e.isPrimary) suppress = null
-      if (e.pointerType !== 'touch' || !e.isPrimary || e.clientX <= EDGE_PX) return
+      if (e.pointerType !== 'touch' || !e.isPrimary || (hasEdgeGuard() && e.clientX <= 20)) return
       const el = touchTapTarget(e)
       if (el) pending = { el, x: e.clientX, y: e.clientY, at: e.timeStamp }
     },

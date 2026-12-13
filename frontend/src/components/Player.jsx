@@ -1,6 +1,6 @@
 import { getTrackDbId } from '../utils/identifiers'
 import { onlineTrackUrl, retryTrackUrl } from '../services/trackSource'
-import { offlineAudioUrl, useOfflineTracks } from '../services/offlineTracks'
+import { offlineAudioUrl, useOfflineTracks, offlineTrackKey, downloadTrack, removeOfflineTrack, cancelDownload } from '../services/offlineTracks'
 import { isOffline } from '../services/connectivity'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -11,10 +11,10 @@ import {
   trackLikeKey,
   usePlayerStore,
 } from '../store/playerStore'
-import { Volume2, ThumbsDown, ShieldCheck, MoreHorizontal } from '@/components/icons'
+import { Volume2, ThumbsDown, ShieldCheck, MoreHorizontal, Check, X } from '@/components/icons'
 import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, ListPlus, Download, AlignLeft } from './icons/PlayerIcons'
 import LikeHeart from './LikeHeart'
-import OfflineDownloadButton from './OfflineDownloadButton'
+import DownloadProgress from './DownloadProgress'
 import api from '../services/api'
 import defaultCover from '../assets/default-cover.webp'
 import { resolveCoverUrl, handleCoverError, isCoverReady, preloadCover } from '../utils/media'
@@ -45,6 +45,7 @@ import { createPlaybackRecovery } from '../services/playbackRecovery'
 import { notePosition, restorePlayer, takeRestorePosition } from '../services/playerPersist'
 import { registerSkipForward } from '../services/playerTransport'
 import { isAndroidApp, sendTrackFeedback, subscribeAndroidPlayback } from '../services/androidApp'
+import { maybeAutoDownload } from '../services/autoDownload'
 
 // Сколько ждать фонового прогрева hi-res обложки (см. эффект прогрева).
 const COVER_WARM_TIMEOUT_MS = 10000
@@ -281,13 +282,17 @@ function PlayerProgress({ audioRef, seekable }) {
   const surfaceRef = useRef(null)
   const fillRef = useRef(null)
   const headRef = useRef(null)
+  const isFirefox = typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent)
+  const useNative = !seekable || !isFirefox
   usePlaybackProgress(
-    [
-      { ref: surfaceRef, frame: progressShift },
-      { ref: fillRef, frame: progressShift },
-      { ref: headRef, frame: progressShift },
-    ],
-    { stepped: liteMode, frameRate: 60, native: false },
+    seekable
+      ? [
+          { ref: surfaceRef, frame: progressShift },
+          { ref: fillRef, frame: progressShift },
+          { ref: headRef, frame: progressShift },
+        ]
+      : [{ ref: surfaceRef, frame: progressShift }],
+    { stepped: liteMode || powerSave, frameRate: useNative ? 0 : 60, native: useNative },
   )
 
   const handleSeek = (e) => {
@@ -362,6 +367,170 @@ function MiniGhost({ track, slot }) {
   )
 }
 
+function PlayerTrackMenu({
+  track,
+  isDisliked,
+  loadingDislike,
+  isAdmin,
+  isExternalTrack,
+  onDislike,
+  onAddToPlaylist,
+  onOpenCensor,
+  onClose,
+}) {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
+  const { tracks: offlineTracks, jobs: downloadJobs } = useOfflineTracks()
+  const downloadKey = offlineTrackKey(track)
+  const isDownloaded = Boolean(downloadKey) && offlineTracks.some((entry) => entry.key === downloadKey)
+  const downloading = downloadKey ? downloadJobs[downloadKey] : null
+  const canOfflineDownload = isAuthenticated && Boolean(downloadKey)
+
+  const handleOfflineToggle = (event) => {
+    event.stopPropagation()
+    onClose()
+    if (downloading) {
+      cancelDownload(downloadKey)
+      return
+    }
+    const action = isDownloaded
+      ? removeOfflineTrack(downloadKey)
+      : downloadTrack(track, useAuthStore.getState().token)
+    action
+      .then(() => toast.success(isDownloaded ? 'Скачанный трек удалён' : 'Трек доступен офлайн'))
+      .catch((error) => {
+        if (error.name !== 'AbortError') toast.error(error.message || 'Не удалось скачать трек')
+      })
+  }
+
+  const handleKeyDown = (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not([disabled])')]
+    if (!items.length) return
+    event.preventDefault()
+    const currentIndex = items.indexOf(document.activeElement)
+    let nextIndex = 0
+    if (event.key === 'ArrowDown') nextIndex = currentIndex < items.length - 1 ? currentIndex + 1 : 0
+    else if (event.key === 'ArrowUp') nextIndex = currentIndex > 0 ? currentIndex - 1 : items.length - 1
+    else if (event.key === 'End') nextIndex = items.length - 1
+    items[nextIndex]?.focus()
+  }
+
+  const offlineLabel = isDownloaded
+    ? 'Удалить скачанный трек'
+    : downloading
+      ? `Отменить скачивание${downloading.progress == null ? '' : ` (${Math.round(downloading.progress)}%)`}`
+      : 'Скачать для офлайн'
+
+  return (
+    <div
+      className="player-track-menu"
+      role="menu"
+      aria-label="Действия с треком"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={handleKeyDown}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className="player-track-menu-item"
+        onClick={(event) => {
+          event.stopPropagation()
+          onClose()
+          onAddToPlaylist()
+        }}
+      >
+        <ListPlus size={17} />
+        <span className="player-track-menu-label">Добавить в плейлист</span>
+      </button>
+      {canOfflineDownload && (
+        <button
+          type="button"
+          role="menuitem"
+          className={`player-track-menu-item${isDownloaded ? ' is-downloaded' : ''}${downloading ? ' is-downloading' : ''}`}
+          onClick={handleOfflineToggle}
+          aria-label={offlineLabel}
+        >
+          {downloading ? (
+            <>
+              <X size={17} />
+              <span className="player-track-menu-label">Отменить скачивание</span>
+              {downloading.progress != null && (
+                <span className="player-track-menu-badge">{Math.round(downloading.progress)}%</span>
+              )}
+              <DownloadProgress
+                value={downloading.progress}
+                className="player-track-menu-progress"
+                label="Скачивание трека"
+              />
+            </>
+          ) : isDownloaded ? (
+            <>
+              <Check size={17} />
+              <span className="player-track-menu-label">Скачано</span>
+              <span className="player-track-menu-hint">Удалить</span>
+            </>
+          ) : (
+            <>
+              <Download size={17} />
+              <span className="player-track-menu-label">Скачать для офлайн</span>
+            </>
+          )}
+        </button>
+      )}
+      {isExternalTrack && track.download_allowed && track.download_url && (
+        <a
+          role="menuitem"
+          className="player-track-menu-item"
+          href={track.download_url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(event) => {
+            event.stopPropagation()
+            onClose()
+            if (isOffline()) {
+              event.preventDefault()
+              toast.info('Для скачивания файла нужен интернет')
+            }
+          }}
+        >
+          <Download size={17} />
+          <span className="player-track-menu-label">Скачать файл</span>
+        </a>
+      )}
+      {isAdmin && track.source === 'ytmusic' && track.external_id && (
+        <button
+          type="button"
+          role="menuitem"
+          className="player-track-menu-item"
+          onClick={(event) => {
+            event.stopPropagation()
+            onClose()
+            onOpenCensor()
+          }}
+        >
+          <ShieldCheck size={17} />
+          <span className="player-track-menu-label">Оригинал без цензуры</span>
+        </button>
+      )}
+      <div className="player-track-menu-divider" role="separator" />
+      <button
+        type="button"
+        role="menuitem"
+        className={`player-track-menu-item player-track-menu-item--danger${isDisliked ? ' is-active' : ''}`}
+        onClick={(event) => {
+          event.stopPropagation()
+          onClose()
+          onDislike()
+        }}
+        disabled={loadingDislike}
+      >
+        <ThumbsDown size={17} fill={isDisliked ? 'currentColor' : 'none'} />
+        <span className="player-track-menu-label">{isDisliked ? 'Убрать «не нравится»' : 'Не нравится'}</span>
+      </button>
+    </div>
+  )
+}
+
 function PlayerInner() {
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   // Определяем платформу для iOS-специфичной логики
@@ -417,7 +586,10 @@ function PlayerInner() {
   const materializeCurrentTrack = usePlayerStore((s) => s.materializeCurrentTrack)
   const prefetchNext = usePlayerStore((s) => s.prefetchNext)
 
-  const { syncedLines, plainText, loading: lyricsLoading, error: lyricsError } = useLyrics(isAuthenticated ? currentTrack : null)
+  const isMobile = useCompactLayout()
+  const { syncedLines, plainText, loading: lyricsLoading, error: lyricsError } = useLyrics(
+    isAuthenticated && !isMobile ? currentTrack : null,
+  )
   const hasLyrics = syncedLines.length > 0 || plainText.length > 0
   const seekRequest = usePlayerStore((s) => s.seekRequest)
   const clearSeekRequest = usePlayerStore((s) => s.clearSeekRequest)
@@ -559,6 +731,10 @@ function PlayerInner() {
     }
   }, [trackMenuOpen])
 
+  useEffect(() => {
+    setTrackMenuOpen(false)
+  }, [currentTrack?.id])
+
 
   useEffect(() => {
     if (!volumeOpen) return undefined
@@ -651,7 +827,6 @@ function PlayerInner() {
   const upNext = usePlayerStore((s) => s.getNextTrack(1))
   const hasQueuePager = usePlayerStore((s) => Boolean(s.queuePager))
   const stripRef = useRef(null)
-  const isMobile = useCompactLayout()
   const { handlers: swipeHandlers, swipedRef } = useTrackCarousel({
     enabled: isMobile,
     ignore: '[role="slider"], .player-progress-top',
@@ -833,6 +1008,19 @@ function PlayerInner() {
       if (!document.hidden) setCurrentTime(audio.currentTime)
       if (sec % POSITION_RESYNC_SEC === 0) syncPositionState()
       maybePreloadNext(audio)
+      const playerState = usePlayerStore.getState()
+      maybeAutoDownload({
+        track: playerState.currentTrack,
+        isPlaying: playerState.isPlaying,
+        guestMode: playerState.guestMode,
+        currentTime: audio.currentTime,
+        duration: audio.duration,
+        paused: audio.paused,
+        seeking: audio.seeking,
+        hasError: Boolean(audio.error),
+        bufferedAhead: engine.bufferedAhead(audio),
+        fullyBuffered: engine.isFullyBuffered(audio),
+      })
     }
     // Прогрев следующего трека во ВТОРОЙ <audio> — то, ради чего затевался
     // движок: к моменту перехода данные уже в буфере, и в фоне переключение
@@ -1392,11 +1580,13 @@ function PlayerInner() {
   useEffect(() => {
     const trackId = currentTrack?.id ?? null
     const url = resolveRawUrl(currentTrack)
-    setAudioSource((previous) =>
-      previous?.trackId === trackId && sameStream(previous.retryOf, url)
-        ? previous
-        : { trackId, url }
-    )
+    setAudioSource((previous) => {
+      if (previous?.trackId === trackId) {
+        if (sameStream(previous.retryOf, url)) return previous
+        if (previous.url && !isOffline()) return previous
+      }
+      return { trackId, url }
+    })
   }, [currentTrack, offlineReady])
 
   // src на <audio> ставим императивно и ТОЛЬКО при реальном изменении, а не
@@ -2751,74 +2941,17 @@ function PlayerInner() {
               <MoreHorizontal size={18} />
             </button>
             {trackMenuOpen && (
-              <div className="player-track-menu" role="menu" aria-label="Действия с треком">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={`player-track-menu-item${isDisliked ? ' is-active' : ''}`}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setTrackMenuOpen(false)
-                    handleDislike()
-                  }}
-                  disabled={loadingDislike}
-                >
-                  <ThumbsDown size={18} fill={isDisliked ? 'currentColor' : 'none'} />
-                  <span>{isDisliked ? 'Убрать отметку «не нравится»' : 'Не нравится'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="player-track-menu-item"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setTrackMenuOpen(false)
-                    handleOpenAddToPlaylist()
-                  }}
-                >
-                  <ListPlus size={18} />
-                  <span>Добавить в плейлист</span>
-                </button>
-                {isAdmin && currentTrack.source === 'ytmusic' && currentTrack.external_id && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="player-track-menu-item"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setTrackMenuOpen(false)
-                      openCensorDialog(currentTrack)
-                    }}
-                  >
-                    <ShieldCheck size={18} />
-                    <span>Оригинал без цензуры</span>
-                  </button>
-                )}
-                <div className="player-track-menu-row">
-                  <Download size={18} aria-hidden="true" />
-                  <span>Скачивание</span>
-                  <OfflineDownloadButton track={currentTrack} size={18} className="player-track-menu-action" />
-                </div>
-                {isExternalTrack && currentTrack.download_allowed && currentTrack.download_url && (
-                  <a
-                    className="player-track-menu-row player-track-menu-link"
-                    href={currentTrack.download_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setTrackMenuOpen(false)
-                      if (isOffline()) {
-                        event.preventDefault()
-                        toast.info('Для скачивания файла нужен интернет')
-                      }
-                    }}
-                  >
-                    <Download size={18} aria-hidden="true" />
-                    <span>Скачать файл</span>
-                  </a>
-                )}
-              </div>
+              <PlayerTrackMenu
+                track={currentTrack}
+                isDisliked={isDisliked}
+                loadingDislike={loadingDislike}
+                isAdmin={isAdmin}
+                isExternalTrack={isExternalTrack}
+                onDislike={handleDislike}
+                onAddToPlaylist={handleOpenAddToPlaylist}
+                onOpenCensor={() => openCensorDialog(currentTrack)}
+                onClose={() => setTrackMenuOpen(false)}
+              />
             )}
           </div>
         )}
@@ -2848,7 +2981,7 @@ function PlayerInner() {
             {isPlaying ? (
               <Pause size={24} fill="currentColor" />
             ) : (
-              <Play size={24} fill="currentColor" style={{ marginLeft: 2 }} />
+              <Play size={24} fill="currentColor" />
             )}
           </button>
           <button

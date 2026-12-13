@@ -15,7 +15,7 @@ export function cdGpuVolumeSources(parent) {
 }
 
 export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAnimating = () => true, isInteracting = () => false,
-  refreshAligned = false, pixelRatioCap = 1.5, getDiscTransform, getMotionTransform, getMotionEnvelope, onDiscProjection, onFailure }) {
+  refreshAligned = false, pixelRatioCap = 1.5, getDiscTransform, getMotionTransform, getMotionEnvelope, onDiscProjection, onMotionProjection, onFailure }) {
   const canvas = document.createElement('canvas')
   canvas.className = 'cd-deck-gpu-volume'
   // Perspective transforms need multisampling as well as filtered textures
@@ -93,10 +93,10 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
   parent.append(still)
   const cadence = createCdFrameCadence()
   const displayCadence = createCdDisplayCadence(frameRate || 60)
-  let layers = [], visible = false, running = false, frame = 0, draws = 0, disposed = false, failed = false
+  let layers = [], visible = false, running = false, hideDisc = false, frame = 0, draws = 0, disposed = false, failed = false
   let shellSources = [], layout = null, layoutDirty = true
   let uploads = 0, uploadedBytes = 0
-  let layoutKey = '', projectionKey = '', projection, lastDiscProjection = ''
+  let layoutKey = '', projectionKey = '', projection, lastDiscProjection = '', lastMotionProjection = ''
   let envelopeKey = '', envelopeMatrices, envelopeBounds
   const fail = error => {
     if (disposed || failed) return
@@ -104,6 +104,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
     if (frame) { cancelAnimationFrame(frame); frame = 0 }
     parent.classList.remove('has-gpu-volume'); canvas.style.display = still.style.display = 'none'
     delete parent.dataset.cdGpuVolume
+    delete parent.dataset.cdGpuLiveDisc
     onFailure?.(error)
   }
   canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); fail(new Error('CD compositor context lost')) })
@@ -277,6 +278,13 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
       projectionKey = nextProjectionKey
       projection = new DOMMatrix().translate(originX, originY).multiply(new DOMMatrix(transform === 'none' ? undefined : transform)).translate(-originX, -originY)
     }
+    if (hideDisc && onMotionProjection) {
+      const motionKey = `${originX}:${originY}:${transform}`
+      if (lastMotionProjection !== motionKey) {
+        lastMotionProjection = motionKey
+        onMotionProjection(transform, originX, originY)
+      }
+    }
     gl.uniformMatrix4fv(projectionLocation, false, projection.toFloat32Array())
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
     drawShell()
@@ -306,7 +314,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
         layer.scaled = layer.base.scale(cssWidth, cssHeight).toFloat32Array()
       }
       let matrix = layer.base, uniform = layer.scaled
-      if (disc) {
+      if (disc && !hideDisc) {
         const seating = source.parentElement?.getAnimations?.().find(a => a.id === 'cd-disc-seat' && a.playState === 'running')
         const progress = seating?.effect?.getComputedTiming().progress
         if (Number.isFinite(progress)) {
@@ -318,7 +326,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
         const lightProgress = light?.effect?.getComputedTiming().progress
         gl.uniform1f(discSeatLightLocation, Number.isFinite(lightProgress) ? (lightProgress <= 0.35 ? lightProgress / 0.35 : (1 - lightProgress) / 0.65) * 0.24 : 0)
       } else gl.uniform1f(discSeatLightLocation, 0)
-      if (disc && !source.classList.contains('cd-deck-disc-reflection')) {
+      if (disc && !hideDisc && !source.classList.contains('cd-deck-disc-reflection')) {
         if (!layer.spin || layer.spin.playState === 'idle') layer.spin = source.getAnimations().find(a => a.id === 'cd-software-disc-spin')
         const ramp = source.getAnimations().find(a => a.id === 'cd-disc-spin-up' && a.playState === 'running')
         const angle = discSpinAnimationDegrees(ramp || layer.spin)
@@ -329,6 +337,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
         }
       }
       if (disc && (combined || source.classList.contains('cd-deck-disc-reflection'))) discQuad = [[0,0],[cssWidth,0],[cssWidth,cssHeight],[0,cssHeight]].map(([x,y]) => { const q = projection.transformPoint(matrix.transformPoint({x,y})); return { x:q.x/q.w,y:q.y/q.w } })
+      if (disc && hideDisc) continue
       gl.uniformMatrix4fv(layerLocation, false, uniform)
       gl.uniform1f(combineDiscLocation, combined ? 1 : 0)
       gl.activeTexture(gl.TEXTURE0)
@@ -383,17 +392,21 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
   }
   return {
     refresh,
-    sync(show, animate) {
+    sync(show, animate, options) {
       if (failed || disposed) return
-      const changed = visible !== Boolean(show)
+      const nextHideDisc = Boolean(options?.hideDisc)
+      const changed = visible !== Boolean(show) || hideDisc !== nextHideDisc
       if (!running) displayCadence.reset()
-      visible = Boolean(show); running = visible && (animate == null ? isAnimating() : Boolean(animate))
+      visible = Boolean(show); hideDisc = nextHideDisc; running = visible && (animate == null ? isAnimating() : Boolean(animate))
       layoutDirty = true
+      if (changed) { lastDiscProjection = ''; lastMotionProjection = '' }
       parent.classList.toggle('has-gpu-volume', visible)
       // React owns the scene's className and rewrites it during pointer
       // state changes. Keep presentation ownership in an independent attribute.
       if (visible) parent.dataset.cdGpuVolume = 'true'
       else delete parent.dataset.cdGpuVolume
+      if (visible && hideDisc) parent.dataset.cdGpuLiveDisc = 'true'
+      else delete parent.dataset.cdGpuLiveDisc
       canvas.style.display = visible ? 'block' : 'none'
       still.style.display = 'none'
       if (visible && (changed || !running)) paint()
@@ -410,6 +423,7 @@ export function createCdGpuVolume({ parent, motionElement, frameRate = 60, isAni
       still.width = still.height = 0; still.remove()
       parent.classList.remove('has-gpu-volume'); canvas.remove(); gl.getExtension('WEBGL_lose_context')?.loseContext()
       delete parent.dataset.cdGpuVolume
+      delete parent.dataset.cdGpuLiveDisc
     },
   }
 }

@@ -1,35 +1,109 @@
+.settings-sheet {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  padding: clamp(18px, 3vw, 34px);
+  border-radius: 28px 28px 0 0;
+  background: var(--settings-surface);
+}
+
+.settings-page--profile .settings-sheet {
+  margin-top: calc(-1 * var(--settings-sheet-overlap));
+}
+
 .settings-header {
-  margin-bottom: 24px;
+  margin-bottom: 22px;
 }
 
 .settings-header h1 {
-  font-family: var(--font-display);
-  font-size: clamp(28px, 3vw, 34px);
-  font-weight: 700;
+  margin: 0;
   color: var(--text-primary);
-  margin-bottom: 6px;
-  letter-spacing: -0.01em;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
 }
 
-.settings-header p {
-  color: var(--text-secondary);
+.settings-profile {
+  position: relative;
+  display: grid;
+  flex: none;
+  align-content: center;
+  justify-items: center;
+  gap: 16px;
+  min-height: var(--settings-profile-height);
+  overflow: hidden;
+  padding: 28px 24px calc(28px + var(--settings-sheet-overlap));
+  border-radius: 28px 28px 0 0;
+  background-color: #101010;
+  background-image: var(--liked-cover-background);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+.settings-profile.has-banner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(0 0 0 / 18%) 0%, rgb(0 0 0 / 46%) 55%, rgb(0 0 0 / 72%) 100%);
+  pointer-events: none;
+}
+
+.settings-profile > * {
+  position: relative;
+  z-index: 1;
+}
+
+.settings-profile-avatar {
+  display: block;
+  width: 108px;
+  height: 108px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 38%);
+}
+
+.settings-profile-text {
+  min-width: 0;
+  width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.settings-profile-name {
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: clamp(26px, 2.6vw, 34px);
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.settings-profile-tag {
+  margin-top: 2px;
+  color: rgb(255 255 255 / 62%);
   font-size: 14px;
+  line-height: 1.3;
 }
 
-/* --- Меню разделов -------------------------------------------------------
-   Компьютер: колонка слева, раздел справа. Телефон: /settings — только это
-   меню сгруппированным списком (как системные настройки iOS), раздел
-   открывается отдельным экраном. */
 .settings-layout {
   display: grid;
-  grid-template-columns: 260px minmax(0, 600px);
-  gap: 32px;
+  grid-template-columns: 238px minmax(0, 600px);
+  gap: clamp(24px, 4vw, 56px);
   align-items: start;
 }
 
+.settings-layout.wide {
+  grid-template-columns: 238px minmax(0, 1fr);
+}
+
 .settings-menu {
+  --settings-row-inset: 10px;
   position: sticky;
   top: 16px;
+  min-width: 0;
   max-height: calc(100vh - var(--bottom-controls-clearance, 0px) - 48px);
   max-height: calc(100dvh - var(--bottom-controls-clearance, 0px) - 48px);
   overflow-y: auto;
@@ -38,24 +112,33 @@
 }
 
 .settings-menu ul {
+  margin: 0;
+  padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+}
+
+.settings-menu-heading {
+  margin: 0 0 4px;
+  padding-inline: var(--settings-row-inset);
+  color: var(--settings-muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
 }
 
 .settings-menu-item {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 56px;
-  padding: 8px 12px;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 58px;
+  padding: 10px var(--settings-row-inset);
   border-radius: var(--radius-lg);
   color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: 500;
   text-decoration: none;
   touch-action: manipulation;
-  transition: background-color var(--duration-fast) var(--ease-out),
-              color var(--duration-fast) var(--ease-out);
+  transition: background-color var(--duration-fast) var(--ease-out);
 }
 
 .settings-menu-item:focus-visible {
@@ -63,284 +146,168 @@
   outline-offset: -2px;
 }
 
-/* Выбор совпадает с нейтральной подсветкой основной навигации. */
 .settings-menu-item.active {
   background: var(--settings-pill);
-  color: var(--text-primary);
+}
+
+.settings-menu-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-menu-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-menu-beta {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  color: var(--settings-muted);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
 }
 
 .settings-menu-icon {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  color: var(--text-secondary);
+  color: var(--settings-muted);
 }
 
 .settings-menu-item.active .settings-menu-icon {
   color: var(--text-primary);
 }
 
-.settings-menu-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.settings-menu-danger .settings-menu-icon {
+  color: currentColor;
 }
 
-.settings-menu-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--font-display);
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: inherit;
-}
-
-.settings-menu-item.active .settings-menu-label {
-  color: var(--text-primary);
-}
-
-.settings-menu-hint {
-  font-size: var(--text-sm);
-  color: var(--settings-muted);
-  line-height: 1.45;
-}
-
-.settings-menu-item.active .settings-menu-hint {
-  color: rgba(255, 255, 255, 0.7);
-}
-
-/* Шеврон — признак «откроется экран»; на компьютере раздел открывается
-   рядом, и стрелка вводила бы в заблуждение. */
 .settings-menu-chevron {
-  display: none;
   flex: none;
   color: var(--settings-muted);
 }
 
-.settings-menu-item:active {
-  background: rgba(255, 255, 255, 0.08);
+.settings-menu .settings-menu-group {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--settings-ring);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .settings-menu-item:hover:not(.active) {
-    background: rgba(255, 255, 255, 0.05);
-    color: var(--text-primary);
-  }
+.settings-menu .settings-row {
+  min-height: 58px;
+  gap: 8px;
+  padding: 0 var(--settings-row-inset);
+  border: 0;
 }
 
-/* Профиль над меню: сюда ведёт нажатие на аватар. Фон — небо с сердцами
-   из логотипа (HeroHearts), как у потока на главной в облегчённом режиме;
-   палитра фирменная, а не от обложки. */
-.settings-profile {
-  --hero-c1: #8A6FC4;
-  --hero-c2: #302638;
-  --hero-c3: #19161e;
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 116px;
-  margin-bottom: 16px;
-  padding: 24px 16px;
-  border-radius: 20px;
-}
-
-.settings-profile .hero-hearts {
-  z-index: -1;
-}
-
-.settings-profile .hero-heart {
-  opacity: 0.18;
-}
-
-.settings-profile-avatar {
-  display: block;
-  overflow: hidden;
-  flex: none;
-  width: 56px;
-  height: 56px;
-  border-radius: 50%;
-  object-fit: cover;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3);
-}
-
-.settings-profile-text {
-  min-width: 0;
-}
-
-.settings-profile-name {
-  font-family: var(--font-display);
+.settings-menu .settings-label {
   font-size: var(--text-md);
-  font-weight: 700;
-  color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 
-.settings-profile-email {
-  margin-top: 4px;
-  font-size: var(--text-sm);
-  color: rgba(255, 255, 255, 0.72);
-  overflow-wrap: anywhere;
-}
-
-
-.settings-menu-group {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-/* «Выйти» — <button>: сбрасываем нативный вид под соседние ссылки. */
 button.settings-menu-item {
   width: 100%;
-  border: none;
+  border: 0;
   background: none;
-  font: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.settings-menu-danger,
-.settings-menu-danger .settings-menu-label {
+.settings-menu-danger {
   color: var(--status-danger);
 }
 
-.settings-menu-danger .settings-menu-icon {
-  color: var(--status-danger);
+.settings-menu-item:active {
+  background: rgb(255 255 255 / 8%);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .settings-menu-danger:hover:not(.active) {
-    background: rgba(255, 107, 107, 0.08);
-    color: var(--status-danger);
+  .settings-menu-item:hover:not(.active) {
+    background: rgb(255 255 255 / 6%);
   }
 }
 
-/* Карточки внутри раздела — во всю колонку: ширину задаёт сетка. */
 .settings-content .settings-card {
   max-width: none;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
-/* В настройках сетка артистов идёт по странице, без своего скролла: новые
-   артисты подгружаются при прокрутке (ArtistSelect). В онбординге остаётся
-   внутренний скролл — там карточка по центру экрана. */
-/* Жанров под сотню — в настройках они тоже идут по странице, без своего
-   скролла внутри карточки. */
-.settings-content .pref-genre-list {
+.settings-content .settings-card::after {
+  content: none;
+}
+
+.settings-content .settings-card + .settings-card {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--settings-ring);
+}
+
+.settings-content .pref-genre-list,
+.settings-content .pref-artist-grid {
   max-height: none;
   overflow: visible;
 }
 
 .settings-content .pref-artist-grid {
-  /* Во всю ширину страницы кружки крупнее, как на референсе Deezer. */
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
   gap: 28px 16px;
-  max-height: none;
-  overflow: visible;
+}
+
+@media (max-width: 1000px) {
+  .settings-layout,
+  .settings-layout.wide {
+    grid-template-columns: minmax(148px, 178px) minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .settings-menu {
+    --settings-row-inset: 4px;
+  }
+}
+
+@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+  .page-container.settings-page {
+    padding: 0;
+  }
+
+  .settings-profile {
+    min-height: calc(var(--safe-top, 0px) + var(--settings-profile-height));
+    margin-top: calc(-1 * var(--main-pad-top, 0px));
+    padding-top: calc(var(--safe-top, 0px) + 28px);
+    border-radius: 0;
+  }
+
+  .settings-sheet {
+    padding: 22px 22px 28px;
+  }
+
+  .settings-header {
+    margin-bottom: 18px;
+  }
+
+  .settings-layout {
+    display: block;
+  }
+
+  .settings-menu {
+    --settings-row-inset: 0px;
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 @media (max-width: 600px) {
   .settings-content .pref-artist-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 16px 10px;
-  }
-}
-
-.settings-layout.wide {
-  grid-template-columns: 260px minmax(0, 1fr);
-}
-
-@media (max-width: 1000px) {
-  .settings-layout,
-  .settings-layout.wide {
-    grid-template-columns: 220px minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 768px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
-  .settings-layout {
-    display: block;
-  }
-
-  .settings-menu {
-    position: static;
-    max-height: none;
-    overflow: visible;
-  }
-
-  .settings-menu ul {
-    position: relative;
-    gap: 0;
-    background: var(--settings-surface);
-    border-radius: 22px;
-    overflow: hidden;
-  }
-
-  .settings-menu ul::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: var(--settings-ring);
-    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-  }
-
-  .settings-menu-item {
-    position: relative;
-    min-height: 68px;
-    padding: 10px 14px;
-    border-radius: 0;
-  }
-
-  .settings-menu-chevron {
-    display: block;
-  }
-
-  /* Вторая группа — отдельной карточкой, как в системных настройках. */
-  .settings-menu-group {
-    margin-top: 20px;
-    padding-top: 0;
-    border-top: none;
-  }
-
-  .settings-profile {
-    min-height: 128px;
-    margin-bottom: 20px;
-    padding: 24px 20px;
-    border-radius: 24px;
-  }
-
-  .settings-profile-avatar {
-    width: 64px;
-    height: 64px;
-  }
-
-  .settings-profile-name {
-    font-size: 24px;
-  }
-
-  /* Разделитель от текста, а не от края — как в системных списках
-     (12px отступа + 36px иконки + 12px зазора). */
-  .settings-menu li + li .settings-menu-item::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 62px;
-    right: 0;
-    height: 1px;
-    background: rgba(255, 255, 255, 0.06);
   }
 }
 
@@ -354,10 +321,14 @@ button.settings-menu-item {
 }
 
 .settings-page {
-  --settings-surface: #171719;
+  --settings-surface: #101011;
   --settings-pill: #3a3a3c;
   --settings-muted: #a1a1a6;
   --settings-ring: rgba(255, 255, 255, 0.08);
+  --settings-profile-height: clamp(276px, 35vh, 328px);
+  --settings-sheet-overlap: 24px;
+  display: flex;
+  flex-direction: column;
   max-width: 1440px;
   margin-inline: auto;
 }
@@ -531,16 +502,40 @@ button.settings-menu-item {
 }
 
 .settings-toggle input:checked + .settings-toggle-slider {
-  background: var(--brand-accent-fill);
+  background: var(--brand-gradient);
 }
 
 .settings-toggle input:checked + .settings-toggle-slider::before {
+  background: var(--surface-inverse);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
   transform: translateX(20px);
 }
 
 .settings-toggle input:disabled + .settings-toggle-slider {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.settings-sheet .settings-toggle {
+  flex-basis: 48px;
+  width: 48px;
+}
+
+.settings-sheet .settings-toggle-slider {
+  inset: 8px 0;
+}
+
+.settings-sheet .settings-toggle-slider::before {
+  width: 22px;
+  height: 22px;
+}
+
+.settings-sheet .settings-toggle input:checked + .settings-toggle-slider {
+  background: var(--brand-gradient);
+}
+
+.settings-sheet .settings-toggle input:checked + .settings-toggle-slider::before {
+  background: var(--surface-inverse);
 }
 
 .settings-gif {
@@ -806,7 +801,7 @@ button.settings-menu-item {
 }
 
 .settings-seg-btn.active {
-  background: var(--settings-pill, var(--brand-accent-fill));
+  background: var(--settings-pill, var(--button-fill-selected));
   color: var(--text-primary);
 }
 

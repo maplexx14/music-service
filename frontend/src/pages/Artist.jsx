@@ -13,6 +13,7 @@ import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownload
 import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContextMenu'
 import Carousel from '../components/Carousel'
 import { useLazyBatch } from '../hooks/useLazyBatch'
+import { useCompactLayout } from '../hooks/useMediaQuery'
 import { toast } from '../store/toastStore'
 import { haptic, HAPTIC } from '../utils/haptics'
 import { plural } from '../utils/format'
@@ -128,9 +129,8 @@ function Artist() {
   const toggleLikeForTrack = usePlayerStore((s) => s.toggleLikeForTrack)
   const fetchLikedTracks = usePlayerStore((s) => s.fetchLikedTracks)
   const materializeTrack = usePlayerStore((s) => s.materializeTrack)
-  // Фон страницы — как у полноэкранного плеера: цвет аватара, на телефоне
-  // сам аватар во весь верх экрана (CoverBackdrop).
-  const backdrop = useCoverBackdrop(artist?.cover_url)
+  const compactLayout = useCompactLayout()
+  const backdrop = useCoverBackdrop(artist?.cover_url, { forceHero: !compactLayout })
   // Шапка скрылась — на мобильном показываем компактную полосу с именем и
   // кнопкой воспроизведения (см. .artist-compact-bar). Следим не за самим
   // именем, а за маячком перед карточкой релизов: шапка отстаёт от прокрутки
@@ -357,17 +357,19 @@ function Artist() {
       : 'Добавить в медиатеку'
 
   return (
-    <div className={`page-container hero-page${backdrop.hero ? ' has-cover-hero' : ''}`}>
-      <CoverBackdrop {...backdrop} />
+    <div className={`page-container hero-page${compactLayout ? '' : ' artist-page-desktop'}${backdrop.hero ? ' has-cover-hero' : ''}`}>
+      <CoverBackdrop {...backdrop} zoomOut={!compactLayout} />
       <header className="artist-hero">
         <div className="artist-hero-content">
-          <img
-            src={resolveCoverUrl(artist.cover_url) || defaultCover}
-            alt={artist.name}
-            decoding="async"
-            className="artist-avatar"
-            onError={handleCoverError}
-          />
+          {compactLayout && (
+            <img
+              src={resolveCoverUrl(artist.cover_url) || defaultCover}
+              alt={artist.name}
+              decoding="async"
+              className="artist-avatar"
+              onError={handleCoverError}
+            />
+          )}
           <div className="artist-hero-info">
             <div className="artist-kicker">Исполнитель</div>
             <h1 className="artist-name" style={titleFitStyle(artist.name)}>

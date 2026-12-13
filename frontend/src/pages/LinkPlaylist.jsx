@@ -3,13 +3,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { usePlayerStore, trackLikeKey } from '../store/playerStore'
 import { useImportStore } from '../store/importStore'
-import { Play, Plus } from '@/components/icons'
+import { Plus } from '@/components/icons'
 import api from '../services/api'
 import { peekCache, writeCache } from '../services/pageCache'
 import Spinner from '../components/Spinner'
 import PageLoadError from '../components/PageLoadError'
 import TrackTableRow from '../components/TrackTableRow'
 import OfflinePlaylistDownloadButton from '../components/OfflinePlaylistDownloadButton'
+import PlaylistPlayButton from '../components/PlaylistPlayButton'
 import { useOffline } from '../hooks/useOffline'
 import { useOfflineTracks } from '../services/offlineTracks'
 import { offlineCollections } from '../services/offlineLibrary'
@@ -17,8 +18,6 @@ import { useTrackContextMenu, TrackContextMenu } from '../components/TrackContex
 import { useLazyBatch } from '../hooks/useLazyBatch'
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll'
 import { toast } from '../store/toastStore'
-import defaultCover from '../assets/default-cover.webp'
-import { handleCoverError, resolveCoverUrl } from '../utils/media'
 import { titleFitStyle } from '../utils/titleFit'
 import { plural } from '../utils/format'
 import CoverBackdrop, { useCoverBackdrop } from '../components/CoverBackdrop'
@@ -77,7 +76,7 @@ function LinkPlaylistContent({ url }) {
   const [retry, setRetry] = useState(0)
   const moreRequest = useRef(null)
   const [importing, setImporting] = useState(false)
-  const backdrop = useCoverBackdrop(info?.cover_url)
+  const backdrop = useCoverBackdrop(info?.cover_url, { forceHero: true })
 
   const playPlaylist = usePlayerStore((s) => s.playPlaylist)
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id)
@@ -183,10 +182,7 @@ function LinkPlaylistContent({ url }) {
       ? { url: LISTEN_URL, params: { url }, total: info?.total || 0, cursor: nextOffset }
       : null
 
-  const playOptions = { context: { kind: info?.kind || 'playlist', title: info?.title } }
-  const handlePlay = () => {
-    if (tracks.length > 0) playPlaylist(tracks, 0, 'external', queuePager(), playOptions)
-  }
+  const playOptions = { context: { kind: info?.kind || 'playlist', title: info?.title, playlistId: `link:${url}` } }
 
   const handlePlayTrack = (track, index) => {
     playPlaylist(tracks, index, 'external', queuePager(), playOptions)
@@ -251,17 +247,10 @@ function LinkPlaylistContent({ url }) {
   const title = info.title || sourceLabel
 
   return (
-    <div className="page-container hero-page">
-      <CoverBackdrop solid {...backdrop} />
+    <div className={`page-container hero-page playlist-page${backdrop.hero ? ' has-cover-hero' : ''}`}>
+      <CoverBackdrop {...backdrop} />
       <header className="artist-hero">
         <div className="artist-hero-content">
-          <img
-            src={resolveCoverUrl(info.cover_url) || defaultCover}
-            alt={title}
-            decoding="async"
-            className="artist-avatar playlist-hero-cover"
-            onError={handleCoverError}
-          />
           <div className="artist-hero-info">
             <div className="artist-kicker">{KIND_LABELS[info.kind] || 'Подборка'} · {sourceLabel}</div>
             <h1 className="artist-name" style={titleFitStyle(title)}>{title}</h1>
@@ -275,15 +264,7 @@ function LinkPlaylistContent({ url }) {
 
       <div className="artist-toolbar">
         <div className="playlist-actions round-actions">
-          <button
-            className="btn btn--primary btn--lg play-button-large round-actions__play"
-            onClick={handlePlay}
-            disabled={tracks.length === 0}
-            aria-label="Воспроизвести"
-          >
-            <Play size={24} fill="currentColor" />
-            <span className="round-actions__label">Воспроизвести</span>
-          </button>
+          <PlaylistPlayButton tracks={tracks} playOptions={playOptions} getQueuePager={queuePager} source="external" />
           {info.kind !== 'track' && <OfflinePlaylistDownloadButton
             playlist={{ ...info, id: `link:${url}`, name: title, tracks,
               download_source: { type: 'link', url }, page_url: `/link?url=${encodeURIComponent(url)}` }}

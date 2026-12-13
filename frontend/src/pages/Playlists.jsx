@@ -13,12 +13,14 @@ import { toast } from '../store/toastStore'
 import Spinner from '../components/Spinner'
 import PageLoadError from '../components/PageLoadError'
 import ImportFormDialog from '../components/ImportFormDialog'
+import CreatePlaylistDialog from '../components/CreatePlaylistDialog'
 import ImportCollectionPicker, {
   allCollectionKeys,
   selectedTrackCount,
 } from '../components/ImportCollectionPicker'
 import { useImportStore } from '../store/importStore'
 import { useLazyBatch } from '../hooks/useLazyBatch'
+import PlaylistCover from '../components/PlaylistCover'
 import defaultCover from '../assets/default-cover.webp'
 import spotifyLogo from '../assets/service-logos/spotify.svg'
 import deezerLogo from '../assets/service-logos/deezer.png'
@@ -50,6 +52,8 @@ function Playlists({ guest = false } = {}) {
   const [loadError, setLoadError] = useState(false)
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [newPlaylistName, setNewPlaylistName] = useState('')
+  const [newPlaylistDescription, setNewPlaylistDescription] = useState('')
+  const [newPlaylistPublic, setNewPlaylistPublic] = useState(true)
   const [coverFile, setCoverFile] = useState(null)
   const [creating, setCreating] = useState(false)
 
@@ -107,8 +111,9 @@ function Playlists({ guest = false } = {}) {
     setCreating(true)
     try {
       const response = await api.post('/playlists/', {
-        name: newPlaylistName,
-        is_public: true,
+        name: newPlaylistName.trim(),
+        description: newPlaylistDescription.trim() || null,
+        is_public: newPlaylistPublic,
       })
       let createdPlaylist = response.data
       if (coverFile) {
@@ -121,6 +126,8 @@ function Playlists({ guest = false } = {}) {
       }
       setPlaylists([...playlists, createdPlaylist])
       setNewPlaylistName('')
+      setNewPlaylistDescription('')
+      setNewPlaylistPublic(true)
       setCoverFile(null)
       setShowCreateForm(false)
       toast.success('Плейлист создан')
@@ -403,40 +410,26 @@ function Playlists({ guest = false } = {}) {
         </ImportFormDialog>
       )}
 
-      {showCreateForm && (
-        <form onSubmit={handleCreatePlaylist} className="create-playlist-form">
-          <input
-            className="field"
-            type="text"
-            placeholder="Название плейлиста"
-            value={newPlaylistName}
-            onChange={(e) => setNewPlaylistName(e.target.value)}
-            autoFocus
-          />
-          
-          <input
-            className="create-playlist-form-input-btn"
-            type="file"
-            accept="image/*"
-            onChange={(e) => setCoverFile(e.target.files?.[0] || null)}
-          />
-          <div className="form-actions">
-            <button type="submit" className="btn btn--primary submit-btn" disabled={creating}>
-              {creating ? 'Создание...' : 'Создать'}
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost cancel-btn"
-              onClick={() => {
-                setShowCreateForm(false)
-                setNewPlaylistName('')
-              }}
-            >
-              Отмена
-            </button>
-          </div>
-        </form>
-      )}
+      <CreatePlaylistDialog
+        open={showCreateForm}
+        name={newPlaylistName}
+        description={newPlaylistDescription}
+        isPublic={newPlaylistPublic}
+        coverFile={coverFile}
+        creating={creating}
+        onNameChange={setNewPlaylistName}
+        onDescriptionChange={setNewPlaylistDescription}
+        onPublicChange={setNewPlaylistPublic}
+        onCoverChange={setCoverFile}
+        onSubmit={handleCreatePlaylist}
+        onClose={() => {
+          setShowCreateForm(false)
+          setNewPlaylistName('')
+          setNewPlaylistDescription('')
+          setNewPlaylistPublic(true)
+          setCoverFile(null)
+        }}
+      />
 
       {playlists.length === 0 ? (
         <div className="empty-state">
@@ -446,41 +439,37 @@ function Playlists({ guest = false } = {}) {
       ) : (
         <>
           <div className="playlists-grid">
-            {visiblePlaylists.map((playlist) => (
-              <div key={playlist.id} className="playlist-card">
-                <button
-                  className="playlist-delete-btn"
-                  disabled={offline}
-                  title="Удалить плейлист"
-                  onClick={(e) => handleDeletePlaylist(e, playlist)}
-                >
-                  <Trash2 size={18} />
-                </button>
-                <Link
-                  to={playlist.page_url || `/playlists/${playlist.id}`}
-                  className="playlist-card-link"
-                  {...(!offline && intentPrefetchHandlers(() => prefetchPlaylist(playlist.id)))}
-                >
-                  <img
-                    src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-                    alt={playlist.name}
-                    className="playlist-cover"
-                    loading="lazy"
-                    decoding="async"
-                    onError={handleCoverError}
-                  />
-                  <div className="playlist-info">
-                    <div className="playlist-name" title={playlist.name}>{playlist.name}</div>
-                    {playlist.description && (
-                      <div className="playlist-description">{playlist.description}</div>
-                    )}
-                    <div className="playlist-tracks-count">
-                      {playlist.track_count ?? playlist.tracks?.length ?? 0} треков
+            {visiblePlaylists.map((playlist) => {
+              const trackCount = playlist.track_count ?? playlist.tracks?.length ?? 0
+              return (
+                <div key={playlist.id} className="playlist-card">
+                  <button
+                    className="playlist-delete-btn"
+                    disabled={offline}
+                    title="Удалить плейлист"
+                    onClick={(e) => handleDeletePlaylist(e, playlist)}
+                  >
+                    <Trash2 size={18} />
+                  </button>
+                  <Link
+                    to={playlist.page_url || `/playlists/${playlist.id}`}
+                    className="playlist-card-link"
+                    {...(!offline && intentPrefetchHandlers(() => prefetchPlaylist(playlist.id)))}
+                  >
+                    <PlaylistCover playlist={playlist} className="playlist-card-artwork" />
+                    <div className="playlist-info">
+                      <div className="playlist-name" title={playlist.name}>{playlist.name}</div>
+                      {playlist.description && (
+                        <div className="playlist-description">{playlist.description}</div>
+                      )}
+                      <div className="playlist-tracks-count">
+                        {trackCount} {plural(trackCount, 'трек', 'трека', 'треков')}
+                      </div>
                     </div>
-                  </div>
-                </Link>
-              </div>
-            ))}
+                  </Link>
+                </div>
+              )
+            })}
           </div>
           {/* Маячок догрузки — соседом, а не ячейкой сетки: внутри
               .playlists-grid он занял бы колонку и порвал ряд. */}

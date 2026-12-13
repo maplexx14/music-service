@@ -41,11 +41,7 @@
 /* Пока экраны едут, декор сохраняет текущий кадр. Пауза не сбрасывает
    transform и не перезапускает анимации после отпускания: ресурсы нужны
    самому жесту, в том числе во время доезда и повторного захвата. */
-.main-content[data-swiping] :is(
-  .liked-heart-beat,
-  .liked-hero-bolt,
-  .bolt-loader-heart
-),
+.main-content[data-swiping] .bolt-loader-heart,
 .main-content[data-swiping] .bolt-loader-wave::before,
 .main-content[data-swiping] .bolt-loader-wave::after {
   animation-play-state: paused;
@@ -251,7 +247,7 @@
     padding: 6px;
     border-radius: 26px;
     text-decoration: none;
-    transition: flex-grow 240ms var(--ease-out), background-color 180ms ease, color 180ms ease;
+    transition: background-color 180ms ease, color 180ms ease;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -265,6 +261,7 @@
 
   .mobile-nav-global-label {
     display: none;
+    color: var(--text-primary);
     font-size: 0.8125rem;
     line-height: 1.2;
     font-weight: 700;
@@ -275,8 +272,8 @@
 
   .mobile-nav-global-item.active {
     flex: 1.8;
-    color: var(--brand-accent-text);
-    background: var(--brand-accent-fill);
+    color: var(--text-primary);
+    background: var(--button-fill-selected);
     background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(0, 0, 0, 0.01));
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.06);
   }

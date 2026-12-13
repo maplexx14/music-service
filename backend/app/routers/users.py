@@ -1,8 +1,14 @@
 import asyncio
+import os
+import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+import aiofiles
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from pathlib import Path
 from sqlalchemy import case, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 import json
@@ -12,27 +18,158 @@ from pydantic import BaseModel, Field
 from app.identifiers import UUIDString, normalize_uuid, uuid_or_none
 from app.database import get_db
 from app.cache import get_cache, set_cache, delete_cache, redis_client
-from app.models import Playlist, User, Track, UserPlayerState, playback_events, user_track_plays
-from app.schemas import UserResponse, UserPreferencesUpdate, GenreOption, ArtistCard
+from app.models import (
+    Playlist,
+    Track,
+    User,
+    UserPlayerState,
+    playback_events,
+    playlist_tracks,
+    user_play_events,
+    user_liked_tracks,
+    user_track_plays,
+)
+from app.schemas import (
+    PROFILE_WIDGET_KEY_SET,
+    ProfileFavoriteArtist,
+    ProfileFavoriteGenre,
+    ProfileFavoriteTrack,
+    UserProfileWidgetsData,
+    ArtistCard,
+    GenreOption,
+    PlaylistSummaryResponse,
+    TrackResponse,
+    UserPreferencesUpdate,
+    UserProfileResponse,
+    UserProfileUpdate,
+    UserProfileUpdateResponse,
+    UserResponse,
+)
 from app import artist_cards
 from app import lastfm_genres
-from app.genre_keywords import GENRE_KEYWORDS, resolve_internal_key
+from app.genre_keywords import GENRE_KEYWORDS, GENRE_LABELS, infer_genre_from_text, resolve_internal_key
 from app.dependencies import get_current_active_user, get_current_admin_user
 from app.trusted_devices import device_label_from_user_agent
-from app.routers import flow
+from app.routers import flow, ytdlp
 from app.routers.flow import _taste_profile
 from app.routers.ytdlp import search_ytmusic_artists
-from app.artist_utils import artist_key
+from app.artist_utils import artist_key, effective_track_artist_title
 from app.flow_tuning import parse as parse_flow_tuning
+from app.playlist_covers import playlist_cover_urls_map
 from app.recommendation_cache import invalidate_flow_ready, invalidate_recommendation_cache
+from app.auth import create_access_token
 
 router = APIRouter()
 
 logger = logging.getLogger(__name__)
 
+PROFILE_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+PROFILE_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+PROFILE_IMAGE_DIR = Path(
+    os.getenv("COVER_FILES_DIR", os.path.join(os.path.dirname(__file__), "..", "..", "cover_files"))
+)
+PROFILE_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _remove_local_profile_image(url: Optional[str]) -> None:
+    if not url or not url.startswith("/cover_files/"):
+        return
+    path = (PROFILE_IMAGE_DIR / url.removeprefix("/cover_files/")).resolve()
+    try:
+        path.relative_to(PROFILE_IMAGE_DIR.resolve())
+        path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        logger.warning("profile image cleanup skipped: %s", url)
+
+
+async def _save_profile_image(file: UploadFile) -> str:
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in PROFILE_IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported image type")
+    content = await file.read(PROFILE_IMAGE_MAX_BYTES + 1)
+    if len(content) > PROFILE_IMAGE_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Image is too large")
+    filename = f"profile-{uuid.uuid4()}{extension}"
+    async with aiofiles.open(PROFILE_IMAGE_DIR / filename, "wb") as target:
+        await target.write(content)
+    return f"/cover_files/{filename}"
+
 
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_info(current_user: User = Depends(get_current_active_user)):
+    return current_user
+
+
+@router.put("/me/profile", response_model=UserProfileUpdateResponse)
+def update_my_profile(
+    payload: UserProfileUpdate,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    data = payload.model_dump(exclude_unset=True)
+    access_token = None
+    if "username" in data:
+        username = data.get("username")
+        if not username:
+            raise HTTPException(status_code=422, detail="Username is required")
+        if username != current_user.username:
+            taken = (
+                db.query(User)
+                .filter(func.lower(User.username) == username.lower(), User.id != current_user.id)
+                .first()
+            )
+            if taken:
+                raise HTTPException(status_code=409, detail="Username already taken")
+            current_user.username = username
+            access_token = create_access_token({"sub": username})
+    if "full_name" in data:
+        current_user.full_name = (data.get("full_name") or "").strip() or None
+    if "bio" in data:
+        current_user.bio = (data.get("bio") or "").strip() or None
+    if "profile_accent" in data:
+        current_user.profile_accent = data.get("profile_accent") or "#ff2d55"
+    if "profile_show_likes" in data:
+        current_user.profile_show_likes = bool(data["profile_show_likes"])
+    if "profile_show_playlists" in data:
+        current_user.profile_show_playlists = bool(data["profile_show_playlists"])
+    if "profile_widgets" in data and data["profile_widgets"] is not None:
+        current_user.profile_widgets = list(data["profile_widgets"])
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Username already taken")
+    db.refresh(current_user)
+    response = UserProfileUpdateResponse.model_validate(current_user)
+    response.access_token = access_token
+    return response
+
+
+@router.post("/me/profile/avatar", response_model=UserResponse)
+async def upload_my_avatar(
+    avatar: UploadFile = File(...),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    old_url = current_user.avatar_url
+    current_user.avatar_url = await _save_profile_image(avatar)
+    db.commit()
+    db.refresh(current_user)
+    _remove_local_profile_image(old_url)
+    return current_user
+
+
+@router.post("/me/profile/banner", response_model=UserResponse)
+async def upload_my_banner(
+    banner: UploadFile = File(...),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    old_url = current_user.banner_url
+    current_user.banner_url = await _save_profile_image(banner)
+    db.commit()
+    db.refresh(current_user)
+    _remove_local_profile_image(old_url)
     return current_user
 
 
@@ -843,6 +980,294 @@ def get_admin_now_playing(current_user: User = Depends(get_current_admin_user)):
         "now_playing": _now_playing_states(),
         "activity": _user_states(_ACTIVITY_PREFIX),
     }
+
+
+def _user_liked_tracks(
+    db: Session,
+    user_id: UUIDString,
+    include_tracks: bool = True,
+    limit: int = 80,
+) -> tuple[int, List[Track]]:
+    """Return (liked_count, liked_tracks) from the liked playlist, with legacy fallback."""
+    liked_playlist = (
+        db.query(Playlist.id)
+        .filter(Playlist.owner_id == user_id, Playlist.is_liked.is_(True))
+        .order_by(Playlist.created_at, Playlist.id)
+        .first()
+    )
+    liked_count = 0
+    liked_tracks: List[Track] = []
+    if liked_playlist is not None:
+        liked_playlist_id = liked_playlist[0]
+        liked_count = (
+            db.query(func.count())
+            .select_from(playlist_tracks)
+            .filter(playlist_tracks.c.playlist_id == liked_playlist_id)
+            .scalar()
+            or 0
+        )
+        if include_tracks and liked_count > 0:
+            liked_tracks = (
+                db.query(Track)
+                .join(playlist_tracks, playlist_tracks.c.track_id == Track.id)
+                .filter(playlist_tracks.c.playlist_id == liked_playlist_id)
+                .order_by(playlist_tracks.c.added_at.desc().nullslast())
+                .limit(limit)
+                .all()
+            )
+    if liked_count == 0:
+        liked_count = (
+            db.query(func.count())
+            .select_from(user_liked_tracks)
+            .filter(user_liked_tracks.c.user_id == user_id)
+            .scalar()
+            or 0
+        )
+        if include_tracks and liked_count > 0:
+            liked_tracks = (
+                db.query(Track)
+                .join(user_liked_tracks, user_liked_tracks.c.track_id == Track.id)
+                .filter(user_liked_tracks.c.user_id == user_id)
+                .order_by(user_liked_tracks.c.liked_at.desc().nullslast())
+                .limit(limit)
+                .all()
+            )
+    return int(liked_count), liked_tracks
+
+
+def _profile_widgets_data(
+    db: Session,
+    user: User,
+    liked_count: int,
+    liked_sample: List[Track],
+) -> UserProfileWidgetsData:
+    """Compute profile widget metrics from listening history, likes, and preferences."""
+    events_seconds = (
+        db.query(
+            func.coalesce(
+                func.sum(
+                    Track.duration
+                    * case(
+                        (user_play_events.c.completion < 0, 0.0),
+                        (user_play_events.c.completion > 1, 1.0),
+                        else_=func.coalesce(user_play_events.c.completion, 1.0),
+                    )
+                ),
+                0.0,
+            )
+        )
+        .select_from(user_play_events)
+        .join(Track, Track.id == user_play_events.c.track_id)
+        .filter(user_play_events.c.user_id == user.id, Track.duration > 0)
+        .scalar()
+        or 0.0
+    )
+    plays_seconds = (
+        db.query(
+            func.coalesce(
+                func.sum(Track.duration * func.coalesce(user_track_plays.c.play_count, 1)),
+                0,
+            )
+        )
+        .select_from(user_track_plays)
+        .join(Track, Track.id == user_track_plays.c.track_id)
+        .filter(user_track_plays.c.user_id == user.id, Track.duration > 0)
+        .scalar()
+        or 0
+    )
+    listening_time_seconds = max(int(round(float(events_seconds))), int(round(float(plays_seconds))))
+
+    played_rows = (
+        db.query(Track, user_track_plays.c.play_count, user_track_plays.c.last_played)
+        .join(user_track_plays, user_track_plays.c.track_id == Track.id)
+        .filter(user_track_plays.c.user_id == user.id)
+        .order_by(user_track_plays.c.play_count.desc(), user_track_plays.c.last_played.desc().nullslast())
+        .limit(400)
+        .all()
+    )
+    if not played_rows:
+        played_rows = (
+            db.query(
+                Track,
+                func.count(user_play_events.c.id).label("play_count"),
+                func.max(user_play_events.c.played_at).label("last_played"),
+            )
+            .join(user_play_events, user_play_events.c.track_id == Track.id)
+            .filter(user_play_events.c.user_id == user.id)
+            .group_by(Track.id)
+            .order_by(func.count(user_play_events.c.id).desc(), func.max(user_play_events.c.played_at).desc().nullslast())
+            .limit(200)
+            .all()
+        )
+
+    favorite_track: Optional[ProfileFavoriteTrack] = None
+    if played_rows:
+        top_track, top_plays, _ = played_rows[0]
+        favorite_track = ProfileFavoriteTrack(
+            id=top_track.id,
+            title=top_track.title,
+            artist=top_track.artist,
+            cover_url=top_track.cover_url,
+            play_count=int(top_plays or 1),
+        )
+
+    artist_counts: Counter = Counter()
+    artist_display: Dict[str, str] = {}
+    artist_cover: Dict[str, Optional[str]] = {}
+    genre_counts: Counter = Counter()
+
+    for track, raw_count, _ in played_rows:
+        weight = max(1, int(raw_count or 1))
+        effective_artist, _ = effective_track_artist_title(track)
+        key = artist_key(effective_artist)
+        if key:
+            artist_counts[key] += weight
+            artist_display.setdefault(key, effective_artist or track.artist)
+            if not artist_cover.get(key) and track.cover_url:
+                artist_cover[key] = track.cover_url
+        genre_key = resolve_internal_key(track.genre) or infer_genre_from_text(track.title, track.artist)
+        if genre_key:
+            genre_counts[genre_key] += weight
+
+    for track in liked_sample:
+        genre_key = resolve_internal_key(track.genre) or infer_genre_from_text(track.title, track.artist)
+        if genre_key:
+            genre_counts[genre_key] += 2
+
+    favorite_artist: Optional[ProfileFavoriteArtist] = None
+    if artist_counts:
+        top_artist_key, top_artist_count = artist_counts.most_common(1)[0]
+        favorite_artist = ProfileFavoriteArtist(
+            name=artist_display[top_artist_key],
+            play_count=int(top_artist_count),
+            cover_url=artist_cover.get(top_artist_key),
+        )
+    elif user.preferred_artists:
+        favorite_artist = ProfileFavoriteArtist(
+            name=str(user.preferred_artists[0]).strip(),
+            play_count=0,
+            cover_url=None,
+        )
+
+    favorite_genre: Optional[ProfileFavoriteGenre] = None
+    if genre_counts:
+        top_genre_key, _ = genre_counts.most_common(1)[0]
+        favorite_genre = ProfileFavoriteGenre(
+            key=top_genre_key,
+            label=GENRE_LABELS.get(top_genre_key, top_genre_key.title()),
+        )
+    elif user.preferred_genres:
+        raw_genre = str(user.preferred_genres[0]).strip()
+        if raw_genre:
+            resolved = resolve_internal_key(raw_genre) or raw_genre.lower()
+            favorite_genre = ProfileFavoriteGenre(
+                key=resolved,
+                label=GENRE_LABELS.get(resolved) or raw_genre.capitalize(),
+            )
+
+    return UserProfileWidgetsData(
+        listening_time_seconds=listening_time_seconds,
+        member_since=user.created_at,
+        liked_tracks_count=liked_count,
+        favorite_track=favorite_track,
+        favorite_artist=favorite_artist,
+        favorite_genre=favorite_genre,
+    )
+
+
+def _build_user_profile(
+    db: Session,
+    username: str,
+    current_user: User,
+) -> UserProfileResponse:
+    user = (
+        db.query(User)
+        .filter(func.lower(User.username) == username.strip().lower(), User.is_active.is_(True))
+        .first()
+    )
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    is_owner = current_user.id == user.id
+    show_playlists = bool(user.profile_show_playlists)
+    owner_playlists = (
+        db.query(Playlist)
+        .filter(
+            Playlist.owner_id == user.id,
+            Playlist.is_liked.is_(False),
+        )
+        .order_by(Playlist.updated_at.desc().nullslast(), Playlist.created_at.desc())
+        .limit(60)
+        .all()
+    ) if is_owner else []
+    if show_playlists:
+        playlists = [item for item in owner_playlists if item.is_public] if is_owner else (
+            db.query(Playlist)
+            .filter(
+                Playlist.owner_id == user.id,
+                Playlist.is_public.is_(True),
+                Playlist.is_liked.is_(False),
+            )
+            .order_by(Playlist.updated_at.desc().nullslast(), Playlist.created_at.desc())
+            .limit(60)
+            .all()
+        )
+    else:
+        playlists = []
+    liked_count, all_liked_sample = _user_liked_tracks(db, user.id, include_tracks=True, limit=80)
+    liked_tracks = all_liked_sample if user.profile_show_likes else []
+    active_widgets = [w for w in dict.fromkeys(user.profile_widgets or []) if w in PROFILE_WIDGET_KEY_SET]
+    widgets_data = _profile_widgets_data(db, user, liked_count, all_liked_sample)
+
+    playlist_covers = playlist_cover_urls_map(db, [*playlists, *owner_playlists])
+    return UserProfileResponse(
+        id=user.id,
+        username=user.username,
+        full_name=user.full_name,
+        avatar_url=user.avatar_url,
+        banner_url=user.banner_url,
+        bio=user.bio,
+        profile_accent=user.profile_accent or "#ff2d55",
+        profile_show_likes=bool(user.profile_show_likes),
+        profile_show_playlists=show_playlists,
+        profile_widgets=active_widgets,
+        widgets_data=widgets_data,
+        preferred_genres=user.preferred_genres or [],
+        preferred_artists=user.preferred_artists or [],
+        created_at=user.created_at,
+        is_owner=is_owner,
+        stats={
+            "public_playlists": len(playlists) if show_playlists else 0,
+            "liked_tracks": liked_count if user.profile_show_likes else 0,
+        },
+        playlists=[
+            PlaylistSummaryResponse.model_validate(item).model_copy(
+                update={"cover_urls": playlist_covers.get(item.id, [])}
+            )
+            for item in playlists
+        ],
+        owner_playlists=[
+            PlaylistSummaryResponse.model_validate(item).model_copy(
+                update={"cover_urls": playlist_covers.get(item.id, [])}
+            )
+            for item in owner_playlists
+        ],
+        liked_tracks=[TrackResponse.model_validate(item) for item in liked_tracks],
+    )
+
+
+@router.get("/profiles/{username}", response_model=UserProfileResponse)
+async def get_user_profile(
+    username: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    profile = await asyncio.to_thread(_build_user_profile, db, username, current_user)
+    if profile.widgets_data.favorite_artist and profile.widgets_data.favorite_artist.name:
+        artist_photo = await ytdlp.ytmusic_artist_cover(profile.widgets_data.favorite_artist.name)
+        if artist_photo:
+            profile.widgets_data.favorite_artist.cover_url = artist_photo
+    return profile
 
 
 @router.get("/{user_id}", response_model=UserResponse)

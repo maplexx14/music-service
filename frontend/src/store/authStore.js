@@ -508,6 +508,48 @@ const useAuthStore = create((set, get) => ({
         }
       },
 
+      saveProfile: async (profile) => {
+        try {
+          const response = await api.put('/users/me/profile', profile, {
+            skipErrorToast: true,
+          })
+          const { access_token: accessToken, ...updatedUser } = response.data
+          const token = accessToken || get().token
+          if (accessToken) setApiAuthToken(accessToken)
+          set({ user: updatedUser, token })
+          setStoredAuth({ token, user: updatedUser })
+          return { success: true, user: updatedUser }
+        } catch (error) {
+          const detail = error.response?.data?.detail
+          return {
+            success: false,
+            error: detail === 'Username already taken' ? 'Этот тег уже занят' : detail || 'Не удалось сохранить страницу',
+          }
+        }
+      },
+
+      uploadProfileImage: async (kind, file) => {
+        if (kind !== 'avatar' && kind !== 'banner') {
+          return { success: false, error: 'Неизвестный тип изображения' }
+        }
+        try {
+          const form = new FormData()
+          form.append(kind, file)
+          const response = await api.post(`/users/me/profile/${kind}`, form, {
+            headers: { 'Content-Type': 'multipart/form-data' },
+            skipErrorToast: true,
+          })
+          set({ user: response.data })
+          setStoredAuth({ token: get().token, user: response.data })
+          return { success: true, user: response.data }
+        } catch (error) {
+          return {
+            success: false,
+            error: error.response?.data?.detail || 'Не удалось загрузить изображение',
+          }
+        }
+      },
+
       completeOnboarding: async () => {
         const { user, token } = get()
         if (!user || !token) return { success: false, error: 'Войдите в аккаунт заново' }
@@ -616,6 +658,8 @@ const useAuthStore = create((set, get) => ({
         // PLAYER_PERSIST_KEY) — чужому аккаунту на этом устройстве её не видеть.
         try {
           localStorage.removeItem('bolt-player-v1')
+          localStorage.removeItem('bolt-player-v2')
+          localStorage.removeItem('bolt-player-pos-v2')
         } catch {
           /* noop */
         }

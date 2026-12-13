@@ -8,6 +8,8 @@ export function createAnimatedIcon(name, NativeIcon) {
     size = 24, color = 'currentColor', strokeWidth = 2, absoluteStrokeWidth = false,
     fill = 'none', className = '', style, duration = 1, ...props
   }, forwardedRef) {
+    const ariaLabel = props['aria-label']
+    const ariaLabelledBy = props['aria-labelledby']
     const id = useId()
     const nativeRef = useRef(null)
     const svgRef = useRef(null)
@@ -52,16 +54,15 @@ export function createAnimatedIcon(name, NativeIcon) {
       svg.setAttribute('data-lucide-animated', name)
       svg.setAttribute('fill', fill)
       svg.setAttribute('stroke-width', absoluteStrokeWidth ? Number(strokeWidth) * 24 / Number(size) : strokeWidth)
-      const label = props['aria-label']
-      if (label) svg.setAttribute('aria-label', label)
+      if (ariaLabel) svg.setAttribute('aria-label', ariaLabel)
       else svg.removeAttribute('aria-label')
-      svg.setAttribute('aria-hidden', label || props['aria-labelledby'] ? 'false' : 'true')
+      svg.setAttribute('aria-hidden', ariaLabel || ariaLabelledBy ? 'false' : 'true')
       for (const property of Object.keys(previousStyle.current)) {
         if (!(property in (style || {}))) svg.style[property] = ''
       }
       Object.assign(svg.style, style || {})
       previousStyle.current = style || {}
-    }, [size, strokeWidth, absoluteStrokeWidth, fill, className, style, props])
+    }, [size, strokeWidth, absoluteStrokeWidth, fill, className, style, ariaLabel, ariaLabelledBy])
 
     return <NativeIcon
       {...props}

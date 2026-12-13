@@ -22,6 +22,7 @@ export const icons = {
   ExternalLink: 'icon-externallink',
   Eye: 'icon-eye',
   EyeOff: 'icon-eyeoff',
+  Flow: 'icon-flow',
   Heart: 'icon-heart',
   History: 'icon-history',
   Home: 'icon-home',

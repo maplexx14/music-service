@@ -171,3 +171,20 @@ test('switching tracks clears the previous rotation and any active gesture', () 
   scene.advance(200)
   close(scene.spin.angle(), 200 * speed)
 })
+
+test('audible playback starting at currentTime 0 after a long load still starts spinning immediately', () => {
+  let at = 0
+  const spin = createDiscSpin({ now: () => at, stallMs: 3000 })
+  const syncAudible = (state) => {
+    const audioReady = state.audibleTrackId === state.currentTrack?.id || state.currentTime > 0
+    spin.sync({ ...state, isPlaying: state.isPlaying && audioReady })
+  }
+  syncAudible({ currentTrack: { id: 'slow' }, isPlaying: true, currentTime: 0, audibleTrackId: null })
+  assert.equal(spin.isAnimating(), false)
+  at = 3500
+  syncAudible({ currentTrack: { id: 'slow' }, isPlaying: true, currentTime: 0, audibleTrackId: 'slow' })
+  assert.equal(spin.isAnimating(), true)
+  assert.equal(spin.remainingMs(), 3000)
+  at = 3700
+  close(spin.angle(), 200 * speed)
+})

@@ -371,6 +371,18 @@ test('only the latest animated navigation commits; cancelled transitions release
   assert.equal(app.timers.size, 1, 'Only the session persistence timer should remain')
 })
 
+test('mobile Android WebView skips startViewTransition on navigation', async () => {
+  const app = await environment(authStorage(), { android: true, transitions: true })
+  const nav = await app.navigation()
+  const history = nav.createAppHistory()
+  const screens = []
+  history.listen(({ location }) => { screens.push(location.pathname); nav.notifyRouteCommitted(location.key) })
+  history.push('/artists/Test')
+  assert.equal(app.viewTransitions.length, 0)
+  assert.deepEqual(screens, ['/artists/Test'])
+  assert.equal(app.document.documentElement.dataset.nav, undefined)
+})
+
 test('stale tab cleanup cannot dismiss a newer selection and external navigation clears the preview', async () => {
   const app = await environment(authStorage())
   const nav = await app.navigation()

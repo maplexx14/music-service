@@ -1,18 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="600" height="600" viewBox="0 0 600 600">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#1a1a1a"/>
-      <stop offset="100%" stop-color="#2a2a2a"/>
+      <stop offset="0%" stop-color="#0d0e13"/>
+      <stop offset="100%" stop-color="#14151c"/>
     </linearGradient>
-    <radialGradient id="glow" cx="35%" cy="30%" r="60%">
-      <stop offset="0%" stop-color="#2fe26a" stop-opacity="0.8"/>
-      <stop offset="60%" stop-color="#2fe26a" stop-opacity="0"/>
+    <radialGradient id="glow-indigo" cx="28%" cy="72%" r="48%">
+      <stop offset="0%" stop-color="#4d6ac4" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#4d6ac4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-mint" cx="44%" cy="82%" r="42%">
+      <stop offset="0%" stop-color="#92e1c4" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#92e1c4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow-blush" cx="70%" cy="78%" r="44%">
+      <stop offset="0%" stop-color="#ffcfc8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffcfc8" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="600" height="600" rx="28" fill="url(#bg)"/>
-  <rect width="600" height="600" rx="28" fill="url(#glow)"/>
-  <g fill="#ffffff" fill-opacity="0.9">
-    <circle cx="230" cy="370" r="42"/>
-    <path d="M360 180v210a34 34 0 1 1-20-31V190h-90a10 10 0 0 1 0-20h100a10 10 0 0 1 10 10z"/>
-  </g>
+  <rect width="600" height="600" fill="url(#bg)"/>
+  <rect width="600" height="600" fill="url(#glow-indigo)"/>
+  <rect width="600" height="600" fill="url(#glow-mint)"/>
+  <rect width="600" height="600" fill="url(#glow-blush)"/>
 </svg>

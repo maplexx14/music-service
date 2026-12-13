@@ -113,7 +113,7 @@ async function mountSearch(initial = {}, props = {}, { wide = false } = {}) {
     '../utils/musicLinks': { parseMusicLink, linkPagePath },
   }
   const searchParams = new URLSearchParams()
-  for (const component of ['Spinner', 'ArtistLink', 'Carousel', 'SourceIcon', 'SearchTrackTable', 'VirtualTrackBody']) {
+  for (const component of ['Spinner', 'ArtistLink', 'Carousel', 'PlaylistCover', 'SourceIcon', 'SearchTrackTable', 'VirtualTrackBody']) {
     modules[`../components/${component}`] = { default: component }
   }
   modules['../assets/default-cover.webp'] = { default: 'cover.webp' }

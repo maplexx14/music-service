@@ -401,9 +401,15 @@ const Grainient = ({
     };
     measureRippleRef.current = measureRipple;
 
+    let sizeDirty = false;
     // Размер диска задан через vw/vh, поэтому он меняется вместе с hero —
     // перемеряем на том же ResizeObserver.
     const ro = new ResizeObserver(() => {
+      if (!screenActiveRef.current) {
+        sizeDirty = true;
+        return;
+      }
+      sizeDirty = false;
       setSize();
       measureRipple();
     });
@@ -676,7 +682,14 @@ const Grainient = ({
 
     setScreenActiveRef.current = (value) => {
       onScreen = value;
-      if (onScreen) startLoop();
+      if (onScreen) {
+        if (sizeDirty) {
+          sizeDirty = false;
+          setSize();
+          measureRipple();
+        }
+        startLoop();
+      }
       else stopLoop();
     };
 

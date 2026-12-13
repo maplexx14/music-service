@@ -22,6 +22,7 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
+import android.util.LruCache
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
@@ -29,6 +30,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media.session.MediaButtonReceiver
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -44,8 +46,11 @@ class PlaybackService : Service() {
     private lateinit var session: MediaSessionCompat
     private val mainHandler = Handler(Looper.getMainLooper())
     private val artworkExecutor = Executors.newSingleThreadExecutor()
+    private val artworkCache = LruCache<String, Bitmap>(12)
     private var artworkUrl: String? = null
     private var artwork: Bitmap? = null
+    private var lastMetadataKey: MetadataKey? = null
+    private var lastNotificationKey: NotificationKey? = null
     private var isForeground = false
     private var destroyed = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -147,6 +152,8 @@ class PlaybackService : Service() {
     override fun onDestroy() {
         destroyed = true
         isRunning = false
+        lastMetadataKey = null
+        lastNotificationKey = null
         PlayerHub.removeListener(listener)
         mainHandler.removeCallbacksAndMessages(null)
         releaseLocks()
@@ -158,6 +165,22 @@ class PlaybackService : Service() {
         super.onDestroy()
     }
 
+    private data class MetadataKey(
+        val meta: PlayerHub.Metadata,
+        val durationMs: Long,
+        val artwork: Bitmap?,
+    )
+
+    private data class NotificationKey(
+        val meta: PlayerHub.Metadata,
+        val playing: Boolean,
+        val actions: Set<String>,
+        val liked: Boolean,
+        val disliked: Boolean,
+        val artwork: Bitmap?,
+        val durationSec: Long,
+    )
+
     private fun render() {
         if (destroyed) return
         val meta = PlayerHub.metadata
@@ -167,21 +190,42 @@ class PlaybackService : Service() {
         }
         updateBufferingTimeout()
         loadArtwork(meta.artworkUrl)
-        session.setMetadata(buildMetadata(meta))
+
+        val durationMs = if (PlayerHub.duration.isFinite() && PlayerHub.duration > 0) {
+            (PlayerHub.duration * 1000).toLong()
+        } else {
+            0L
+        }
+        val metaKey = MetadataKey(meta, durationMs, artwork)
+        if (metaKey != lastMetadataKey) {
+            session.setMetadata(buildMetadata(meta))
+            lastMetadataKey = metaKey
+        }
         session.setPlaybackState(buildPlaybackState())
 
-        val notification = buildNotification(meta)
-        if (keepPlaybackActive) {
-            acquireLocks()
-            goForeground(notification)
-        } else {
-            releaseLocks()
-            if (isForeground) {
-                // На паузе уведомление остаётся, но его можно смахнуть.
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-                isForeground = false
+        val notifKey = NotificationKey(
+            meta = meta,
+            playing = keepPlaybackActive,
+            actions = PlayerHub.actions,
+            liked = PlayerHub.liked,
+            disliked = PlayerHub.disliked,
+            artwork = artwork,
+            durationSec = durationMs / 1000L,
+        )
+        if (keepPlaybackActive) acquireLocks() else releaseLocks()
+        if (notifKey != lastNotificationKey || isForeground != keepPlaybackActive) {
+            val notification = buildNotification(meta)
+            if (keepPlaybackActive) {
+                goForeground(notification)
+            } else {
+                if (isForeground) {
+                    // На паузе уведомление остаётся, но его можно смахнуть.
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+                    isForeground = false
+                }
+                notify(notification)
             }
-            notify(notification)
+            lastNotificationKey = notifKey
         }
     }
 
@@ -453,18 +497,27 @@ class PlaybackService : Service() {
         artworkUrl = url
         artwork = null
         if (url.isBlank()) return
+        artworkCache.get(url)?.let { cached ->
+            artwork = cached
+            return
+        }
         artworkExecutor.execute {
             val bitmap = try {
                 val connection = URL(url).openConnection() as HttpURLConnection
                 connection.connectTimeout = 10_000
                 connection.readTimeout = 15_000
-                connection.inputStream.use { stream ->
-                    BitmapFactory.decodeStream(stream)?.let { scaleDown(it) }
+                try {
+                    connection.inputStream.use { stream ->
+                        decodeArtwork(stream.readBytesBounded(MAX_ARTWORK_BYTES))
+                    }
+                } finally {
+                    connection.disconnect()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "artwork load failed: $url", e)
                 null
             }
+            if (bitmap != null) artworkCache.put(url, bitmap)
             mainHandler.post {
                 if (artworkUrl == url && bitmap != null) {
                     artwork = bitmap
@@ -474,14 +527,41 @@ class PlaybackService : Service() {
         }
     }
 
+    private fun java.io.InputStream.readBytesBounded(limit: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > limit) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun decodeArtwork(bytes: ByteArray?): Bitmap? {
+        if (bytes == null || bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sampleSize = 1
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxDim / sampleSize > MAX_ARTWORK_PX * 2) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.let { scaleDown(it) }
+    }
+
     private fun scaleDown(bitmap: Bitmap): Bitmap {
-        val max = 512
+        val max = MAX_ARTWORK_PX
         if (bitmap.width <= max && bitmap.height <= max) return bitmap
         val scale = max.toFloat() / maxOf(bitmap.width, bitmap.height)
         return Bitmap.createScaledBitmap(
             bitmap,
-            (bitmap.width * scale).toInt(),
-            (bitmap.height * scale).toInt(),
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
             true,
         )
     }
@@ -527,6 +607,8 @@ class PlaybackService : Service() {
         internal var isRunning = false
             private set
         private const val TAG = "BoltPlayback"
+        private const val MAX_ARTWORK_PX = 320
+        private const val MAX_ARTWORK_BYTES = 4 * 1024 * 1024
         private const val BUFFERING_PROTECTION_MS = 60_000L
         private const val CHANNEL_ID = "playback"
         private const val NOTIFICATION_ID = 1

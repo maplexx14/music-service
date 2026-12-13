@@ -5,6 +5,7 @@ from app.database import get_db
 from app.artist_utils import is_derivative_title
 from app.cache import get_cache, set_cache
 from app.models import Track, Playlist, User
+from app.playlist_covers import serialize_playlist_summaries
 from app.schemas import SearchResponse, TrackResponse, PlaylistSummaryResponse
 from app.dependencies import get_current_user_optional
 
@@ -93,7 +94,7 @@ def search(
 
     response = SearchResponse(
         tracks=[TrackResponse.model_validate(t) for t in tracks],
-        playlists=[PlaylistSummaryResponse.model_validate(p) for p in playlists],
+        playlists=serialize_playlist_summaries(db, playlists),
     )
     set_cache(cache_key, response.model_dump(mode="json"), expire=_SEARCH_TTL)
     return response

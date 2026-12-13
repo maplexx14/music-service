@@ -9,7 +9,7 @@ const source = await readFile(new URL('../src/components/ScreenStack.jsx', impor
 const { code } = await transform(source, { format: 'cjs', loader: 'jsx', jsx: 'automatic', target: 'es2020' })
 const script = new vm.Script(code, { filename: 'ScreenStack.jsx' })
 
-function mountStack({ warmTabs = true, nativeIdle = true, savedTop = 0, restorePending = false } = {}) {
+function mountStack({ warmTabs = true, tabShells = false, nativeIdle = true, savedTop = 0, restorePending = false } = {}) {
   const timers = new Map()
   const idleTasks = new Map()
   const holdListeners = new Set()
@@ -124,7 +124,7 @@ function mountStack({ warmTabs = true, nativeIdle = true, savedTop = 0, restoreP
     return result
   }
   const update = () => {
-    tree = render('stack', module.exports.default, { warmTabs, isMobile: true, renderRoutes: (entry) => entry.pathname })
+    tree = render('stack', module.exports.default, { warmTabs, tabShells, isMobile: true, renderRoutes: (entry) => entry.pathname })
   }
   const runTask = (queue, predicate = () => true) => {
     const task = [...queue].find(([, value]) => predicate(value))
@@ -285,5 +285,16 @@ test('Without mobile warming, visiting tabs mounts only the pages the user opens
   app.navigate('/search')
   assert.deepEqual(Array.from(app.tabs(), ({ props }) => props.id), ['tab:/', 'tab:/search'])
   assert.ok(app.tabs().every(({ props }) => props.ready))
+  app.cleanup()
+})
+
+test('tabShells keeps swipeable shells without eager mounting or warming timers', () => {
+  const app = mountStack({ warmTabs: false, tabShells: true })
+  assert.deepEqual(Array.from(app.tabs(), ({ props }) => props.id), ['tab:/', 'tab:/search', 'tab:/liked', 'tab:/playlists'])
+  assert.deepEqual(Array.from(app.tabs(), ({ props }) => props.ready), [true, false, false, false])
+  assert.equal(app.timers.size, 0)
+  assert.equal(app.idleTasks.size, 0)
+  app.navigate('/liked')
+  assert.deepEqual(Array.from(app.tabs(), ({ props }) => props.ready), [true, false, true, false])
   app.cleanup()
 })

@@ -1,15 +1,3 @@
-/* Keep the player surface free of a decorative outline. */
-.hero-section.has-desktop-deck {
-  border: 0;
-  border-radius: var(--radius-lg);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
-}
-
-.hero-section.has-desktop-deck::after,
-.hero-section.has-desktop-deck.has-solid-backdrop::after {
-  content: none;
-}
-
 .desktop-cd-player {
   position: absolute;
   inset: 108px 0 44px;
@@ -93,11 +81,27 @@
   contain: none;
   transform-origin: calc(var(--cd-motion-origin-x) - var(--cd-crop-x)) calc(var(--cd-motion-origin-y) - var(--cd-crop-y));
 }
+.cd-deck-motion.has-crop.is-disc-exchanging {
+  overflow: visible;
+  contain: none;
+}
 .cd-deck-motion.has-volume .cd-deck-scene { container-type: normal; }
 .cd-deck-volume { position: absolute; inset: 0; pointer-events: none; }
 .cd-deck-volume-face { position: absolute; left: 0; top: 0; transform-origin: 0 0; backface-visibility: hidden; pointer-events: none; }
-.cd-deck-gpu-volume { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.cd-deck-gpu-volume { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; }
 .cd-deck-gpu-projection { position: absolute; width: 0; height: 0; visibility: hidden; pointer-events: none; }
+.cd-deck-disc-stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.has-volume .cd-deck-disc-stage {
+  transform-style: preserve-3d;
+}
+[data-cd-gpu-volume="true"] .cd-deck-disc-stage {
+  z-index: 5;
+  transform-style: preserve-3d;
+}
 /* WebGL already resolves the shell's perspective and depth. Firefox must
    composite its finished canvas once rather than rebuild a CSS 3D scene. */
 .cd-deck-motion.has-volume:has([data-cd-gpu-volume="true"]) {
@@ -111,8 +115,13 @@
 [data-cd-gpu-volume="true"] .cd-deck-volume,
 [data-cd-gpu-volume="true"] .cd-deck-canvas,
 [data-cd-gpu-volume="true"] .cd-deck-software-frames,
-[data-cd-gpu-volume="true"] .cd-deck-software-disc,
+[data-cd-gpu-volume="true"]:not([data-cd-gpu-live-disc="true"]) .cd-deck-software-disc,
 [data-cd-gpu-volume="true"] .cd-deck-software-control { visibility: hidden !important; }
+[data-cd-gpu-volume="true"][data-cd-gpu-live-disc="true"] .cd-deck-disc-stage,
+[data-cd-gpu-volume="true"][data-cd-gpu-live-disc="true"] .cd-deck-software-disc {
+  z-index: 5 !important;
+  overflow: visible;
+}
 .has-volume .cd-deck-software-disc,
 .has-volume .cd-deck-software-control { z-index: auto !important; }
 
@@ -182,6 +191,12 @@
   transform-style: flat;
   translate: 0 0 2px;
 }
+.has-volume .cd-deck-volume-face.is-panel {
+  translate: 0 0 0.5px;
+}
+.has-volume .cd-deck-software-control {
+  translate: 0 0 1.2px;
+}
 .cd-deck-motion.has-volume.is-disc-exchanging .cd-deck-software-disc {
   z-index: 5 !important;
   transform-style: flat;
@@ -223,11 +238,14 @@
   transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 320ms ease, border-color 320ms ease, box-shadow 320ms ease;
   -webkit-tap-highlight-color: transparent;
 }
-.cd-deck-playback .lucide-play { margin-left: 3px; }
 .cd-deck-playback.is-initial {
-  background: var(--brand-accent-fill);
-  border-color: var(--brand-accent);
+  background: var(--surface-inverse);
+  color: var(--text-inverse);
+  border-color: transparent;
   box-shadow: 0 8px 28px #0004;
+}
+.cd-deck-playback.is-initial:active:not(:disabled) {
+  background-color: var(--button-fill-light-active);
 }
 .cd-deck-playback.is-initial,
 .cd-deck-playback.is-busy,
@@ -384,7 +402,6 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
   gap: 0;
   padding-bottom: 0;
 }
-.hero-section.has-mobile-deck::after { content: none; }
 .hero-section.has-mobile-deck .wave-widget {
   top: var(--cd-source-center-y, calc(var(--cd-stage-top) - 24px));
   width: calc(100% - 40px);
@@ -516,6 +533,8 @@ html.lite-mode .cd-deck-queue-action { transition: none; }
 .desktop-cd-player.is-mobile .cd-deck-queue-track.is-featured { --queue-slot-scale: 1; --queue-slot-opacity: 1; }
 .desktop-cd-player.is-mobile .cd-deck-queue-copy { clip-path: inset(50%); }
 .desktop-cd-player.is-mobile .cd-deck-queue-disc .hero-disc { box-shadow: 0 6px 18px #0005; }
+.desktop-cd-player.is-mobile .cd-deck-queue-track:not(.is-featured) .hero-disc { filter: none; }
+.desktop-cd-player.is-mobile .cd-deck-queue .cd-deck-queue-track .cd-queue-bitmap { filter: brightness(var(--queue-slot-brightness, 1)); }
 .desktop-cd-player.is-mobile .cd-deck-queue-action { width: 14px; height: 14px; opacity: 0.8; }
 .desktop-cd-player.is-mobile .cd-deck-queue-empty {
   clip-path: none;

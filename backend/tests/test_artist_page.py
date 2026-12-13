@@ -451,3 +451,213 @@ class TestCrossScriptArtist:
 
         # Каталог артиста не должен делиться между двумя написаниями.
         assert sorted(t["title"] for t in data["tracks"]) == ["Искала", "Ромашки"]
+
+
+class TestArtistSearchPhotos:
+    """Карточки артистов в поиске показывают реальное фото со страницы артиста."""
+
+    @pytest.fixture
+    def yt_cards(self, monkeypatch):
+        from app.routers import artists as artists_router
+
+        def setup(cards):
+            async def fake_cards(q, limit=6):
+                return cards
+
+            monkeypatch.setattr(
+                artists_router.ytdlp, "search_ytmusic_artist_cards", fake_cards
+            )
+
+        return setup
+
+    def test_replaces_track_cover_with_artist_photo_from_search(self, client, db, yt_cards):
+        from app.models import Track
+
+        db.add(
+            Track(
+                title="Искала",
+                artist="Zemfira",
+                duration=200,
+                source="local",
+                cover_url="/cover_files/track-cover.jpg",
+            )
+        )
+        db.commit()
+        yt_cards([{"name": "Земфира", "cover_url": "http://img/zemfira-artist.jpg"}])
+
+        cards = client.get("/api/artists/search", params={"q": "Zemfira"}).json()
+
+        assert len(cards) == 1
+        assert cards[0]["name"] == "Земфира"
+        assert cards[0]["in_library"] is True
+        assert cards[0]["cover_url"] == "http://img/zemfira-artist.jpg"
+
+    def test_fetches_artist_photo_for_local_artist_missing_in_yt_cards(
+        self, client, db, monkeypatch, yt_cards
+    ):
+        from app.models import Track
+        from app.routers import artists as artists_router
+
+        db.add(
+            Track(
+                title="Numb",
+                artist="Linkin Park",
+                duration=185,
+                source="local",
+                cover_url="/cover_files/track-cover.jpg",
+            )
+        )
+        db.commit()
+        yt_cards([])
+
+        seen = []
+
+        async def fake_cover(name):
+            seen.append(name)
+            return "http://img/lp-artist.jpg"
+
+        monkeypatch.setattr(artists_router.ytdlp, "ytmusic_artist_cover", fake_cover)
+
+        cards = client.get("/api/artists/search", params={"q": "Linkin Park"}).json()
+
+        assert seen == ["Linkin Park"]
+        assert len(cards) == 1
+        assert cards[0]["cover_url"] == "http://img/lp-artist.jpg"
+
+    def test_enriches_local_artists_even_when_limit_is_filled(
+        self, client, db, yt_cards
+    ):
+        from app.models import Track
+
+        db.add(
+            Track(
+                title="One",
+                artist="Alpha Band",
+                duration=180,
+                source="local",
+                cover_url="/cover_files/alpha-track.jpg",
+            )
+        )
+        db.commit()
+        yt_cards([{"name": "Alpha Band", "cover_url": "http://img/alpha-artist.jpg"}])
+
+        cards = client.get(
+            "/api/artists/search", params={"q": "Alpha", "limit": 1}
+        ).json()
+
+        assert len(cards) == 1
+        assert cards[0]["in_library"] is True
+        assert cards[0]["cover_url"] == "http://img/alpha-artist.jpg"
+
+    def test_falls_back_to_track_cover_when_no_artist_photo(
+        self, client, db, yt_cards
+    ):
+        from app.models import Track
+
+        db.add(
+            Track(
+                title="Track",
+                artist="Rare Artist",
+                duration=180,
+                source="local",
+                cover_url="/cover_files/rare-track.jpg",
+            )
+        )
+        db.commit()
+        yt_cards([])
+
+        cards = client.get("/api/artists/search", params={"q": "Rare Artist"}).json()
+
+        assert len(cards) == 1
+        assert cards[0]["cover_url"] == "/cover_files/rare-track.jpg"
+
+
+@pytest.mark.real_external_pools
+class TestYtmusicArtistCover:
+    def test_cross_script_match_and_cache(self, monkeypatch):
+        import asyncio
+        from app.routers import ytdlp
+
+        calls = []
+        cache = {}
+
+        class FakeYTMusic:
+            def search(self, query, filter=None, limit=5):
+                calls.append((query, filter, limit))
+                return [
+                    {
+                        "artist": "Земфира",
+                        "thumbnails": [{"url": "https://lh3.googleusercontent.com/z=w120-h120"}],
+                    }
+                ]
+
+        async def fake_get_cache(key):
+            return cache.get(key)
+
+        async def fake_set_cache(key, value, expire=None):
+            cache[key] = value
+
+        monkeypatch.setattr(ytdlp, "_ytmusic", FakeYTMusic())
+        monkeypatch.setattr(ytdlp, "get_cache_async", fake_get_cache)
+        monkeypatch.setattr(ytdlp, "set_cache_async", fake_set_cache)
+
+        first = asyncio.run(ytdlp.ytmusic_artist_cover("Zemfira"))
+        second = asyncio.run(ytdlp.ytmusic_artist_cover("Земфира"))
+
+        assert first and "googleusercontent.com" in first
+        assert second == first
+        assert len(calls) == 1
+
+    def test_short_name_does_not_partial_match(self, monkeypatch):
+        import asyncio
+        from app.routers import ytdlp
+
+        cache = {}
+
+        class FakeYTMusic:
+            def search(self, query, filter=None, limit=5):
+                return [
+                    {
+                        "artist": "St. Vincent",
+                        "thumbnails": [{"url": "https://lh3.googleusercontent.com/sv=w120-h120"}],
+                    }
+                ]
+
+        async def fake_get_cache(key):
+            return cache.get(key)
+
+        async def fake_set_cache(key, value, expire=None):
+            cache[key] = value
+
+        monkeypatch.setattr(ytdlp, "_ytmusic", FakeYTMusic())
+        monkeypatch.setattr(ytdlp, "get_cache_async", fake_get_cache)
+        monkeypatch.setattr(ytdlp, "set_cache_async", fake_set_cache)
+
+        result = asyncio.run(ytdlp.ytmusic_artist_cover("ST"))
+
+        assert result is None
+
+    def test_does_not_cache_on_provider_exception(self, monkeypatch):
+        import asyncio
+        from app.routers import ytdlp
+
+        cached_writes = []
+
+        class FailingYTMusic:
+            def search(self, query, filter=None, limit=5):
+                raise RuntimeError("boom")
+
+        async def fake_get_cache(key):
+            return None
+
+        async def fake_set_cache(key, value, expire=None):
+            cached_writes.append((key, value, expire))
+
+        monkeypatch.setattr(ytdlp, "_ytmusic", FailingYTMusic())
+        monkeypatch.setattr(ytdlp, "get_cache_async", fake_get_cache)
+        monkeypatch.setattr(ytdlp, "set_cache_async", fake_set_cache)
+
+        result = asyncio.run(ytdlp.ytmusic_artist_cover("Linkin Park"))
+
+        assert result is None
+        assert cached_writes == []

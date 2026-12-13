@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from 'react'
 import ambientMask from '../assets/cd-ambient-rays.png'
+import { heavyAnimationsHeld, onHeavyAnimationsHold } from '../services/navigation'
 
 // Share a 20 Hz clock: compositor animations of these oversized translucent
 // layers otherwise make the GPU blend them at the monitor's full refresh rate.
@@ -79,8 +80,11 @@ export default memo(function CdAmbient({ paused, blur = 0 }) {
     }
     paintOrbit()
     let inViewport = true
+    let held = heavyAnimationsHeld()
+    let scrolling = false
+    let scrollIdleTimer = 0
     const sync = () => {
-      const stopped = paused || document.hidden || !inViewport || reducedMotion.matches
+      const stopped = paused || held || scrolling || document.hidden || !inViewport || reducedMotion.matches
       root.dataset.paused = stopped ? 'true' : 'false'
       if (stopped) { unsubscribe?.(); unsubscribe = null }
       else if (!unsubscribe) {
@@ -93,6 +97,22 @@ export default memo(function CdAmbient({ paused, blur = 0 }) {
       }
     }
     sync()
+    const onScroll = () => {
+      if (!scrolling) {
+        scrolling = true
+        sync()
+      }
+      clearTimeout(scrollIdleTimer)
+      scrollIdleTimer = setTimeout(() => {
+        scrolling = false
+        sync()
+      }, 180)
+    }
+    document.addEventListener('scroll', onScroll, { passive: true, capture: true })
+    const offHold = onHeavyAnimationsHold((value) => {
+      held = value
+      sync()
+    })
     const observer = typeof IntersectionObserver === 'function'
       ? new IntersectionObserver(([entry]) => { inViewport = entry.isIntersecting; sync() })
       : null
@@ -101,6 +121,9 @@ export default memo(function CdAmbient({ paused, blur = 0 }) {
     reducedMotion.addEventListener('change', sync)
     return () => {
       unsubscribe?.()
+      offHold()
+      clearTimeout(scrollIdleTimer)
+      document.removeEventListener('scroll', onScroll, { capture: true })
       observer?.disconnect()
       document.removeEventListener('visibilitychange', sync)
       reducedMotion.removeEventListener('change', sync)

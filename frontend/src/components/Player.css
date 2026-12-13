@@ -78,7 +78,7 @@
 }
 
 .player-progress-top:hover .player-progress-top-fill {
-  background-color: var(--brand-accent-fill);
+  background-color: var(--brand-accent);
 }
 
 .player-progress-thumb {
@@ -88,7 +88,7 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: var(--brand-accent-fill);
+  background: var(--brand-accent);
   /* Появление из scale(0.6) + прозрачность: ничто не возникает из ниоткуда. */
   transform: translateY(-50%) scale(0.6);
   opacity: 0;
@@ -287,67 +287,172 @@
   position: relative;
 }
 
-/* Secondary track actions (dislike, playlist, download) live behind this one
+/* Secondary track actions (playlist, download, dislike) live behind this one
    button instead of a five-icon row fighting the playback controls. */
-.player-track-more.is-open { color: #fff; }
+.player-track-more.is-open {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+}
 
 .player-track-menu {
   position: absolute;
   right: 0;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 14px);
   z-index: 30;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 232px;
+  min-width: 244px;
+  max-width: 280px;
   padding: 6px;
-  border: 1px solid #ffffff1f;
-  border-radius: 14px;
-  background: #1a1720f2;
-  box-shadow: 0 18px 48px #00000073;
-  backdrop-filter: blur(18px);
-  animation: player-track-menu-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-dialog);
+  background: rgba(24, 24, 27, 0.92);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  transform-origin: bottom right;
+  animation: player-track-menu-in 170ms var(--ease-out) both;
 }
 
 @keyframes player-track-menu-in {
-  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  from { opacity: 0; transform: translateY(6px) scale(0.95); }
   to { opacity: 1; transform: none; }
 }
 
-.player-track-menu-item,
-.player-track-menu-row {
+.player-track-menu-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 40px;
-  padding: 0 10px;
+  min-height: 38px;
+  padding: 0 11px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 10px;
   background: transparent;
-  color: #eae5f2;
+  color: rgba(255, 255, 255, 0.92);
   font: inherit;
   font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.006em;
   text-align: left;
   text-decoration: none;
   cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms var(--ease-out);
 }
 
-.player-track-menu-item:hover,
-.player-track-menu-row:hover { background: #ffffff14; }
-.player-track-menu-item.is-active { color: var(--brand-accent, #ffffff); }
-.player-track-menu-item:disabled { opacity: 0.5; cursor: default; }
-.player-track-menu-item svg,
-.player-track-menu-row > svg { flex: 0 0 auto; color: #bdb4cc; }
-.player-track-menu-item.is-active svg { color: currentColor; }
-.player-track-menu-row > span { flex: 1 1 auto; }
-.player-track-menu-row .player-track-menu-action { width: 32px; height: 32px; }
+.player-track-menu-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.player-track-menu-item:active:not(:disabled) {
+  transform: scale(0.985);
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.player-track-menu-item:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.36);
+  outline-offset: -2px;
+}
+
+.player-track-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.player-track-menu-item svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 auto;
+  color: rgba(255, 255, 255, 0.6);
+  transition: color 120ms ease;
+}
+
+.player-track-menu-item:hover:not(:disabled) svg {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.player-track-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-track-menu-hint {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: color 120ms ease;
+}
+
+.player-track-menu-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.player-track-menu-item.is-downloaded svg {
+  color: var(--status-success);
+}
+
+.player-track-menu-item.is-downloaded:hover:not(:disabled) .player-track-menu-hint {
+  color: var(--status-danger);
+}
+
+.player-track-menu-progress {
+  position: absolute;
+  left: 11px;
+  right: 11px;
+  bottom: 3px;
+  height: 2px;
+  color: var(--brand-accent);
+  pointer-events: none;
+}
+
+.player-track-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.player-track-menu-item--danger.is-active,
+.player-track-menu-item--danger.is-active svg {
+  color: var(--status-danger);
+}
+
+.player-track-menu-item--danger:hover:not(:disabled) {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.player-track-menu-item--danger:hover:not(:disabled) svg {
+  color: var(--status-danger);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .player-track-menu { animation: none; }
+  .player-track-menu-item { transition: none; }
 }
 
-html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; background: #1a1720; }
+html.lite-mode .player-track-menu,
+html.no-gpu .player-track-menu,
+html.power-save .player-track-menu {
+  animation: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--surface-1);
+}
 
 /* Secondary player actions use color, not a button surface, for state. */
 .like-btn {
@@ -715,7 +820,7 @@ html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; back
     height: 40px;
   }
 
-  .player-track-actions svg {
+  .player-track-actions > button svg {
     width: 22px;
     height: 22px;
   }
@@ -798,7 +903,7 @@ html.lite-mode .player-track-menu { animation: none; backdrop-filter: none; back
     width: 24px;
   }
 
-  .player-track-actions svg {
+  .player-track-actions > button svg {
     width: 20px;
     height: 20px;
   }

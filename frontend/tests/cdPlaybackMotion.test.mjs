@@ -441,7 +441,7 @@ test('disposing during seek alignment cancels both animations and ignores a queu
   assert.equal(env.timers.size, 0)
 })
 
-test('pause retains the exact image pose and uses no background timers', () => {
+test('temporarily disabling playback motion holds the pose without running timers', () => {
   const env = environment()
   env.motion.setEnabled(true)
   env.advanceTo(1000)
@@ -455,6 +455,44 @@ test('pause retains the exact image pose and uses no background timers', () => {
   env.advanceTo(30100)
   assert.equal(env.animations[0].currentTime, 1100)
   assert.equal(env.animations.length, 1)
+})
+
+test('pausing aligns the displayed tilt to neutral and resumes from neutral', () => {
+  const from = 'perspective(1100px) rotateY(6deg) rotateX(4deg)'
+  const env = environment({ readTransform: () => from })
+  env.motion.setEnabled(true)
+  env.advanceTo(800)
+  env.motion.pausePlayback()
+  const [tilt, alignment] = env.animations
+  assert.equal(alignment.id, 'cd-player-pause-align')
+  assert.equal(alignment.keyframes[0].transform, from)
+  assert.equal(alignment.keyframes.at(-1).transform, cdPlaybackMotionKeyframes()[0].transform)
+  assert.equal(tilt.currentTime, 0)
+  assert.equal(env.motion.status().running, false)
+  assert.equal(env.timers.size, 0)
+  env.advanceTo(1160)
+  alignment.onfinish()
+  assert.equal(env.motion.transform(), cdPlaybackTransformAt(0))
+  assert.equal(env.motion.status().running, false)
+  assert.equal(env.timers.size, 0)
+  env.beat()
+  env.motion.setEnabled(true)
+  env.advanceTo(1260)
+  assert.equal(tilt.currentTime, 100)
+})
+
+test('pausing during alignment lets the current return to neutral finish', () => {
+  const env = environment({ readTransform: () => 'rotateY(8deg)' })
+  env.motion.setEnabled(true)
+  env.advanceTo(600)
+  env.motion.reset(false)
+  const alignment = env.animations[1]
+  env.motion.pausePlayback()
+  assert.equal(env.animations.length, 2)
+  assert.equal(env.motion.status().aligning, true)
+  alignment.onfinish()
+  assert.equal(env.motion.status().running, false)
+  assert.equal(env.motion.transform(), cdPlaybackTransformAt(0))
 })
 
 test('hidden screens and reduced motion pause the native clock immediately', () => {

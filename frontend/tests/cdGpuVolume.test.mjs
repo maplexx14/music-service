@@ -264,6 +264,76 @@ test('GPU composition reuses geometry and textures and releases all work on hide
   }
 })
 
+test('GPU presenter keeps the MSAA shell visible and skips drawing the disc while live DOM discs flip', () => {
+  const saved = Object.fromEntries(['document', 'window', 'DOMMatrix', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame'].map(k => [k, globalThis[k]]))
+  let drawCalls = 0
+  const projections = []
+  const motionProjections = []
+  const gl = new Proxy({}, { get: (_, name) => {
+    if (/^[A-Z_]+$/.test(name)) return name
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true
+    if (name === 'isContextLost') return () => false
+    if (name === 'getExtension') return () => ({ loseContext() {} })
+    return () => { if (name === 'drawArrays') drawCalls++ }
+  } })
+  const discOwner = { style: { transform: 'none' } }
+  const disc = { width: 16, height: 16, style: { transform: '', display: '', visibility: '' }, dataset: {},
+    parentElement: { dataset: { cdDiscSlot: 'current' }, parentElement: discOwner },
+    closest: () => discOwner, getAnimations: () => [], classList: { contains: () => false } }
+  const reflection = { width: 16, height: 16, style: { transform: '', display: '', visibility: '' }, dataset: {},
+    closest: () => discOwner, classList: { contains: name => name === 'cd-deck-disc-reflection' } }
+  const shell = { width: 16, height: 16, style: { transform: '', display: '', visibility: '' }, dataset: {},
+    closest: () => null, classList: { contains: name => name === 'cd-deck-volume-face' } }
+  const parent = { dataset: {}, clientWidth: 100, clientHeight: 50, append() {},
+    querySelectorAll: () => [shell, disc, reflection],
+    classList: { toggle() {}, remove() {} } }
+  try {
+    globalThis.document = { createElement: () => ({ style: {}, getContext: () => gl, addEventListener() {}, remove() {} }) }
+    globalThis.window = { devicePixelRatio: 1 }
+    globalThis.DOMMatrix = class {
+      translate() { return this }
+      multiply() { return this }
+      scale() { return this }
+      rotate() { return this }
+      transformPoint(p) { return { ...p, w: 1 } }
+      toFloat32Array() { return new Float32Array(16) }
+    }
+    globalThis.getComputedStyle = () => ({ transform: 'none' })
+    globalThis.requestAnimationFrame = () => 1
+    globalThis.cancelAnimationFrame = () => {}
+
+    const api = createCdGpuVolume({
+      parent,
+      motionElement: { style: { getPropertyValue: () => '' } },
+      onDiscProjection: quad => projections.push(quad),
+      onMotionProjection: (transform, originX, originY) => motionProjections.push({ transform, originX, originY }),
+    })
+    api.refresh()
+    api.sync(true, false, { hideDisc: true })
+    assert.equal(parent.dataset.cdGpuVolume, 'true')
+    assert.equal(parent.dataset.cdGpuLiveDisc, 'true')
+    assert.equal(drawCalls, 1, 'Only the MSAA shell should be drawn during a live disc flip')
+    assert.equal(projections.length, 1, 'Disc projection must still be emitted for the DOM overlay')
+    assert.deepEqual(motionProjections, [{ transform: 'none', originX: 50, originY: 25 }], 'Motion projection must drive the 3D disc stage during live disc flips')
+
+    const beforeRestore = drawCalls
+    api.sync(true, false, { hideDisc: false })
+    assert.equal(parent.dataset.cdGpuVolume, 'true')
+    assert.equal(parent.dataset.cdGpuLiveDisc, undefined)
+    assert.equal(drawCalls - beforeRestore, 2, 'Shell and combined disc resume drawing after flip settles')
+    assert.equal(projections.length, 2)
+
+    api.dispose()
+    assert.equal(parent.dataset.cdGpuVolume, undefined)
+    assert.equal(parent.dataset.cdGpuLiveDisc, undefined)
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete globalThis[key]
+      else globalThis[key] = value
+    }
+  }
+})
+
 
 
 

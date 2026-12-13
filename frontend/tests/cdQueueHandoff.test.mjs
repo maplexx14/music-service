@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { returnCdQueueRecord, settleCdQueueRecord, isCdQueueFrameReady } from '../src/utils/cdQueueHandoff.js'
+import { returnCdQueueRecord, settleCdQueueRecord, settleOrphanedCdQueueRecords, isCdQueueFrameReady } from '../src/utils/cdQueueHandoff.js'
 import { cdQueueRecords } from '../src/utils/cdDiscRecords.js'
 
 test('disliking the current track keeps the preceding eligible disc in the previous slot', () => {
@@ -58,4 +58,21 @@ test('a disc leaving the queue returns without blocking the next handoff', () =>
   assert.equal(parent.child, node)
   assert.equal(node.style.cssText, '')
   assert.equal(node.dataset.cdQueueTargetSlot, undefined)
+})
+
+test('settleOrphanedCdQueueRecords clears stale target slot transforms so queue readiness unblocks', () => {
+  const orphan = {
+    dataset: { cdQueueTargetSlot: '2', cdQueueOriginalTransform: 'rotate(0deg)', cdQueueOriginalTransition: 'transform 200ms' },
+    style: { transform: 'translate(-200px, 0px)', transition: 'none' },
+    getBoundingClientRect() { return { left: 0, width: 100 } },
+  }
+  const queue = {
+    querySelectorAll: selector => selector === '[data-cd-queue-target-slot]' ? [orphan] : [],
+  }
+  settleOrphanedCdQueueRecords(queue)
+  assert.equal(orphan.style.transform, 'rotate(0deg)')
+  assert.equal(orphan.style.transition, 'transform 200ms')
+  assert.equal(orphan.dataset.cdQueueTargetSlot, undefined)
+  assert.equal(orphan.dataset.cdQueueOriginalTransform, undefined)
+  assert.equal(orphan.dataset.cdQueueOriginalTransition, undefined)
 })

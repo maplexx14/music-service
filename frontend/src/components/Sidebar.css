@@ -39,7 +39,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px;
   height: 40px;
 }
 
@@ -156,7 +156,30 @@
 
 .nav-item.active {
   color: var(--text-primary);
-  background-color: var(--surface-1);
+  background-color: var(--button-fill-selected);
+}
+
+.nav-item-text {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.nav-item-text > span:first-child {
+  white-space: nowrap;
+}
+
+.nav-item-beta {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 10%);
+  color: var(--text-secondary);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.4;
 }
 
 /* Плейлисты занимают место между вкладками и низом и прокручиваются сами:
@@ -383,6 +406,16 @@
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-tag {
+  margin-top: 1px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.3;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -38,6 +38,7 @@ const defaultSettings = () => ({
   liteModeOverride: null,
   streamQuality: defaultQualityMode(),
   rememberPlayer: true,
+  autoDownload: true,
   brushIcons: false,
   vinylDisc: true,
   cdPlayerAppearance: { ...DEFAULT_CD_APPEARANCE },
@@ -62,6 +63,7 @@ const loadSettings = () => {
         ? parsed.streamQuality
         : fallback.streamQuality,
       rememberPlayer: typeof parsed.rememberPlayer === 'boolean' ? parsed.rememberPlayer : fallback.rememberPlayer,
+      autoDownload: typeof parsed.autoDownload === 'boolean' ? parsed.autoDownload : fallback.autoDownload,
       brushIcons: typeof parsed.brushIcons === 'boolean' ? parsed.brushIcons : fallback.brushIcons,
       vinylDisc: typeof parsed.vinylDisc === 'boolean' ? parsed.vinylDisc : fallback.vinylDisc,
       cdPlayerAppearance: restoreCdAppearance(parsed.cdPlayerAppearance, parsed.cdPlayerAppearanceVersion),
@@ -107,6 +109,8 @@ const useUiSettingsStore = create((set) => ({
     set({ streamQuality })
   },
   toggleRememberPlayer: () => set((state) => ({ rememberPlayer: !state.rememberPlayer })),
+  setAutoDownload: (autoDownload) => set({ autoDownload: Boolean(autoDownload) }),
+  toggleAutoDownload: () => set((state) => ({ autoDownload: !state.autoDownload })),
   toggleBrushIcons: () => set((state) => ({ brushIcons: !state.brushIcons })),
   toggleVinylDisc: () => set((state) => ({ vinylDisc: !state.vinylDisc })),
   setCdPlayerAppearance: (patch) => set((state) => ({
@@ -127,6 +131,7 @@ if (typeof window !== 'undefined') {
           liteModeOverride: state.liteModePreference,
           streamQuality: state.streamQuality,
           rememberPlayer: state.rememberPlayer,
+          autoDownload: state.autoDownload,
           brushIcons: state.brushIcons,
           vinylDisc: state.vinylDisc,
           cdPlayerAppearance: state.cdPlayerAppearance,

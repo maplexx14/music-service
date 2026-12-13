@@ -13,6 +13,7 @@ from app.schemas import PlaylistResponse, PlaylistSummaryResponse, PlaylistCreat
 from app.schemas import OfflineLibraryRequest
 from app.dependencies import get_current_active_user
 from app.routers.tracks import get_or_create_liked_playlist
+from app.playlist_covers import playlist_cover_urls_map, serialize_playlist_summaries
 from app.recommendation_cache import invalidate_recommendation_cache
 
 # Дефолт для страницы плейлиста: показываем DEFAULT_TRACKS_LIMIT треков,
@@ -86,6 +87,7 @@ def _paginated_playlist_response(
         name=playlist.name,
         description=playlist.description,
         cover_url=playlist.cover_url,
+        cover_urls=playlist_cover_urls_map(db, [playlist]).get(playlist.id, []),
         is_public=playlist.is_public,
         is_liked=playlist.is_liked,
         origin=playlist.origin,
@@ -115,7 +117,7 @@ def get_playlists(
     playlists = db.query(Playlist).filter(
         (Playlist.owner_id == current_user.id) | (Playlist.is_public == True)
     ).filter(Playlist.is_liked == False).offset(skip).limit(limit).all()
-    return playlists
+    return serialize_playlist_summaries(db, playlists)
 
 
 @router.get("/me", response_model=List[PlaylistSummaryResponse])
@@ -128,7 +130,7 @@ def get_my_playlists(
         .filter(Playlist.owner_id == current_user.id, Playlist.is_liked == False)
         .all()
     )
-    return playlists
+    return serialize_playlist_summaries(db, playlists)
 
 
 @router.post("/me/offline-library")
@@ -165,8 +167,12 @@ def get_offline_library(
         if playlist.id not in playlists:
             playlists[playlist.id] = {
                 **PlaylistSummaryResponse.model_validate(playlist).model_dump(mode="json"),
+                "cover_urls": [],
                 "track_keys": [],
             }
+        if not playlist.cover_url and track.cover_url and len(playlists[playlist.id]["cover_urls"]) < 4:
+            if track.cover_url not in playlists[playlist.id]["cover_urls"]:
+                playlists[playlist.id]["cover_urls"].append(track.cover_url)
         playlists[playlist.id]["track_keys"].append(key)
     return {"playlists": list(playlists.values()), "likedKeys": list(dict.fromkeys(liked_keys))}
 

@@ -654,7 +654,7 @@
 
   .track-item-menu:active {
     color: var(--text-primary);
-    background-color: var(--brand-accent-soft);
+    background-color: var(--button-fill-selected);
   }
 
   .track-item-cover {

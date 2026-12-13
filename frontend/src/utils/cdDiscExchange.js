@@ -144,29 +144,34 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
     if (current.startFrame != null) cancelAnimationFrame(current.startFrame)
     if (current.swipeDriven) {
       const previousCanvas = canvas
-      const nextCanvas = current.transfer.incoming.querySelector('canvas')
-      // Queue bitmaps have a padded shadow; remove that padding only once
-      // the record has arrived, keeping the same printed pixels throughout.
-      copyQueueArtwork(nextCanvas, nextCanvas, previousCanvas.width, previousCanvas.height)
+      const nextCanvas = current.transfer?.incoming?.querySelector('canvas')
       for (const animation of current.animations) { animation.onfinish = null; animation.cancel() }
-      current.transfer.prepare?.()
-      previousCanvas.remove()
-      nextCanvas.classList.remove('cd-queue-transferred')
-      nextCanvas.style.cssText = ''
-      layer.append(nextCanvas)
-      canvas = nextCanvas
-      onCanvas(canvas)
-      if (current.image !== undefined) paint(current.image)
-      previousCanvas.style.transform = current.departedRotation
-      current.transfer.park?.({
-        canvas: previousCanvas,
-        place(host) {
-          previousCanvas.classList.add('cd-queue-transferred')
-          host.replaceChildren(previousCanvas)
-        },
-        settle() {},
-      })
-      current.transfer.release?.()
+      if (nextCanvas) {
+        // Queue bitmaps have a padded shadow; remove that padding only once
+        // the record has arrived, keeping the same printed pixels throughout.
+        copyQueueArtwork(nextCanvas, nextCanvas, previousCanvas.width, previousCanvas.height)
+        current.transfer.prepare?.()
+        previousCanvas.remove()
+        nextCanvas.classList.remove('cd-queue-transferred')
+        nextCanvas.style.cssText = ''
+        layer.append(nextCanvas)
+        canvas = nextCanvas
+        onCanvas(canvas)
+        if (current.image !== undefined) paint(current.image)
+        previousCanvas.style.transform = current.departedRotation
+        current.transfer.park?.({
+          canvas: previousCanvas,
+          place(host) {
+            previousCanvas.classList.add('cd-queue-transferred')
+            host.replaceChildren(previousCanvas)
+          },
+          settle() {},
+        })
+      } else {
+        current.transfer?.prepare?.()
+        if (current.image !== undefined) paint(current.image)
+      }
+      current.transfer?.release?.()
       onHold(false)
       onSlide(false)
       onChange()
@@ -175,18 +180,21 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
     }
     if (!current.sliding) current.transfer?.prepare?.()
     if (current.ready && !current.sliding) {
-      if (current.image === undefined && current.transfer) copyQueueArtwork(current.transfer.incoming.querySelector('canvas'), canvas)
-      else paint(current.image)
+      const incomingCanvas = current.transfer?.incoming?.querySelector('canvas')
+      if (current.image === undefined && incomingCanvas) copyQueueArtwork(incomingCanvas, canvas)
+      else if (current.image !== undefined) paint(current.image)
     }
     if (current.transfer && current.sliding) {
-      const nextCanvas = current.transfer.incoming.querySelector('canvas')
-      canvas = nextCanvas
-      canvas.classList.remove('cd-queue-transferred')
-      if (canvas.width !== current.departedCanvas.width) canvas.width = current.departedCanvas.width
-      if (canvas.height !== current.departedCanvas.height) canvas.height = current.departedCanvas.height
-      canvas.style.cssText = ''
-      layer.append(canvas)
-      onCanvas(canvas)
+      const nextCanvas = current.transfer.incoming?.querySelector('canvas')
+      if (nextCanvas) {
+        canvas = nextCanvas
+        canvas.classList.remove('cd-queue-transferred')
+        if (canvas.width !== current.departedCanvas.width) canvas.width = current.departedCanvas.width
+        if (canvas.height !== current.departedCanvas.height) canvas.height = current.departedCanvas.height
+        canvas.style.cssText = ''
+        layer.append(canvas)
+        onCanvas(canvas)
+      }
       if (current.image !== undefined) paint(current.image)
     }
     const parked = current.outgoingParked || parkOutgoing(current)
@@ -456,6 +464,11 @@ export function createCdDiscExchange({ canvas, layer, paint, canAnimate, align, 
       exchange.ready = true
       start(exchange)
     },
+    settle() {
+      finish()
+      for (const record of [...pendingDepartures]) record.settle()
+    },
+    isActive: () => Boolean(exchange || pendingDepartures.size > 0),
     sync() { if (exchange && !canAnimate()) finish() },
     dispose() { disposed = true; finish(); for (const record of [...pendingDepartures]) record.settle() },
   }

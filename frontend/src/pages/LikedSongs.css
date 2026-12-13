@@ -112,7 +112,7 @@
 }
 
 .track-remove-btn:hover {
-  background-color: var(--brand-accent-soft);
+  background-color: var(--surface-2);
   color: var(--status-danger);
 }
 

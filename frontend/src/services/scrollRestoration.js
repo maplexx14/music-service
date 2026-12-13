@@ -16,6 +16,17 @@ export function rememberScroll(location, top) {
   const key = scrollKey(location)
   const entryKey = `${key}:${location.key}`
   const stored = readUiSession('scroll-positions')
+  if (
+    Array.isArray(stored) &&
+    stored.length >= 2 &&
+    stored[stored.length - 2]?.[0] === key &&
+    stored[stored.length - 1]?.[0] === entryKey
+  ) {
+    stored[stored.length - 2][1] = top
+    stored[stored.length - 1][1] = top
+    writeUiSession('scroll-positions', stored)
+    return
+  }
   const rows = Array.isArray(stored) ? stored.filter((row) => Array.isArray(row) && row[0] !== key && row[0] !== entryKey) : []
   // URL — для повторного запуска; ключ записи — для точного возврата назад.
   rows.push([key, top], [entryKey, top])

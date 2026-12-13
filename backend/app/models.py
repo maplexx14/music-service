@@ -208,6 +208,12 @@ class User(Base):
     hashed_password = Column(String, nullable=False)
     full_name = Column(String, nullable=True)
     avatar_url = Column(String, nullable=True)
+    banner_url = Column(String, nullable=True)
+    bio = Column(Text, nullable=True)
+    profile_accent = Column(String(7), nullable=False, default="#ff2d55", server_default="#ff2d55")
+    profile_show_likes = Column(Boolean, nullable=False, default=True, server_default="true")
+    profile_show_playlists = Column(Boolean, nullable=False, default=True, server_default="true")
+    profile_widgets = Column(JSON, nullable=False, default=list, server_default="[]")
     is_active = Column(Boolean, default=True)
     # Почта подтверждена переходом по ссылке из письма. До подтверждения вход
     # запрещён (см. routers/auth.py login), поэтому у СУЩЕСТВУЮЩИХ юзеров

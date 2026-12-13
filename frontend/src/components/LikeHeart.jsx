@@ -1,9 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef } from 'react'
+import { canAnimateIcons } from '../services/iconMotion'
+import { stateTransitionDuration } from './icons/boltIconArtwork'
+import { boltGradientMarkup, playBoltPaint } from './icons/boltIconPaint'
 import heart from '../assets/loader-heart.webp'
 import heartLine from '../assets/like-heart-line.webp'
 import heartBolt from '../assets/like-heart-bolt.webp'
-import heartFill from '../assets/like-heart-fill.webp'
-import heartBoltEdge from '../assets/like-heart-bolt-edge.webp'
+import heartSolid from '../assets/like-heart-solid.webp'
 
 // Прозрачный фирменный знак — та же картинка, что у BoltLoader.
 // Без лайка весь знак одноцветный, а середина сердца прозрачная.
@@ -11,7 +13,7 @@ import heartBoltEdge from '../assets/like-heart-bolt-edge.webp'
 // становится фиолетовой с белой внутренней кромкой.
 // Обёртка — <svg>, чтобы работали правила размеров вида `.like-btn svg`.
 //
-// При лайке, как дуга в спиннере, по линии сердца пробегает белая
+// При лайке, как дуга в спиннере, по линии сердца пробегает цветная
 // полоса: от нижнего кончика вверх по левой доле, через верх и правую долю,
 // и с инерцией встаёт на место молнии, после чего переходит в неё. Полоса —
 // толстый штрих, обрезанный маской по самой картинке, поэтому подсвечивает
@@ -82,7 +84,7 @@ function easeOutBack(t) {
   return 1 + (OVERSHOOT + 1) * u * u * u + OVERSHOOT * u * u
 }
 
-const DURATION = 800
+const BURST_DURATION = 800
 // Заливка доходит до верха чуть раньше, чем полоса встаёт на молнию.
 const FILL_UNTIL = 0.75
 // Доля анимации, с которой полоса уже у молнии и перетекает в неё.
@@ -129,22 +131,25 @@ function BrandLikeHeart({ liked = false, size = 24, className = '', burst = fals
       base?.setAttribute('fill', 'currentColor')
       return undefined
     }
+    const svg = svgRef.current
     const bolt = boltRef.current
     const dash = dashRef.current
     const fill = fillRef.current
     const reveal = revealRef.current
-    if (base?.closest('[data-icon-motion="off"]')) return undefined
+    if (svg.closest('[data-icon-motion="off"]') || (burst && svg.closest('[data-icon-motion="bolt"]'))) return undefined
     if (wasLiked || !bolt || !dash || !fill || !reveal) return undefined
     if (!burst && performance.now() - clickedAtRef.current > CLICK_WINDOW) return undefined
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return undefined
+    if (!canAnimateIcons()) return undefined
 
     let frame = 0
+    const duration = burst ? BURST_DURATION : stateTransitionDuration
     const start = performance.now()
+    const paint = !burst && typeof svg.animate === 'function' ? playBoltPaint(svg, duration) : null
     base?.setAttribute('fill', neutralColorRef.current)
     base?.setAttribute('opacity', '1')
     dash.setAttribute('visibility', 'visible')
     const step = (now) => {
-      const t = Math.min(1, (now - start) / DURATION)
+      const t = Math.min(1, (now - start) / duration)
       // Голова полосы: от кончика (0) до конца контура, где полоса целиком
       // лежит на молнии. Полоса длиной с молнию: [голова − REST, голова].
       const head = easeOutBack(t) * LOOP_LENGTH
@@ -163,6 +168,7 @@ function BrandLikeHeart({ liked = false, size = 24, className = '', burst = fals
       } else {
         dash.setAttribute('visibility', 'hidden')
         base?.setAttribute('opacity', '0')
+        paint?.cancel()
       }
     }
     step(start)
@@ -173,6 +179,7 @@ function BrandLikeHeart({ liked = false, size = 24, className = '', burst = fals
       fill.setAttribute('y', '0')
       reveal.setAttribute('y', '0')
       base?.setAttribute('opacity', '0')
+      paint?.cancel()
     }
   }, [liked])
 
@@ -186,6 +193,15 @@ function BrandLikeHeart({ liked = false, size = 24, className = '', burst = fals
       viewBox="0 0 128 128"
       aria-hidden="true"
     >
+      {!burst && <defs dangerouslySetInnerHTML={{ __html: boltGradientMarkup(`${id}-motion`) }} />}
+      <defs>
+        <linearGradient id={`${id}-brand`} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#8ba7f5" style={{ stopColor: 'rgb(var(--brand-blue-rgb))' }} />
+          <stop offset="45%" stopColor="#91d9c2" style={{ stopColor: 'rgb(var(--brand-mint-rgb))' }} />
+          <stop offset="72%" stopColor="#ffbfb4" style={{ stopColor: 'rgb(var(--brand-coral-rgb))' }} />
+          <stop offset="100%" stopColor="#ffbfb4" style={{ stopColor: 'rgb(var(--brand-coral-rgb))' }} />
+        </linearGradient>
+      </defs>
       {/* Белый силуэт картинки для масок. Цвет всегда белый: currentColor
           во feFlood WebKit вычисляет один раз и не обновляет — после снятия
           лайка цвет кнопки ещё плавно уходил с акцентного (transition), и
@@ -221,33 +237,22 @@ function BrandLikeHeart({ liked = false, size = 24, className = '', burst = fals
               WebKit не перерисовывает, и сердце оставалось пустым. Атрибут
               fill — запасной цвет, если style с var() не понят. */}
           <mask id={`${id}-in`} maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
-            <image href={heartFill} width="128" height="128" />
-          </mask>
-          <mask id={`${id}-bolt-edge`} maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
-            <image href={heartBoltEdge} width="128" height="128" filter={`url(#${id}-fill)`} />
+            <image href={heartSolid} width="128" height="128" />
           </mask>
           <mask id={`${id}-reveal`} maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
             <rect ref={revealRef} x="0" y="0" width="128" height="128" fill="#ffffff" />
           </mask>
           <g mask={`url(#${id}-reveal)`}>
             <g mask={`url(#${id}-in)`}>
-              <rect ref={fillRef} x="0" y="0" width="128" height="128" fill="#C4B0F0" style={{ fill: 'var(--brand-accent)' }} />
+              <rect ref={fillRef} x="0" y="0" width="128" height="128" data-bolt-paint="fill" fill={`url(#${id}-brand)`} />
             </g>
-            <rect width="128" height="128" mask={`url(#${id}-line)`} fill="#C4B0F0" style={{ fill: 'var(--brand-accent)' }} />
-            <rect
-              ref={boltRef}
-              width="128"
-              height="128"
-              mask={`url(#${id}-bolt)`}
-              fill="#A98BE6"
-            />
-            <rect width="128" height="128" mask={`url(#${id}-bolt-edge)`} fill="#ffffff" />
+            <g ref={boltRef} opacity="0" />
           </g>
           <path
             ref={dashRef}
             d={LOOP_D}
             fill="none"
-            stroke="#ffffff"
+            stroke={burst ? '#ffffff' : `url(#${id}-motion)`}
             strokeWidth="24"
             strokeLinecap="round"
             strokeLinejoin="round"

@@ -12,12 +12,13 @@ import {
   usePlayerStore,
 } from '../store/playerStore'
 import { useLyrics } from '../hooks/useLyrics'
+import { useCompactLayout } from '../hooks/useMediaQuery'
 import { useAuthStore } from '../store/authStore'
 import { useThemeColor } from '../hooks/useThemeColor'
 import { toast } from '../store/toastStore'
 import { openAddToPlaylist } from '../store/addToPlaylistStore'
 import defaultCover from '../assets/default-cover.webp'
-import brandWordmark from '../assets/bolt-wordmark-wide.webp'
+import brandWordmark from '../assets/bolt-wordmark-desktop.webp'
 import { resolveCoverUrl, handleCoverError, isCoverReady } from '../utils/media'
 import { rememberCoverImage } from '../utils/coverCache'
 import { heroImageStyle, useHeroCover } from '../hooks/useHeroCover'
@@ -238,6 +239,7 @@ function FullScreenProgress() {
 }
 
 function FullScreenPlayer() {
+  const isMobile = useCompactLayout()
   const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
@@ -807,7 +809,7 @@ function FullScreenPlayer() {
   return (
     <div
       className={`fullscreen-player${isClosing ? ' is-closing' : ''}${lyricsMode ? ' has-lyrics' : ''}${hasHero ? ' has-hero' : ''}${heroUrl ? ' has-cover-info' : ''}${expanded ? ' lyrics-expanded' : ''}`}
-      data-icon-motion="off"
+      data-icon-motion="bolt"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}

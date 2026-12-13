@@ -236,8 +236,8 @@
 
 .admin-delete {
   border: none;
-  background: var(--status-danger);
-  color: var(--text-primary);
+  background: var(--surface-inverse);
+  color: var(--text-danger-inverse);
   padding: 8px 12px;
   border-radius: 8px;
   cursor: pointer;
@@ -247,11 +247,11 @@
 }
 
 .admin-delete:hover:not(:disabled) {
-  background: var(--status-danger);
+  background: var(--button-fill-light-hover);
 }
 
 .admin-delete:active:not(:disabled) {
-  background: var(--status-danger);
+  background: var(--button-fill-light-active);
 }
 
 .admin-delete:disabled {
