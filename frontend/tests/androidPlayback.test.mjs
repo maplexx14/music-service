@@ -806,3 +806,87 @@ test('no available flow stops the finished collection instead of leaving a silen
   assert.equal(app.state.currentTrack.id, 1)
   app.cleanup()
 })
+
+for (const options of [
+  { label: 'desktop browser', apk: false, desktop: true },
+  { label: 'Android browser', apk: false, desktop: false },
+  { label: 'Android APK', apk: true, desktop: false },
+]) {
+  test(`returning to the tab/app does not seek active ${options.label} audio after background playing`, async () => {
+    const app = await mountPlayer(options)
+    const audio = app.engine.getActive()
+    app.document.hidden = true
+    audio.start()
+    audio.currentTime = 42
+    audio.emit('playing')
+    assert.equal(audio.currentTime, 42)
+    app.document.hidden = false
+    app.document.emit('visibilitychange')
+    assert.equal(audio.currentTime, 42)
+    assert.equal(audio.paused, false)
+    app.cleanup()
+  })
+}
+
+test('PWA unlock ignores pointerdown/touchstart and retries after a rejected gesture before playback', async () => {
+  const app = await mountPlayer({ apk: false, ios: false, desktop: false })
+  const active = app.engine.getActive()
+  const idle = app.engine.getIdle()
+  // Simulate pre-playback state where nothing is playing yet.
+  active.paused = true
+  let allowActivation = false
+  const origIdlePlay = idle.play.bind(idle)
+  idle.play = () => {
+    if (!allowActivation) {
+      idle.playCalls += 1
+      return Promise.reject(Object.assign(new Error('NotAllowedError'), { name: 'NotAllowedError' }))
+    }
+    return origIdlePlay()
+  }
+  const idleCallsBefore = idle.playCalls
+  // Non-activating touchstart/pointerdown must not trigger unlock.
+  app.document.emit('pointerdown')
+  app.document.emit('touchstart')
+  assert.equal(idle.playCalls, idleCallsBefore)
+  // A rejected touchend (e.g. scroll) must not permanently burn unlock.
+  app.document.emit('touchend')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(idle.playCalls, idleCallsBefore + 1)
+  // A real tap (pointerup) succeeds and detaches gesture listeners.
+  allowActivation = true
+  app.document.emit('pointerup')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(idle.playCalls, idleCallsBefore + 2)
+  app.document.emit('click')
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(idle.playCalls, idleCallsBefore + 2)
+  app.cleanup()
+})
+
+for (const ios of [false, true]) {
+  test(`${ios ? 'iOS' : 'Android'} PWA wakes a suspended background preload when the first track ends`, async () => {
+    const app = await mountPlayer({ apk: false, ios })
+    const first = app.engine.getActive()
+    first.start()
+    app.document.hidden = true
+    bufferTo(first, 180)
+    first.emit('timeupdate')
+    const second = app.engine.getIdle()
+    assert.equal(second.src, 'https://boltmusic.lat/api/tracks/2/stream')
+    // Simulate the browser suspending the paused preload in background.
+    second.readyState = second.HAVE_METADATA
+    second.networkState = second.NETWORK_IDLE
+    const loadsBeforeEnd = second.loadCalls
+    first.end()
+    app.flush()
+    assert.equal(second.loadCalls, loadsBeforeEnd + 1)
+    // Once the woken preload delivers enough data, the next track starts automatically.
+    second.readyState = second.HAVE_FUTURE_DATA
+    second.emit('canplay')
+    app.flush()
+    assert.equal(app.state.currentTrack.id, 2)
+    assert.equal(app.engine.getActive(), second)
+    assert.equal(second.paused, false)
+    app.cleanup()
+  })
+}

@@ -642,12 +642,6 @@ function PlayerInner() {
   // Один проверочный запрос или таймер повтора на текущий источник.
   const retryCountRef = useRef(0)
   const audioRetryRef = useRef(null)
-  // «Беззвучный старт»: трек, начавший играть в скрытой вкладке, может идти
-  // без звука (конвейер работает, currentTime тикает, аудиовыход не
-  // подключён) — из JS это состояние НЕ детектируется. Лечит seek. Флаг
-  // помечает рискованный старт; nudge-ref — один авто-seek на трек.
-  const silentStartRiskRef = useRef(false)
-  const bgNudgeForRef = useRef(null)
   const startupNudgedRef = useRef(false)
   // Момент последней паузы активного элемента (0 — играет). По нему ▶ на
   // системном виджете решает, нужна ли перезагрузка (LONG_PAUSE_RELOAD_MS).
@@ -1167,17 +1161,6 @@ function PlayerInner() {
           playWithDiag(audio, 'visibility:resume')
         } else if (playing && isStalledStart()) {
           kickStalled()
-        } else if (playing && silentStartRiskRef.current && !audio.paused) {
-          // Трек стартовал в фоне — мог играть беззвучно (см. silentStartRiskRef).
-          // Форграунд-seek на текущую позицию переподключает аудиовыход —
-          // автоматизация ручного «тыка в прогресс-бар». Слышимый эффект —
-          // микрозапинка ~50 мс, только один раз при возврате в приложение.
-          silentStartRiskRef.current = false
-          try {
-            audio.currentTime = Math.max(0.01, audio.currentTime - 0.05)
-          } catch {
-            /* noop */
-          }
         }
       }
     }
@@ -1210,34 +1193,6 @@ function PlayerInner() {
     const handlePlaying = () => {
       if (!isLive()) return
       syncSystemPlaybackState('playing')
-      // Старт в скрытой вкладке — риск беззвучного воспроизведения.
-      // Сразу пробуем авто-seek (то же, что ручной тык в прогресс-бар):
-      // если браузер честно исполняет фоновый seek — звук чинится ещё в
-      // фоне. Один nudge на трек: seek сам триггерит повторный 'playing',
-      // без guard'а получился бы цикл.
-      //
-      // iOS сюда НЕ попадает. «Беззвучный фоновый старт» — болезнь
-      // Chromium-подобных движков, а в WebKit ровно этот микро-seek фоновый
-      // старт ломает: перемотка по свежеоткрытому потоку (Opus/WebM от yt-dlp
-      // без индекса перемотки) заставляет перезапросить диапазон, и элемент
-      // остаётся в seeking — система считает, что играет, звука нет. На экране
-      // блокировки это бьёт по каждому треку: там КАЖДЫЙ старт — фоновый.
-      if (document.hidden && !isIOS) {
-        silentStartRiskRef.current = true
-        const trackId = usePlayerStore.getState().currentTrack?.id
-        if (trackId != null && bgNudgeForRef.current !== trackId) {
-          bgNudgeForRef.current = trackId
-          try {
-            audio.currentTime = Math.max(0.01, audio.currentTime - 0.05)
-          } catch {
-            /* noop */
-          }
-        }
-      } else {
-        // Видимый (заведомо здоровый) старт снимает флаг риска — иначе
-        // давний фоновый старт нуджил бы и все последующие треки.
-        silentStartRiskRef.current = false
-      }
     }
     const handlePause = () => {
       if (!isLive()) return
@@ -1942,6 +1897,7 @@ function PlayerInner() {
       const url = nextTrackUrl(deferredOffsetRef.current)
       if (!url) break
       if (!engine.hasFailed(url)) {
+        if (engine.isReady(url) && resumeDeferredRef.current?.()) return
         diag('deferred:prime', { offset: deferredOffsetRef.current })
         engine.preload(url)
         return

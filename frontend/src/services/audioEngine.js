@@ -199,6 +199,8 @@ let activeIndex = 0
 let sharedVolume = 1
 let mounted = false
 let unlocked = false
+let unlocking = false
+let detachUnlockGestures = null
 let detachPreloadWatch = null
 // Незавершённая подмена: старый элемент продолжает держать аудиосессию, пока
 // новый не начнёт реально воспроизводиться. Храним и новый элемент, чтобы
@@ -421,17 +423,44 @@ export function releaseOutput() {
 // в фоне всё равно работает — она идёт из обработчика ended/медиакнопки, где
 // аудиосессия жива и не прерывалась.
 export function unlock() {
-  if (unlocked) return true
-  unlocked = true
-  if (!SILENCE_URL) return true
+  if (unlocked || unlocking) return true
+  if (!SILENCE_URL) {
+    unlocked = true
+    detachUnlockGestures?.()
+    return true
+  }
   // Если реальное воспроизведение уже идёт — не вмешиваемся вовсе. Красть у
   // него сессию ради разрешения, которое ему уже не нужно, значит ровно и
   // сломать виджет.
-  if (slots.some((el) => el && !el.paused)) return true
+  if (slots.some((el) => el && !el.paused)) {
+    unlocked = true
+    detachUnlockGestures?.()
+    return true
+  }
 
-  for (const el of [getIdle(), bridge]) {
-    // Занятый элемент не трогаем: подмена src сорвала бы прогрев.
-    if (!el || el.src) continue
+  const targets = [getIdle(), bridge].filter((el) => el && !el.src)
+  if (targets.length === 0) {
+    unlocked = true
+    detachUnlockGestures?.()
+    return true
+  }
+
+  unlocking = true
+  let remaining = targets.length
+  let allSucceeded = true
+
+  const finishAttempt = (ok) => {
+    if (!ok) allSucceeded = false
+    remaining -= 1
+    if (remaining > 0) return
+    unlocking = false
+    if (allSucceeded) {
+      unlocked = true
+      detachUnlockGestures?.()
+    }
+  }
+
+  for (const el of targets) {
     // Освобождаем ПОЛНОСТЬЮ, мост в том числе: элемент с висящим тихим src —
     // готовый кандидат в Now Playing. Мосту src вернёт holdSession, когда он
     // реально понадобится.
@@ -454,32 +483,43 @@ export function unlock() {
           () => {
             diag('engine:unlock:ok', {})
             reset()
+            finishAttempt(true)
           },
           (error) => {
             diag('engine:unlock:fail', { name: error?.name })
             reset()
+            finishAttempt(false)
           },
         )
       } else {
         reset()
+        finishAttempt(true)
       }
     } catch {
-      /* элемент не в том состоянии — фоновая подмена обойдётся без разрешения */
+      reset()
+      finishAttempt(false)
     }
   }
   claimNowPlaying()
   return true
 }
 
-// Разблокировку вешаем на первый же жест страницы, в фазе захвата: так она
-// случается ДО обработчика клика по кнопке ▶, то есть внутри того же жеста.
+// Разблокировку вешаем на первый же реальный жест активации в фазе захвата:
+// pointerdown/touchstart на тачскринах не дают user activation в Chromium и
+// WebKit (чтобы скролл не считался кликом), из-за чего unlock() сжигался на
+// первом касании с NotAllowedError, и второй слот оставался заблокированным
+// до ручного переключения. pointerup/touchend/click/keydown срабатывают ДО
+// обработчика клика по ▶ (в том числе до fastTap), внутри настоящего жеста.
 if (typeof document !== 'undefined') {
-  const GESTURES = ['pointerdown', 'touchstart', 'keydown']
+  const GESTURES = ['pointerup', 'touchend', 'click', 'keydown']
   const onGesture = () => {
     unlock()
+  }
+  detachUnlockGestures = () => {
     for (const type of GESTURES) {
       document.removeEventListener(type, onGesture, { capture: true })
     }
+    detachUnlockGestures = null
   }
   for (const type of GESTURES) {
     document.addEventListener(type, onGesture, { capture: true })
@@ -605,7 +645,30 @@ export function preload(url) {
   // Во время handoff «idle» — это ещё звучащий предыдущий слот. Подмена его
   // src остановила бы трек до старта нового и снова порвала аудиосессию.
   if (pendingRelease?.previous === idle) return false
-  if (idle.src === abs && !idle.error) return true
+  if (idle.src === abs && !idle.error) {
+    if (idle.readyState >= idle.HAVE_FUTURE_DATA) return true
+    if (idle.networkState === idle.NETWORK_LOADING) {
+      if (!detachPreloadWatch) watchPreload(idle, abs)
+      return true
+    }
+    // В фоне браузер может приостановить загрузку стоящего на паузе элемента
+    // (NETWORK_IDLE) до того, как доехал буфер HAVE_FUTURE_DATA. Повторный
+    // load() будит загрузку и снова вешает watchPreload, чтобы отложенный
+    // переход дождался canplay вместо зависания до таймаута.
+    const startedAt = performance.now()
+    idle.preload = 'auto'
+    idle.volume = sharedVolume
+    watchPreload(idle, abs)
+    try {
+      idle.load()
+    } catch {
+      /* noop */
+    }
+    claimNowPlaying()
+    noteSpan('аудио: прогрев (повтор load)', performance.now() - startedAt)
+    diag('preload:kick', { url: shortUrl(abs), ...snapshotAudio(idle) })
+    return true
+  }
   if (preloadFailure?.url === abs && Date.now() < preloadFailure.retryAt) return false
   if (preloadFailure && preloadFailure.url !== abs) {
     clearTimeout(preloadFailure.timer)
