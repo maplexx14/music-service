@@ -2391,32 +2391,17 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
         const sy = height / face.corners[0].distanceTo(face.corners[3])
         // Retain a subpixel underlap behind separately filtered live layers.
         const overlap = gpuVolume ? 0.75 : 0
-        const polygon = points => {
-          const cx = points.reduce((sum, point) => sum + (point.x - origin.x) * sx, 0) / points.length
-          const cy = points.reduce((sum, point) => sum + (origin.y - point.y) * sy, 0) / points.length
-          context.beginPath()
-          points.forEach((point, index) => {
-            let x = (point.x - origin.x) * sx, y = (origin.y - point.y) * sy
-            x += Math.sign(cx - x) * overlap; y += Math.sign(cy - y) * overlap
-            if (index) context.lineTo(x, y)
-            else context.moveTo(x, y)
-          })
-          context.closePath(); context.fill()
-        }
-        context.save()
-        context.globalCompositeOperation = 'destination-out'
-        if (face.name === 'front') {
-          // Keep the chassis opaque beneath the record during exchanges.
-          if (!gpuVolume) polygon(panelCorners)
-        } else {
+        if (face.name !== 'front') {
+          context.save()
+          context.globalCompositeOperation = 'destination-out'
           for (const { object, radius, depth } of softwareControls) {
             const center = object.localToWorld(new Vector3(0, 0, depth))
             context.beginPath()
             context.ellipse((center.x - origin.x) * sx, (origin.y - center.y) * sy, Math.max(0.01, radius * sx - overlap), Math.max(0.01, radius * sy - overlap), 0, 0, TAU)
             context.fill()
           }
+          context.restore()
         }
-        context.restore()
       },
       onReady: () => { gpuVolume?.refresh(true); syncPlaybackMotion() },
     })
