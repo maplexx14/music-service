@@ -195,3 +195,23 @@ def test_tracks_to_entries_carries_explicit():
         id="t1", title="Song", artist="A", duration=200, explicit=True
     )
     assert importer._tracks_to_entries([track])[0]["explicit"] is True
+
+
+def test_select_best_match_rejects_different_song_by_same_artist():
+    wrong_song = _yt("yt1", title="Another Hit", artist="Artist X")
+    assert importer._select_best_match([wrong_song], "Artist X", "Rare Track") is None
+
+
+def test_select_best_match_rejects_same_title_by_wrong_artist():
+    wrong_artist = _yt("yt1", title="Home", artist="Different Band")
+    assert importer._select_best_match([wrong_artist], "Artist X", "Home") is None
+
+
+def test_select_best_match_accepts_yo_and_multi_artist_variations():
+    cand = _yt("yt1", title="Елка", artist="Баста", duration=210)
+    assert importer._select_best_match([cand], "Баста, Гуф", "Ёлка", expected_duration=212) is cand
+
+
+def test_select_best_match_rejects_extreme_duration_mismatch():
+    snippet = _yt("yt1", title="Song", artist="Artist X", duration=30)
+    assert importer._select_best_match([snippet], "Artist X", "Song", expected_duration=240) is None

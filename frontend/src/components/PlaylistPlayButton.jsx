@@ -21,6 +21,8 @@ export default function PlaylistPlayButton({ tracks, playOptions, getQueuePager,
     const state = usePlayerStore.getState()
     if (isCurrentPlaylist(state)) {
       state.togglePlayPause('playlist')
+    } else if (state.isShuffle) {
+      state.shufflePlaylist(tracks, source, getQueuePager?.(), playOptions)
     } else {
       state.playPlaylist(tracks, 0, source, getQueuePager?.(), playOptions)
     }

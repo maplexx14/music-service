@@ -507,32 +507,36 @@ async def _match_entry(
     if len(query) < 3:
         query = f"{artist} {title}".strip()
 
+    expected_duration = entry.get("duration") or 0
+    raise_ctx = getattr(ytdlp, "_raise_search_errors", None)
+    token = raise_ctx.set(True) if raise_ctx is not None else None
+    best_match = None
     try:
-        # Пробуем улучшенный запрос, если не нашли — полный
-        found = await ytdlp.search_ytmusic(request, query, limit=3)
+        # Пробуем улучшенный запрос, если не нашли подходящего — полный
+        found = await ytdlp.search_ytmusic(request, query, limit=5)
+        best_match = _select_best_match(found, artist, title, expected_duration=expected_duration)
 
-        # Если улучшенный запрос не дал результатов, пробуем полный
-        if not found and query != f"{artist} {title}".strip():
+        if not best_match:
             full_query = f"{artist} {title}".strip()
-            if full_query != query:
-                found = await ytdlp.search_ytmusic(request, full_query, limit=3)
+            if full_query and full_query != query:
+                found = await ytdlp.search_ytmusic(request, full_query, limit=5)
+                best_match = _select_best_match(found, artist, title, expected_duration=expected_duration)
 
         # Если всё ещё не нашли, пробуем только название (для случаев с
-        # нестандартными артистами)
-        if not found and title:
-            found = await ytdlp.search_ytmusic(request, title, limit=3)
+        # нестандартными артистами), но _select_best_match всё равно проверит артиста.
+        if not best_match and title and title.strip() != query:
+            found = await ytdlp.search_ytmusic(request, title, limit=5)
+            best_match = _select_best_match(found, artist, title, expected_duration=expected_duration)
 
     except Exception:  # noqa: BLE001
         logger.exception("ytmusic match failed for %s", query)
         return None, False
+    finally:
+        if token is not None:
+            raise_ctx.reset(token)
 
-    if not found:
-        return None, True  # искали, но не нашли — считается как «matched-попытка»
-
-    # Выбираем лучшее совпадение (если несколько)
-    best_match = _select_best_match(found, artist, title)
     if not best_match:
-        return None, True
+        return None, True  # искали, но не нашли — считается как «matched-попытка»
 
     # Источник говорит «explicit», а ytmusic отдал clean-версию (isExplicit
     # отсутствует/False) — в YouTube Music у такой записи обычно нет
@@ -570,63 +574,160 @@ async def _match_entry(
     return payload, True
 
 
+_MATCH_PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
+_MATCH_ARTIST_SPLIT_RE = re.compile(
+    r"\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|×|\bx\b)\s*",
+    re.IGNORECASE,
+)
+
+
+def _norm_match_text(text: str) -> str:
+    """Нормализует строку для сравнения при матчинге (ё→е, пунктуация→пробелы)."""
+    if not text:
+        return ""
+    lowered = text.lower().replace("ё", "е")
+    cleaned = _MATCH_PUNCT_RE.sub(" ", lowered)
+    return " ".join(cleaned.split())
+
+
+def _split_artists(artist: str) -> List[str]:
+    """Разбивает строку артистов на нормализованные имена."""
+    if not artist:
+        return []
+    parts = [_norm_match_text(p) for p in _MATCH_ARTIST_SPLIT_RE.split(artist)]
+    return [p for p in parts if p]
+
+
+def _score_artist_match(artist: str, candidate_artist: str) -> Tuple[int, bool]:
+    """Возвращает (балл, обязателен_ли_артист) для совпадения исполнителя."""
+    artist_norm = _norm_match_text(artist)
+    if not artist_norm:
+        return 0, False
+
+    cand_norm = _norm_match_text(candidate_artist)
+    if not cand_norm:
+        return 0, True
+
+    if cand_norm == artist_norm:
+        return 10, True
+
+    artist_parts = _split_artists(artist)
+    cand_parts = _split_artists(candidate_artist)
+    if artist_parts and cand_parts and artist_parts[0] == cand_parts[0]:
+        return 8, True
+
+    if (
+        min(len(artist_norm), len(cand_norm)) >= 3
+        and (artist_norm in cand_norm or cand_norm in artist_norm)
+    ):
+        return 5, True
+
+    for ap in artist_parts:
+        if len(ap) >= 2 and (ap in cand_parts or (len(ap) >= 3 and ap in cand_norm)):
+            return 4, True
+
+    if artist_parts:
+        main_words = [w for w in artist_parts[0].split() if len(w) > 1]
+        cand_words = set(cand_norm.split())
+        if main_words:
+            overlap = sum(1 for w in main_words if w in cand_words)
+            if overlap / len(main_words) >= 0.6:
+                return 3, True
+
+    return 0, True
+
+
+def _score_title_match(title: str, candidate_title: str) -> int:
+    """Возвращает балл совпадения названия трека (0 = не совпадает)."""
+    title_norm = _norm_match_text(title)
+    cleaned_norm = _norm_match_text(_clean_match_title(title))
+    cand_norm = _norm_match_text(candidate_title)
+    cand_clean = _norm_match_text(_clean_match_title(candidate_title))
+
+    if not cand_norm or not (title_norm or cleaned_norm):
+        return 0
+
+    if cand_norm == title_norm:
+        return 10
+
+    if cleaned_norm and cand_clean == cleaned_norm:
+        return 8
+
+    if (
+        cleaned_norm
+        and cand_clean
+        and min(len(cleaned_norm), len(cand_clean)) >= 3
+        and (cleaned_norm in cand_clean or cand_clean in cleaned_norm)
+    ):
+        return 5
+
+    if (
+        title_norm
+        and min(len(title_norm), len(cand_norm)) >= 3
+        and (title_norm in cand_norm or cand_norm in title_norm)
+    ):
+        return 3
+
+    base_words = (cleaned_norm or title_norm).split()
+    cand_words = (cand_clean or cand_norm).split()
+    if base_words and cand_words:
+        common = set(base_words) & set(cand_words)
+        if common and len(common) / max(len(set(base_words)), len(set(cand_words))) >= 0.6:
+            return 4
+
+    return 0
+
+
 def _select_best_match(
-    candidates: List, artist: str, title: str
+    candidates: List,
+    artist: str,
+    title: str,
+    expected_duration: int = 0,
 ) -> Optional[object]:
     """Выбирает лучшее совпадение из списка кандидатов.
 
-    Использует простой scoring: точное совпадение артиста + название = высший
-    балл. При равном счёте предпочитаем explicit-кандидата: в YouTube Music
-    часто лежат обе версии записи с одинаковым названием и длительностью.
+    Требует совпадения и названия, и исполнителя (если он указан): иначе
+    трек не считается найденным и не подменяется другой песней того же автора
+    или одноимённым треком чужого исполнителя. При равном счёте предпочитаем
+    explicit-кандидата.
     """
     if not candidates:
         return None
 
-    artist_lower = artist.lower()
-    title_lower = title.lower()
-
     scored = []
     for candidate in candidates:
-        score = 0
+        artist_score, artist_required = _score_artist_match(artist, candidate.artist or "")
+        title_score = _score_title_match(title, candidate.title or "")
 
-        # Совпадение артиста (точное или частичное)
-        candidate_artist = (candidate.artist or "").lower()
-        if candidate_artist == artist_lower:
-            score += 10
-        elif artist_lower in candidate_artist or candidate_artist in artist_lower:
-            score += 5
+        if title_score == 0:
+            continue
+        if artist_required and artist_score == 0:
+            continue
 
-        # Совпадение названия (точное или частичное)
-        candidate_title = (candidate.title or "").lower()
-        cleaned_title = _clean_match_title(title_lower)
-        if candidate_title == cleaned_title or candidate_title == title_lower:
-            score += 10
-        elif cleaned_title in candidate_title or candidate_title in cleaned_title:
-            score += 5
-        elif title_lower in candidate_title or candidate_title in title_lower:
-            score += 3
+        cand_duration = getattr(candidate, "duration", 0) or 0
+        duration_bonus = 0
+        if expected_duration > 0 and cand_duration > 0:
+            diff = abs(cand_duration - expected_duration)
+            if diff > max(90, expected_duration * 0.75):
+                continue
+            if diff <= 10:
+                duration_bonus = 1
 
-        # Наличие обложки (бонус)
+        score = artist_score + title_score + duration_bonus
         if candidate.cover_url:
             score += 1
-
-        # Наличие альбома (бонус)
         if candidate.album:
             score += 1
 
         scored.append((score, candidate))
 
+    if not scored:
+        return None
+
     # Сортируем по убыванию балла; при равном счёте первым идёт explicit
     # (оригинал), а не clean-версия той же записи.
     scored.sort(key=lambda x: (-x[0], not getattr(x[1], "is_explicit", False)))
-
-    # Возвращаем лучший вариант, если балл достаточный
-    best_score, best_candidate = scored[0]
-    if best_score >= 5:  # Минимальный порог для принятия
-        return best_candidate
-
-    # Если балл низкий, всё равно возвращаем лучший (может быть полезен)
-    return best_candidate
+    return scored[0][1]
 
 
 # Маркеры «другой записи» в названии: slowed/reverb-версии живут на SoundCloud
@@ -994,7 +1095,7 @@ _PROVIDER_SEARCH_LIMIT = 20
 async def _provider_search(provider: str, q: str) -> List:
     if provider == "deezer":
         return await deezer_links.search(q, _PROVIDER_SEARCH_LIMIT)
-    return await spotify.search_spotify(q, _PROVIDER_SEARCH_LIMIT)
+    return await spotify.search_spotify(q, _PROVIDER_SEARCH_LIMIT, raise_on_error=True)
 
 
 @router.get("/search/{provider}", response_model=List[ExternalTrackResponse])
@@ -1021,18 +1122,26 @@ async def provider_search(
         entries = _tracks_to_entries(found)
         sem = asyncio.Semaphore(_CONCURRENCY)
 
-        async def resolve(entry: dict) -> Optional[ExternalTrackImport]:
+        async def resolve(entry: dict) -> Tuple[Optional[ExternalTrackImport], bool]:
             async with sem:
-                payload, _matched = await _entry_to_import(request, provider, entry)
-                return payload
+                return await _entry_to_import(request, provider, entry)
 
-        matches = await asyncio.gather(*(resolve(e) for e in entries))
+        resolved = await asyncio.gather(*(resolve(e) for e in entries))
+        any_error = any(not matched for _payload, matched in resolved)
         cached = [
             {"entry": entry, "match": match.model_dump()}
-            for entry, match in zip(entries, matches)
+            for entry, (match, _matched) in zip(entries, resolved)
             if match is not None
         ]
-        await set_cache_async(cache_key, cached, expire=_PROVIDER_SEARCH_TTL if cached else 300)
+        if entries and not cached and any_error:
+            raise HTTPException(
+                status_code=502,
+                detail="Не удалось подобрать треки в YouTube Music, попробуйте позже",
+            )
+        # Неполную выдачу (часть треков отвалилась из-за сбоя поиска) не кэшируем:
+        # уже найденные треки лежат в import:match:*, а повторный запрос доберёт остальные.
+        if not any_error:
+            await set_cache_async(cache_key, cached, expire=_PROVIDER_SEARCH_TTL if cached else 300)
 
     tracks: List[ExternalTrackResponse] = []
     seen = set()

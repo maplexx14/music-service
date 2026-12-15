@@ -804,3 +804,24 @@ test('restoring a trimmed queue preserves the transition from its last album tra
   assert.equal(reopened.getState().flowActive, true)
   assert.equal(playbackLabel(reopened.getState()), 'Поток')
 })
+
+test('shufflePlaylist fetches all pages of a 500+ track playlist instead of capping at 100', async () => {
+  const allTracks = Array.from({ length: 250 }, (_, i) => ({ id: uuid(i + 1), title: `Track ${i + 1}` }))
+  const store = await mountStore({
+    get: async (_url, { params }) => ({
+      data: { tracks: allTracks.slice(params.skip, params.skip + params.limit) },
+      headers: { 'x-total-count': String(allTracks.length) },
+    }),
+  })
+  await store.getState().shufflePlaylist(
+    allTracks.slice(0, 20),
+    null,
+    { url: `/playlists/${uuid(99)}`, total: allTracks.length },
+    { context: { kind: 'playlist', title: 'Big Playlist', playlistId: uuid(99) } },
+  )
+  const state = store.getState()
+  assert.equal(state.queue.length, 250)
+  assert.equal(state.shuffledOrder.length, 250)
+  assert.equal(new Set(state.shuffledOrder).size, 250)
+  assert.equal(state.queuePager, null)
+})

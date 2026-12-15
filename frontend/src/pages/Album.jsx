@@ -123,7 +123,9 @@ function Album() {
 
   const playOptions = { context: { title: album?.title } }
   const handlePlay = () => {
-    if (tracks.length > 0) playPlaylist(tracks, 0, 'album', null, playOptions)
+    if (tracks.length === 0) return
+    if (usePlayerStore.getState().isShuffle) shufflePlaylist(tracks, 'album', null, playOptions)
+    else playPlaylist(tracks, 0, 'album', null, playOptions)
   }
 
   const handleShuffle = async () => {

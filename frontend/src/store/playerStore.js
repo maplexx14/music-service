@@ -255,9 +255,12 @@ const QUEUE_EXTEND_LEAD = 5
 // реального прибытия хвоста — в том числе когда запрос стартовал до его вызова.
 let queueExtendPromise = null
 
-// Сколько треков «Перемешать» на странице плейлиста забирает перед стартом
+// Сколько треков «Перемешать» на странице плейлиста забирает за один запрос
 // (см. shufflePlaylist). 100 — максимум страницы на бэке (limit le=100).
 const SHUFFLE_WINDOW = 100
+// Максимум треков, который добирается при перемешивании большого плейлиста,
+// чтобы в шаффле участвовал весь плейлист, а не только первые 20–100 треков.
+const SHUFFLE_MAX_TRACKS = 2000
 
 // Монотонный id позволяет обработчику перемотки сбросить именно тот запрос,
 // который он применил, не затерев более свежий seek из следующего рендера.
@@ -1120,13 +1123,29 @@ const usePlayerStore = create((set, get) => ({
           return false
         }
 
+        const newIndices = fresh.map((_, i) => skip + i)
+        let nextOrder
+        if (state.isShuffle) {
+          const pos = Math.max(-1, state.currentShuffleIndex)
+          const played = state.shuffledOrder.slice(0, pos + 1)
+          const upcoming = state.shuffledOrder.slice(pos + 1)
+          const flowBoundary = state.flowStartIndex
+          const collectionUpcoming = flowBoundary != null
+            ? upcoming.filter((idx) => idx < flowBoundary)
+            : upcoming
+          const flowUpcoming = flowBoundary != null
+            ? upcoming.filter((idx) => idx >= flowBoundary)
+            : []
+          nextOrder = [...played, ...shuffleArray([...collectionUpcoming, ...newIndices]), ...flowUpcoming]
+        } else {
+          nextOrder = [...state.shuffledOrder, ...newIndices]
+        }
+
         set({
           queue: [...state.queue, ...fresh],
-          // При шаффле новые индексы дописываем в конец порядка вперемешку —
-          // так же, как это делает extendFlowIfNeeded.
-          shuffledOrder: state.isShuffle
-            ? [...state.shuffledOrder, ...shuffleArray(fresh.map((_, i) => skip + i))]
-            : [...state.shuffledOrder, ...fresh.map((_, i) => skip + i)],
+          // При шаффле новые индексы подмешиваем в предстоящую часть очереди,
+          // а не в самый хвост — иначе 500+ треков до конца так и не сыграют.
+          shuffledOrder: nextOrder,
           queuePager: cursorMode
             ? cursorPager
             : skip + fresh.length < total ? { ...queuePager, total } : null,
@@ -1227,14 +1246,44 @@ const usePlayerStore = create((set, get) => ({
     // Пока догружается окно, слушатель может уйти с исходной страницы.
     const playContext = capturePlayContext(source, tracks[0], context)
     let list = tracks
-    if (pager?.url && pager.total > tracks.length && tracks.length < SHUFFLE_WINDOW) {
+    if (pager?.url && pager.total > tracks.length) {
       try {
-        const response = await api.get(pager.url, {
-          params: { ...pager.params, skip: 0, limit: SHUFFLE_WINDOW },
-          skipErrorToast: true,
-        })
-        const fetched = response.data?.tracks || []
-        if (fetched.length > list.length) list = fetched
+        let total = pager.total
+        if (tracks.length < SHUFFLE_WINDOW || pager.cursor != null) {
+          const response = await api.get(pager.url, {
+            params: { ...pager.params, skip: 0, limit: SHUFFLE_WINDOW },
+            skipErrorToast: true,
+          })
+          const fetched = response.data?.tracks || []
+          total = Number(response.headers?.['x-total-count']) || total
+          if (fetched.length > list.length) list = fetched
+        }
+        if (pager.cursor == null && list.length < Math.min(total, SHUFFLE_MAX_TRACKS)) {
+          const target = Math.min(total, SHUFFLE_MAX_TRACKS)
+          const offsets = []
+          for (let skip = list.length; skip < target; skip += SHUFFLE_WINDOW) {
+            offsets.push(skip)
+          }
+          const pages = await Promise.all(
+            offsets.map((skip) =>
+              api.get(pager.url, {
+                params: { ...pager.params, skip, limit: SHUFFLE_WINDOW },
+                skipErrorToast: true,
+              })
+            )
+          )
+          const seen = new Set(list.map((t) => t.id))
+          const combined = [...list]
+          for (const res of pages) {
+            for (const track of res.data?.tracks || []) {
+              if (!seen.has(track.id)) {
+                seen.add(track.id)
+                combined.push(track)
+              }
+            }
+          }
+          list = combined
+        }
       } catch (error) {
         // Не повод не перемешать: стартуем тем, что уже загружено.
         console.error('Shuffle window fetch error:', error)
@@ -1278,6 +1327,21 @@ const usePlayerStore = create((set, get) => ({
       const order = [...shuffleArray(indices.slice(0, boundary)), ...shuffleArray(indices.slice(boundary))]
       const shuffleIndex = order.indexOf(state.currentIndex)
       set({ isShuffle: true, shuffledOrder: order, currentShuffleIndex: shuffleIndex })
+      if (state.queuePager && state.queuePager.cursor == null && state.queue.length < state.queuePager.total) {
+        const playContext = state.playContext
+        void (async () => {
+          while (
+            get().isShuffle &&
+            get().playContext === playContext &&
+            get().queuePager &&
+            get().queuePager.cursor == null &&
+            get().queue.length < SHUFFLE_MAX_TRACKS
+          ) {
+            const grew = await get().extendQueueIfNeeded(true)
+            if (!grew) break
+          }
+        })()
+      }
     } else {
       set({ isShuffle: false, currentShuffleIndex: -1 })
     }
