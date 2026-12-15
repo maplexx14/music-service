@@ -212,7 +212,7 @@ def test_provider_search_shows_catalog_metadata_and_plays_match(client, db, monk
             return []
         return [
             importer.ExternalTrackImport(
-                source="ytmusic", external_id=f"yt{tag}", title="yt title", artist="yt artist",
+                source="ytmusic", external_id=f"yt{tag}", title=f"Song{tag} (Official Audio)", artist="Dz Artist",
                 duration=179, cover_url="https://yt/cover", stream_url="x",
             )
         ]
@@ -239,6 +239,71 @@ def test_provider_search_rejects_unknown_and_unconfigured_spotify(client, db, mo
     assert client.get("/api/import/search/tidal", params={"q": "x"}, headers=headers).status_code == 404
     monkeypatch.setattr(spotify, "is_configured", lambda: False)
     assert client.get("/api/import/search/spotify", params={"q": "x"}, headers=headers).status_code == 503
+
+
+def test_provider_search_does_not_cache_ytmusic_outage(client, db, monkeypatch):
+    create_user(db)
+    headers = auth_headers(client)
+    tag = uuid.uuid4().hex[:8]
+
+    async def fake_search(q, limit=20):
+        return [
+            deezer_links.DeezerTrack(id=f"{tag}1", title=f"Track{tag}", artist="Artist", duration=180),
+        ]
+
+    failing = True
+
+    async def flaky_ytmusic(_request, q, limit=3):
+        if failing:
+            raise RuntimeError("ytmusic down")
+        return [
+            importer.ExternalTrackImport(
+                source="ytmusic", external_id=f"yt{tag}", title=f"Track{tag}", artist="Artist",
+                duration=180, cover_url="https://yt/c", stream_url="x",
+            )
+        ]
+
+    monkeypatch.setattr(deezer_links, "search", fake_search)
+    monkeypatch.setattr(importer.ytdlp, "search_ytmusic", flaky_ytmusic)
+
+    resp = client.get("/api/import/search/deezer", params={"q": f"outage {tag}"}, headers=headers)
+    assert resp.status_code == 502
+
+    failing = False
+    resp = client.get("/api/import/search/deezer", params={"q": f"outage {tag}"}, headers=headers)
+    assert resp.status_code == 200
+    assert len(resp.json()) == 1
+
+
+def test_deezer_get_retries_on_quota_error(monkeypatch):
+    calls = 0
+
+    async def no_sleep(_s):
+        pass
+
+    monkeypatch.setattr(deezer_links.asyncio, "sleep", no_sleep)
+
+    class Resp:
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._body
+
+    class Client:
+        async def get(self, *_a, **_k):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return Resp({"error": {"type": "Exception", "code": 4, "message": "Quota limit exceeded"}})
+            return Resp({"data": [{"id": 1, "title": "Ok"}]})
+
+    data = asyncio.run(deezer_links._get(Client(), "/search", {"q": "ok"}))
+    assert calls == 2
+    assert data == {"data": [{"id": 1, "title": "Ok"}]}
 
 
 @pytest.mark.parametrize(
