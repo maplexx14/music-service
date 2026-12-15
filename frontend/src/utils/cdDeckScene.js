@@ -35,7 +35,7 @@ const TAU = Math.PI * 2
 const DISC_RADIUS = 2.1
 const DISC_ARTWORK_RADIUS = 2.065
 const DISC_HUB_RADIUS = 0.27
-const DISC_CENTER_Z = -0.245
+const DISC_CENTER_Z = -0.15
 const TRAY_RADIUS = 2.225
 const INITIAL_VIEW = { theta: Math.PI / 18, phi: Math.PI / 2 }
 const FRONTAL_VIEW = { theta: 0, phi: Math.PI / 2 }
@@ -66,19 +66,27 @@ const BODY_REACTIONS = {
 }
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
-function roundedOutline(width, height, radius) {
+function roundedOutline(width, height, topRadius, bottomRadius = topRadius) {
   const shape = new Shape()
   const x = -width / 2
   const y = -height / 2
-  shape.moveTo(x + radius, y)
-  shape.lineTo(x + width - radius, y)
-  shape.quadraticCurveTo(x + width, y, x + width, y + radius)
-  shape.lineTo(x + width, y + height - radius)
-  shape.quadraticCurveTo(x + width, y + height, x + width - radius, y + height)
-  shape.lineTo(x + radius, y + height)
-  shape.quadraticCurveTo(x, y + height, x, y + height - radius)
-  shape.lineTo(x, y + radius)
-  shape.quadraticCurveTo(x, y, x + radius, y)
+  const rTop = Math.min(topRadius, width / 2, height / 2)
+  const rBottom = Math.min(bottomRadius, width / 2, height / 2)
+  shape.moveTo(x + rBottom, y)
+  shape.lineTo(x + width - rBottom, y)
+  shape.quadraticCurveTo(x + width, y, x + width, y + rBottom)
+  shape.lineTo(x + width, y + height - rTop)
+  shape.quadraticCurveTo(x + width, y + height, x + width - rTop, y + height)
+  shape.lineTo(x + rTop, y + height)
+  shape.quadraticCurveTo(x, y + height, x, y + height - rTop)
+  shape.lineTo(x, y + rBottom)
+  shape.quadraticCurveTo(x, y, x + rBottom, y)
+  return shape
+}
+
+function circularOutline(radius, offsetZ = 0) {
+  const shape = new Shape()
+  shape.absarc(0, -offsetZ, radius, 0, TAU, false)
   return shape
 }
 
@@ -609,7 +617,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
     return own(new MeshBasicMaterial({ map, transparent: !background, depthWrite: Boolean(background), toneMapped: false }))
   }
   const heartSurface = logoSurface(logoHeart, 256, 256)
-  const wordmarkSurface = logoSurface(boltWordmark, 512, 191)
+  const wordmarkSurface = logoSurface(boltWordmark, 1024, 382)
   const hubSurface = logoSurface(hubLogo, 128, 128, { background: '#242a2e', padding: 16 })
   const logo = (surface, width, height, position, parent = deck) => {
     const object = mesh(new PlaneGeometry(width, height), surface, position, parent, false)
@@ -632,18 +640,27 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   }
 
   // A machined shell, a separate bevelled fascia, and an actual recessed tray.
-  box([4.8, 0.47, 5.25], [0, 0.34, 0], metal, deck, 0.1)
-  box([4.75, 0.025, 5.2], [0, 0.113, 0], blackChrome, deck, 0.05)
+  const shellWidth = 4.64
+  const shellLength = 4.94
+  const shellRadius = 0.68
+  const shell = mesh(new ExtrudeGeometry(roundedOutline(shellWidth, shellLength, shellRadius), {
+    depth: 0.41, steps: 1, bevelEnabled: true, bevelSegments: 3, bevelSize: 0.03, bevelThickness: 0.03, curveSegments: 48,
+  }), metal, [0, 0.135, 0])
+  shell.rotation.x = -Math.PI / 2
+  const bottomTrim = mesh(new ExtrudeGeometry(roundedOutline(shellWidth - 0.06, shellLength - 0.06, shellRadius - 0.03), {
+    depth: 0.025, steps: 1, bevelEnabled: false, curveSegments: 48,
+  }), blackChrome, [0, 0.101, 0])
+  bottomTrim.rotation.x = -Math.PI / 2
   // A separate case seam and inset side vents read as assembled hardware.
   for (const side of [-1, 1]) {
-    box([0.012, 0.014, 5.04], [side * 2.402, 0.47, 0], blackChrome)
-    for (let slot = 0; slot < 15; slot++) {
-      box([0.012, 0.165, 0.06], [side * 2.403, 0.325, -1.63 + slot * 0.21], plastic, deck, 0.006)
-      box([0.014, 0.006, 0.06], [side * 2.405, 0.408, -1.63 + slot * 0.21], edgeMetal, deck, 0.002)
+    box([0.012, 0.014, 3.2], [side * (shellWidth / 2 + 0.002), 0.47, 0], blackChrome)
+    for (let slot = 0; slot < 12; slot++) {
+      box([0.012, 0.165, 0.06], [side * (shellWidth / 2 + 0.003), 0.325, -1.1 + slot * 0.2], plastic, deck, 0.006)
+      box([0.014, 0.006, 0.06], [side * (shellWidth / 2 + 0.005), 0.408, -1.1 + slot * 0.2], edgeMetal, deck, 0.002)
       await load.checkpoint()
     }
   }
-  const topShape = roundedOutline(4.8, 5.25, 0.12)
+  const topShape = roundedOutline(shellWidth, shellLength, shellRadius)
   const opening = new Path()
   opening.absarc(0, -DISC_CENTER_Z, TRAY_RADIUS + 0.01, 0, TAU, true)
   topShape.holes.push(opening)
@@ -715,7 +732,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   // The spindle clamp is separate from the moving CD.
   cylinder(0.36, 0.034, [0, 0.597, 0], transportPlastic, tray)
   ring(0.27, 0.35, 0.616, blackChrome, tray)
-  for (const x of [-1.85, 1.85]) for (const z of [-2.08, 2.08]) {
+  for (const x of [-1.45, 1.45]) for (const z of [-1.55, 1.55]) {
     cylinder(0.19, 0.105, [x, 0.062, z], rubber)
     cylinder(0.2, 0.035, [x, 0.105, z], blackChrome)
   }
@@ -785,11 +802,13 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
 
   // The lid fits over the shell: its skirt overlaps the case on every side,
   // while recessed glass covers the disc and a separate opening exposes controls.
-  const lidWidth = 4.92
-  const lidLength = 5.37
-  const glassWidth = 4.58
-  const glassLength = 4.52
-  const glassOffsetZ = -0.245
+  const lidWidth = 4.74
+  const lidLength = 5.04
+  const lidRadius = 0.74
+  const glassWidth = 4.50
+  const glassLength = 4.48
+  const glassRadius = 0.60
+  const glassOffsetZ = DISC_CENTER_Z
   const lidPivot = new Group()
   await load.checkpoint()
   lidPivot.position.set(0, 0.782, -lidLength / 2)
@@ -800,7 +819,7 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   const lidPlate = (outline, depth, surface, y, offsetZ = 0) => {
     const object = mesh(new ExtrudeGeometry(outline, { depth, steps: 1,
       bevelEnabled: surface === lidMetal, bevelSegments: 2, bevelSize: 0.008,
-      bevelThickness: 0.008, curveSegments: 16 }), surface, [0, y, lidLength / 2 + offsetZ], lidPivot)
+      bevelThickness: 0.008, curveSegments: 48 }), surface, [0, y, lidLength / 2 + offsetZ], lidPivot)
     object.rotation.x = -Math.PI / 2
     object.castShadow = false
     object.userData.ignoreHit = true
@@ -808,48 +827,47 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   }
   const frameOutline = (width, length, radius, inset) => {
     const outline = roundedOutline(width, length, radius)
-    outline.holes.push(new Path(roundedOutline(width - inset * 2, length - inset * 2, radius - inset).getPoints(16).reverse()))
+    outline.holes.push(new Path(roundedOutline(width - inset * 2, length - inset * 2, radius - inset).getPoints(64).reverse()))
     return outline
   }
-  const capOutline = roundedOutline(lidWidth, lidLength, 0.18)
+  const capOutline = roundedOutline(lidWidth, lidLength, lidRadius)
   const addOpening = (width, length, radius, offsetZ) => {
-    const points = roundedOutline(width, length, radius).getPoints(16)
+    const points = roundedOutline(width, length, radius).getPoints(64)
     // The horizontal plate's rotation maps profile Y to negative deck Z.
     for (const point of points) point.y -= offsetZ
     capOutline.holes.push(new Path(points.reverse()))
   }
-  addOpening(glassWidth, glassLength, 0.125, glassOffsetZ)
-  addOpening(4.67, 0.505, 0.045, 2.3475)
+  addOpening(glassWidth, glassLength, glassRadius, glassOffsetZ)
   lidPlate(capOutline, 0.042, lidMetal, -0.036)
   await load.checkpoint()
-  lidPlate(frameOutline(lidWidth, lidLength, 0.18, 0.055), 0.17, lidMetal, -0.164)
+  lidPlate(frameOutline(lidWidth, lidLength, lidRadius, 0.055), 0.17, lidMetal, -0.164)
   await load.checkpoint()
   // Keep the upper edge clean, with one centered bank of ventilation slots.
-  for (let slot = 0; slot < 12; slot++) {
-    const x = -1.155 + slot * 0.21
-    box([0.058, 0.004, 0.13], [x, 0.018, 0.115], plastic, lidPivot, 0.006)
-    box([0.006, 0.005, 0.13], [x + 0.035, 0.019, 0.115], edgeMetal, lidPivot, 0.002)
+  for (let slot = 0; slot < 9; slot++) {
+    const x = -0.8 + slot * 0.2
+    box([0.055, 0.004, 0.11], [x, 0.018, 0.08], plastic, lidPivot, 0.006)
+    box([0.006, 0.005, 0.11], [x + 0.033, 0.019, 0.08], edgeMetal, lidPivot, 0.002)
     await load.checkpoint()
   }
   // Alpha glass is only a tint: no specular, coat or environment reflections,
   // so the lid never paints glare over the record.
   const glass = material({ color: '#4a535b', metalness: 0, roughness: 1, specularIntensity: 0, envMapIntensity: 0, transparent: true, opacity: 0.115, depthWrite: false })
-  lidPlate(roundedOutline(glassWidth, glassLength, 0.125), 0.028, glass, -0.028, glassOffsetZ)
+  lidPlate(roundedOutline(glassWidth, glassLength, glassRadius), 0.028, glass, -0.028, glassOffsetZ)
   await load.checkpoint()
   const glassEdge = own(new MeshBasicMaterial({ color: '#22282e', transparent: true, opacity: 0.55, depthWrite: false }))
-  lidPlate(frameOutline(glassWidth + 0.024, glassLength + 0.024, 0.137, 0.012), 0.003, glassEdge, 0.008, glassOffsetZ)
+  lidPlate(frameOutline(glassWidth + 0.024, glassLength + 0.024, glassRadius + 0.012, 0.012), 0.003, glassEdge, 0.008, glassOffsetZ)
   await load.checkpoint()
-  for (const x of [-1.43, 1.43]) {
-    const hinge = cylinder(0.044, 0.36, [x, 0.751, -2.635], blackChrome)
+  for (const x of [-1.05, 1.05]) {
+    const hinge = cylinder(0.044, 0.32, [x, 0.751, -2.46], blackChrome)
     hinge.rotation.z = Math.PI / 2
-    box([0.28, 0.018, 0.12], [x, 0.736, -2.625], metal)
+    box([0.24, 0.018, 0.1], [x, 0.736, -2.45], metal)
   }
 
   // Build the transport as solid parts, then mount it below the glass on the
   // broad face. Each action stays a direct deck child for hit testing.
   const controlStart = deck.children.length
-  box([4.63, 0.445, 0.066], [0, 0.35, 2.244], controlMetal, deck, 0.035)
-  logo(wordmarkSurface, 0.9, 0.336, [0, 0.354, 2.319])
+  const wordmark = logo(wordmarkSurface, 0.76, 0.28, [0, 0.017, lidLength / 2 + 2.275], lidPivot)
+  wordmark.rotation.x = -Math.PI / 2
 
   const buttons = {}
   for (const [action, x, y, radius] of [
@@ -896,21 +914,13 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
   box([0.009, 0.041, 0.006], [0, 0.128, 0.108], chrome, volumeMarker, 0.002)
 
   const controlOrigin = new Vector3(0, 0.35, 2.3)
-  const controlPosition = new Vector3(0, 0.72, 2.32)
+  const controlPosition = new Vector3(0, 0.72, 2.285)
   const controlAxis = new Vector3(1, 0, 0)
   for (const object of deck.children.slice(controlStart)) {
     object.position.sub(controlOrigin).applyAxisAngle(controlAxis, -Math.PI / 2).add(controlPosition)
     object.rotateOnWorldAxis(controlAxis, -Math.PI / 2)
   }
   for (const button of Object.values(buttons)) button.restPosition.copy(button.group.position)
-  // Small ceramic indicators sit on the lower metal fascia.
-  const indicatorSurface = material({ color: '#e9ece4', metalness: 0.15, roughness: 0.38 })
-  for (let index = 0; index < 4; index++) {
-    const x = -1.51 + index * 0.19
-    box([0.115, 0.008, 0.06], [x, 0.792, 2.32], blackChrome, deck, 0.01)
-    box([0.087, 0.008, 0.034], [x, 0.798, 2.32], indicatorSurface, deck, 0.004)
-  }
-  label('CD / 01', 0.48, 0.075, [1.28, 0.804, 2.32], { top: true, color: '#899399' })
 
   // The control faces are live 2D patches, like the disc. Keeping them
   // outside the chassis poses makes volume/play/shuffle/repeat independent of
@@ -1025,14 +1035,14 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
 
   // Rear connections and the underside remain physical when the
   // user inspects the player from another angle.
-  for (const x of [-1.78, -1.49, 1.72]) {
-    const socket = cylinder(0.065, 0.045, [x, 0.345, -2.652], chrome)
+  for (const x of [-0.92, -0.68, 0.92]) {
+    const socket = cylinder(0.065, 0.045, [x, 0.345, -2.475], chrome)
     socket.rotation.x = Math.PI / 2
-    const hole = cylinder(0.046, 0.047, [x, 0.345, -2.661], rubber)
+    const hole = cylinder(0.046, 0.047, [x, 0.345, -2.484], rubber)
     hole.rotation.x = Math.PI / 2
   }
-  box([0.23, 0.093, 0.022], [1.35, 0.345, -2.653], rubber)
-  const rearLabel = label('BOLT  /  DIGITAL AUDIO  /  12V DC', 1.96, 0.088, [0, 0.365, -2.676], { size: 48, color: '#899399' })
+  box([0.23, 0.093, 0.022], [0.62, 0.345, -2.476], rubber)
+  const rearLabel = label('BOLT  /  DIGITAL AUDIO  /  12V DC', 1.48, 0.078, [0, 0.365, -2.498], { size: 48, color: '#899399' })
   rearLabel.rotation.y = Math.PI
   const rearHeart = logo(heartSurface, 1.35, 1.35, [0, 0.091, DISC_CENTER_Z])
   rearHeart.rotation.set(-Math.PI / 2, Math.PI, 0)
@@ -2313,14 +2323,11 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
       volumeMarker.visible = markerVisible
       ridges.rotation.z = ridgeAngle
     }
-    const panelCorners = [new Vector3(-2.335, 0.635, PLAYBACK_SURFACE_Z), new Vector3(2.335, 0.635, PLAYBACK_SURFACE_Z),
-      new Vector3(2.335, 0.13, PLAYBACK_SURFACE_Z), new Vector3(-2.335, 0.13, PLAYBACK_SURFACE_Z)]
     // Software playback already has a chassis bitmap beneath the native disc
     // animation. The player's disc exchange can use those same surfaces.
     if (!softwareRendering || !onDiscChange || mobile) playbackVolume = createCdPlaybackVolume({
       parent: canvas.parentElement, renderer, scene,
-      faces: [...cdPlaybackVolumeFaces([-2.46, DECK_STANDING_Y - 2.685, 0.01], [2.46, DECK_STANDING_Y + 2.685, PLAYBACK_SURFACE_Z], 0.18),
-        { name: 'panel', corners: panelCorners }],
+      faces: cdPlaybackVolumeFaces([-2.37, DECK_STANDING_Y - 2.52, 0.01], [2.37, DECK_STANDING_Y + 2.52, PLAYBACK_SURFACE_Z], 0.74),
       enabled: () => canRender() && canUseSoftwareFrames(),
       beforeCapture, afterCapture,
       captureCamera: face => {
