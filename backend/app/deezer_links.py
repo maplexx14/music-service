@@ -7,6 +7,7 @@ ytmusic-трека по ARL). Здесь только разбор ссылки 
 ytmusic-трека Deezer потом снова подхватывается как источник звука.
 """
 
+import asyncio
 import logging
 import re
 from typing import List, Optional, Tuple
@@ -79,22 +80,32 @@ async def resolve_short_link(url: str) -> str:
 
 
 async def _get(client: httpx.AsyncClient, path: str, params: Optional[dict] = None) -> dict:
-    try:
-        resp = await client.get(f"{_API_URL}{path}", params=params)
-        resp.raise_for_status()
-        data = resp.json()
-    except Exception as exc:  # noqa: BLE001 — сеть/не JSON
-        logger.warning("Deezer API %s failed: %s", path, exc)
-        raise HTTPException(status_code=502, detail="Deezer не ответил, попробуйте позже") from exc
-    error = data.get("error") if isinstance(data, dict) else None
-    if error:
-        # {"error": {"type": "DataException", "code": 800}} — нет такой сущности
-        # (или приватный плейлист); 4 — квота 50 запросов за 5 с.
-        if error.get("code") == 800:
-            raise HTTPException(status_code=404, detail="Не найдено в Deezer (или плейлист приватный)")
-        logger.warning("Deezer API %s error: %s", path, error)
-        raise HTTPException(status_code=502, detail="Deezer не ответил, попробуйте позже")
-    return data
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        try:
+            resp = await client.get(f"{_API_URL}{path}", params=params)
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:  # noqa: BLE001 — сеть/не JSON
+            last_exc = exc
+            if attempt < 2:
+                await asyncio.sleep(0.5 * (attempt + 1))
+                continue
+            logger.warning("Deezer API %s failed: %s", path, exc)
+            raise HTTPException(status_code=502, detail="Deezer не ответил, попробуйте позже") from exc
+        error = data.get("error") if isinstance(data, dict) else None
+        if error:
+            # {"error": {"type": "DataException", "code": 800}} — нет такой сущности
+            # (или приватный плейлист); 4 — квота 50 запросов за 5 с.
+            if error.get("code") == 800:
+                raise HTTPException(status_code=404, detail="Не найдено в Deezer (или плейлист приватный)")
+            if error.get("code") == 4 and attempt < 2:
+                await asyncio.sleep(0.5 * (attempt + 1))
+                continue
+            logger.warning("Deezer API %s error: %s", path, error)
+            raise HTTPException(status_code=502, detail="Deezer не ответил, попробуйте позже")
+        return data
+    raise HTTPException(status_code=502, detail="Deezer не ответил, попробуйте позже") from last_exc
 
 
 async def _paged(client: httpx.AsyncClient, path: str) -> List[dict]:
