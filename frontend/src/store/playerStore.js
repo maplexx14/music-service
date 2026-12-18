@@ -544,10 +544,10 @@ const usePlayerStore = create((set, get) => ({
     }
   },
 
-  fetchLikedTracks: async () => {
+  fetchLikedTracks: async (force = false) => {
     if (get().guestMode) return
     const { likedTracksLoaded, likedTracksLoading } = get()
-    if (likedTracksLoaded || likedTracksLoading) return
+    if ((!force && likedTracksLoaded) || likedTracksLoading) return
 
     set({ likedTracksLoading: true })
     try {
@@ -559,6 +559,49 @@ const usePlayerStore = create((set, get) => ({
     } finally {
       set({ likedTracksLoading: false })
     }
+  },
+
+  likeTracksBatch: async (tracks) => {
+    if (!get().requireAccount()) return null
+    if (!Array.isArray(tracks) || tracks.length === 0) return { added: 0 }
+
+    const trackIds = []
+    const externalTracks = []
+    for (const track of tracks) {
+      if (!track) continue
+      if (isUuid(track.id)) {
+        trackIds.push(track.id)
+      } else if (isUuid(track.db_id)) {
+        trackIds.push(track.db_id)
+      } else if (track.source) {
+        const externalId = track.external_id ?? String(track.id).split(':').slice(1).join(':')
+        externalTracks.push({
+          source: track.source,
+          external_id: externalId,
+          title: track.title,
+          artist: track.artist,
+          album: track.album ?? null,
+          duration: track.duration || 0,
+          cover_url: track.cover_url ?? null,
+          stream_url: track.stream_url ?? null,
+        })
+      }
+    }
+
+    const { data } = await api.post('/tracks/like-batch', {
+      track_ids: trackIds,
+      external_tracks: externalTracks,
+    })
+    await get().fetchLikedTracks(true)
+    return data
+  },
+
+  unlikeTracksBatch: async (trackIds) => {
+    if (!get().requireAccount()) return null
+    if (!Array.isArray(trackIds) || trackIds.length === 0) return { removed: 0 }
+    const { data } = await api.post('/tracks/unlike-batch', { track_ids: trackIds })
+    await get().fetchLikedTracks(true)
+    return data
   },
 
   toggleTrackLike: async (trackId, trackContext = null) => {

@@ -74,6 +74,7 @@ function PreferencesOnboarding({ replay = false } = {}) {
   const [importUrl, setImportUrl] = useState('')
   const [preview, setPreview] = useState(null)
   const [previewing, setPreviewing] = useState(false)
+  const [addToFavorites, setAddToFavorites] = useState(false)
   // Импорты, запущенные с этого экрана: их ход виден строкой на всех шагах.
   const [importIds, setImportIds] = useState([])
   const imports = useImportStore((s) => s.imports)
@@ -240,6 +241,7 @@ function PreferencesOnboarding({ replay = false } = {}) {
       url,
       collections: isProfilePreview ? [...selectedCollections] : undefined,
       title: preview?.title,
+      addToFavorites,
       openModal: false,
     })
     setImportIds((ids) => [...ids, id])
@@ -423,6 +425,22 @@ function PreferencesOnboarding({ replay = false } = {}) {
               <li>soundcloud.com/user · /user/sets/playlist</li>
               <li>music.yandex.ru/users/login (профиль) · /users/login/playlists/… · /album/…</li>
             </ul>
+
+            <label className="onboarding-import-toggle">
+              <span className="onboarding-import-toggle-text">
+                <strong>Добавить треки в «Любимые»</strong>
+                <small>Импортированные треки сразу появятся в «Понравившихся»</small>
+              </span>
+              <span className="onboarding-toggle">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={addToFavorites}
+                  onChange={(e) => setAddToFavorites(e.target.checked)}
+                />
+                <span className="onboarding-toggle-slider" aria-hidden="true" />
+              </span>
+            </label>
 
             {preview && (
               <div className="onboarding-preview">

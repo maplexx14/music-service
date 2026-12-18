@@ -12,9 +12,9 @@ from app.models import Playlist, Track, User, playlist_tracks
 from app.schemas import PlaylistResponse, PlaylistSummaryResponse, PlaylistCreate, PlaylistUpdate, TrackResponse
 from app.schemas import OfflineLibraryRequest
 from app.dependencies import get_current_active_user
-from app.routers.tracks import get_or_create_liked_playlist
+from app.routers.tracks import add_tracks_to_favorites, get_or_create_liked_playlist
 from app.playlist_covers import playlist_cover_urls_map, serialize_playlist_summaries
-from app.recommendation_cache import invalidate_recommendation_cache
+from app.recommendation_cache import invalidate_recommendation_cache, mark_flow_signal
 
 # Дефолт для страницы плейлиста: показываем DEFAULT_TRACKS_LIMIT треков,
 # остальное подгружается кнопкой «Показать ещё» (см. get_playlist/
@@ -389,3 +389,30 @@ def remove_track_from_playlist(
     db.commit()
     invalidate_recommendation_cache(current_user.id)
     return {"message": "Track removed from playlist"}
+
+
+@router.post("/{playlist_id}/like-all", status_code=status.HTTP_200_OK)
+def add_playlist_tracks_to_favorites(
+    playlist_id: UUIDString,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Добавляет все треки плейлиста в «Понравившиеся» пользователя."""
+    playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
+    if not playlist:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    if not playlist.is_public and playlist.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    track_ids = [
+        row[0]
+        for row in db.query(playlist_tracks.c.track_id)
+        .filter(playlist_tracks.c.playlist_id == playlist_id)
+        .order_by(playlist_tracks.c.position)
+        .all()
+    ]
+    added_ids = add_tracks_to_favorites(db, current_user, track_ids)
+    if added_ids:
+        invalidate_recommendation_cache(current_user.id)
+        mark_flow_signal(current_user.id, "explicit")
+    return {"added": len(added_ids), "added_ids": added_ids, "total": len(track_ids)}

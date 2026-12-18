@@ -194,6 +194,39 @@
   }
 }
 
+.round-actions .round-actions__icon.liked {
+  color: var(--brand-accent);
+  border-color: var(--brand-accent);
+}
+
+.heart-plus-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.heart-plus-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: currentColor;
+  border: 1.5px solid currentColor;
+}
+
+.heart-plus-badge.is-done {
+  background: var(--brand-accent);
+  color: var(--surface-inverse);
+  border-color: var(--surface-1);
+}
+
 /* Круглая кнопка в ряду действий шапки (альбом: «Добавить в медиатеку»). */
 .playlist-action-icon {
   width: var(--control-h-lg);

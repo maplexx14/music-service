@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePlayerStore } from '../store/playerStore'
 import { Share, Shuffle } from '@/components/icons'
+import HeartPlusIcon from '../components/HeartPlusIcon'
 import api from '../services/api'
 import {
   peekCache,
@@ -53,6 +54,8 @@ function PlaylistDetail() {
   // Взведён, пока «Перемешать» добирает окно треков перед стартом (см.
   // shufflePlaylist в store) — иначе нажатие ничем не отвечает.
   const [shuffling, setShuffling] = useState(false)
+  const [likingAll, setLikingAll] = useState(false)
+  const [undoTrackIds, setUndoTrackIds] = useState(null)
   // Атомарные селекторы вместо подписки на весь store: страница со списком
   // треков больше не перерисовывается на каждом тике currentTime (~4/сек).
   const playPlaylist = usePlayerStore((s) => s.playPlaylist)
@@ -64,6 +67,7 @@ function PlaylistDetail() {
   const likedTrackIds = usePlayerStore((s) => s.likedTrackIds)
   const toggleTrackLike = usePlayerStore((s) => s.toggleTrackLike)
   const fetchLikedTracks = usePlayerStore((s) => s.fetchLikedTracks)
+  const unlikeTracksBatch = usePlayerStore((s) => s.unlikeTracksBatch)
   const backdrop = useCoverBackdrop(
     playlist?.cover_url || playlist?.cover_urls?.[0] || playlist?.tracks?.[0]?.cover_url,
     { forceHero: true },
@@ -176,9 +180,53 @@ function PlaylistDetail() {
     e.stopPropagation()
     try {
       await toggleTrackLike(track.id)
+      setUndoTrackIds(null)
     } catch (error) {
       console.error('Error toggling like:', error)
       toast.error('Не удалось обновить понравившиеся')
+    }
+  }
+
+  const revertFavorites = async (idsToRemove) => {
+    if (likingAll || !idsToRemove?.length) return
+    setLikingAll(true)
+    try {
+      const data = await unlikeTracksBatch(idsToRemove)
+      setUndoTrackIds(null)
+      toast.info(`Убрано из любимых: ${data?.removed ?? idsToRemove.length}`)
+    } catch (error) {
+      console.error('Error reverting playlist favorites:', error)
+      toast.error('Не удалось убрать треки из любимых')
+    } finally {
+      setLikingAll(false)
+    }
+  }
+
+  const handleAddAllToFavorites = async () => {
+    if (!usePlayerStore.getState().requireAccount()) return
+    if (likingAll || offline || !playlist || totalTracks === 0) return
+    if (allTracksLiked) {
+      const idsToRemove = undoTrackIds?.length ? undoTrackIds : playlist.tracks.map((t) => t.id)
+      await revertFavorites(idsToRemove)
+      return
+    }
+    setLikingAll(true)
+    try {
+      const { data } = await api.post(`/playlists/${id}/like-all`)
+      await fetchLikedTracks(true)
+      const added = data?.added ?? 0
+      const addedIds = data?.added_ids || []
+      setUndoTrackIds(addedIds.length ? addedIds : null)
+      if (added > 0) {
+        toast.success(`Добавлено в любимые: ${added}`)
+      } else {
+        toast.success('Все треки уже в любимых')
+      }
+    } catch (error) {
+      console.error('Error adding playlist tracks to favorites:', error)
+      toast.error('Не удалось добавить треки в любимые')
+    } finally {
+      setLikingAll(false)
     }
   }
 
@@ -192,6 +240,11 @@ function PlaylistDetail() {
     toggleLike: handleToggleLike,
   }
   const likedSet = useMemo(() => new Set(likedTrackIds), [likedTrackIds])
+  const allTracksLiked =
+    Boolean(undoTrackIds?.length) ||
+    (!hasMoreTracks &&
+      (playlist?.tracks?.length ?? 0) > 0 &&
+      playlist.tracks.every((track) => likedSet.has(track.id)))
 
   if (loading) {
     return (
@@ -234,6 +287,21 @@ function PlaylistDetail() {
           </button>
           <PlaylistPlayButton tracks={playlist.tracks} playOptions={playOptions} getQueuePager={queuePager} />
           <OfflinePlaylistDownloadButton playlist={playlist} totalTracks={totalTracks} />
+          {!playlist.is_liked && (
+            <button
+              type="button"
+              className={`btn btn--secondary btn--lg play-button-large round-actions__icon${allTracksLiked ? ' liked' : ''}`}
+              onClick={handleAddAllToFavorites}
+              disabled={likingAll || offline || totalTracks === 0}
+              aria-label={allTracksLiked ? 'Убрать из любимых' : 'Добавить в любимые'}
+              title={allTracksLiked ? 'Убрать треки из любимых' : 'Добавить все треки в любимые'}
+            >
+              <HeartPlusIcon size={20} filled={allTracksLiked} />
+              <span className="round-actions__label">
+                {likingAll ? 'Обновляем…' : allTracksLiked ? 'В любимых' : 'В любимые'}
+              </span>
+            </button>
+          )}
           <button
             className="btn btn--secondary btn--lg play-button-large round-actions__icon"
             onClick={() =>

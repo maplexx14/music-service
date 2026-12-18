@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, Request, Response, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, insert, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -1146,6 +1146,124 @@ def get_or_create_liked_playlist(db: Session, user: User) -> Playlist:
             return playlist
         db.refresh(playlist)
     return playlist
+
+
+def add_tracks_to_favorites(db: Session, user: User, track_ids: List[str]) -> List[str]:
+    """Добавляет список треков в плейлист «Понравившиеся» без дубликатов. -> список новых id."""
+    if not track_ids:
+        return []
+    liked_playlist = get_or_create_liked_playlist(db, user)
+    existing_ids = {
+        row[0]
+        for row in db.query(playlist_tracks.c.track_id)
+        .filter(playlist_tracks.c.playlist_id == liked_playlist.id)
+        .all()
+    }
+    to_insert: List[str] = []
+    seen: set = set()
+    for tid in track_ids:
+        if tid in existing_ids or tid in seen:
+            continue
+        seen.add(tid)
+        to_insert.append(tid)
+    if not to_insert:
+        return []
+
+    max_position = (
+        db.query(func.max(playlist_tracks.c.position))
+        .filter(playlist_tracks.c.playlist_id == liked_playlist.id)
+        .scalar()
+    )
+    start_pos = (max_position if max_position is not None else -1) + 1
+    db.execute(
+        insert(playlist_tracks),
+        [
+            {
+                "playlist_id": liked_playlist.id,
+                "track_id": track_id,
+                "position": start_pos + offset,
+            }
+            for offset, track_id in enumerate(to_insert)
+        ],
+    )
+    for i in range(0, len(to_insert), 500):
+        chunk = to_insert[i : i + 500]
+        db.execute(
+            user_track_skips.delete().where(
+                (user_track_skips.c.user_id == user.id)
+                & (user_track_skips.c.track_id.in_(chunk))
+            )
+        )
+    db.commit()
+    return to_insert
+
+
+def remove_tracks_from_favorites(db: Session, user: User, track_ids: List[str]) -> int:
+    """Удаляет список треков из плейлиста «Понравившиеся». -> число удалённых."""
+    if not track_ids:
+        return 0
+    liked_playlist = get_or_create_liked_playlist(db, user)
+    removed = 0
+    for i in range(0, len(track_ids), 500):
+        chunk = track_ids[i : i + 500]
+        res = db.execute(
+            playlist_tracks.delete().where(
+                (playlist_tracks.c.playlist_id == liked_playlist.id)
+                & (playlist_tracks.c.track_id.in_(chunk))
+            )
+        )
+        removed += res.rowcount or 0
+    if removed:
+        db.commit()
+    return removed
+
+
+class LikeBatchRequest(BaseModel):
+    track_ids: List[UUIDString] = Field(default_factory=list)
+    external_tracks: List[ExternalTrackImport] = Field(default_factory=list)
+
+
+class UnlikeBatchRequest(BaseModel):
+    track_ids: List[UUIDString] = Field(default_factory=list)
+
+
+@router.post("/like-batch", status_code=status.HTTP_200_OK)
+def like_tracks_batch(
+    payload: LikeBatchRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Добавляет набор локальных и внешних треков в «Понравившиеся»."""
+    all_ids: List[str] = list(payload.track_ids)
+    resolved: dict = {}
+    for imp in payload.external_tracks:
+        track = get_or_create_external_track(db, imp)
+        all_ids.append(track.id)
+        resolved[f"{imp.source}:{imp.external_id}"] = track.id
+    added_ids = add_tracks_to_favorites(db, current_user, all_ids)
+    if added_ids:
+        invalidate_recommendation_cache(current_user.id)
+        mark_flow_signal(current_user.id, "explicit")
+    return {
+        "added": len(added_ids),
+        "added_ids": added_ids,
+        "resolved": resolved,
+        "total": len(all_ids),
+    }
+
+
+@router.post("/unlike-batch", status_code=status.HTTP_200_OK)
+def unlike_tracks_batch(
+    payload: UnlikeBatchRequest,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Удаляет набор треков из «Понравившихся» (откат пакетного добавления)."""
+    removed = remove_tracks_from_favorites(db, current_user, list(payload.track_ids))
+    if removed:
+        invalidate_recommendation_cache(current_user.id)
+        mark_flow_signal(current_user.id, "explicit")
+    return {"removed": removed}
 
 
 @router.post("/{track_id}/like", status_code=status.HTTP_200_OK)

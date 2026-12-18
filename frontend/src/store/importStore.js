@@ -105,7 +105,7 @@ const useImportStore = create((set, get) => {
      * id — свой, чтобы следить за импортом, не дожидаясь ответа; openModal:
      * false — без окна прогресса (онбординг показывает ход сам).
      */
-    start: async ({ url, collections, title, id = newImportId(), openModal = true }) => {
+    start: async ({ url, collections, title, addToFavorites = false, id = newImportId(), openModal = true }) => {
       set((s) => ({
         imports: {
           ...s.imports,
@@ -117,6 +117,7 @@ const useImportStore = create((set, get) => {
 
       const body = { url, import_id: id }
       if (collections) body.collections = collections
+      if (addToFavorites) body.add_to_favorites = true
       try {
         // Без таймаута: большой плейлист импортируется минутами, ход виден в
         // окне прогресса, ограничивает только nginx (1 ч).

@@ -42,9 +42,13 @@ from app.cache import get_cache_async, redis_client, set_cache, set_cache_async
 from app.database import get_db
 from app.dependencies import get_current_active_user
 from app.models import Playlist, playlist_tracks
-from app.recommendation_cache import invalidate_flow_ready, invalidate_recommendation_cache
+from app.recommendation_cache import (
+    invalidate_flow_ready,
+    invalidate_recommendation_cache,
+    mark_flow_signal,
+)
 from app.routers import flow, soundcloud, spotify, ytdlp
-from app.routers.tracks import get_or_create_external_track
+from app.routers.tracks import add_tracks_to_favorites, get_or_create_external_track
 from app.recommendation_telemetry import link_materialized_deliveries
 from app.schemas import (
     ExternalTrackImport,
@@ -100,6 +104,7 @@ _SOURCE_LABELS = {
     "yandex": "Yandex Music",
     "spotify": "Spotify",
     "deezer": "Deezer",
+    "ytmusic": "YouTube Music",
 }
 
 
@@ -118,6 +123,9 @@ def _detect(url: str) -> Tuple[str, str]:
     deezer_parsed = deezer_links.parse_url(url)
     if deezer_parsed:
         return "deezer", deezer_parsed[0]
+
+    if ytdlp.parse_playlist_url(url):
+        return "ytmusic", "playlist"
 
     host = (urlparse(url).netloc or "").lower()
     path = urlparse(url).path.rstrip("/")
@@ -146,7 +154,7 @@ def _detect(url: str) -> Tuple[str, str]:
 
     raise HTTPException(
         status_code=400,
-        detail="Поддерживаются только ссылки SoundCloud, Yandex Music, Spotify и Deezer",
+        detail="Поддерживаются только ссылки SoundCloud, Yandex Music, Spotify, Deezer и плейлисты YouTube Music",
     )
 
 
@@ -1008,6 +1016,17 @@ async def _yandex_profile(url: str):
     return result
 
 
+async def _ytmusic_playlist_native(
+    url: str,
+) -> Optional[Tuple[Optional[str], Optional[str], List[ExternalTrackImport]]]:
+    pid = ytdlp.parse_playlist_url(url)
+    if not pid:
+        return None
+    title, cover, yt_tracks = await ytdlp.ytmusic_playlist(pid)
+    imports = [ExternalTrackImport.model_validate(t.model_dump()) for t in yt_tracks]
+    return title, cover, imports
+
+
 @router.post("/preview", response_model=ImportPreviewResponse)
 async def import_preview(
     payload: ImportRequest,
@@ -1036,8 +1055,12 @@ async def import_preview(
             ],
         )
 
-    if source == "soundcloud" and kind == "playlist":
-        native = await _soundcloud_playlist_native(request, url)
+    if source in ("soundcloud", "ytmusic") and kind == "playlist":
+        native = (
+            await _soundcloud_playlist_native(request, url)
+            if source == "soundcloud"
+            else await _ytmusic_playlist_native(url)
+        )
         if native:
             title, cover, imports = native
             tracks = [
@@ -1326,6 +1349,7 @@ def _save_playlist(
     cover: Optional[str],
     imports: List[ExternalTrackImport],
     on_saved: Optional[Callable[[], None]] = None,
+    add_to_favorites: bool = False,
 ) -> Tuple[Playlist, int]:
     """Материализует треки и собирает из них плейлист. → (плейлист, число треков).
 
@@ -1379,6 +1403,8 @@ def _save_playlist(
 
     db.commit()
     db.refresh(new_playlist)
+    if add_to_favorites:
+        add_tracks_to_favorites(db, user, track_ids)
     return new_playlist, len(track_ids)
 
 
@@ -1434,6 +1460,7 @@ async def _import_yandex_profile(
             cover or coll.cover_url,
             imports,
             progress.saved_step,
+            payload.add_to_favorites,
         )
         created.append(playlist)
         imported += count
@@ -1444,7 +1471,7 @@ async def _import_yandex_profile(
             detail="Не удалось сделать играбельным ни один трек из профиля",
         )
 
-    await _refresh_flow_after_import(user.id, request)
+    await _refresh_flow_after_import(user.id, request, explicit_signal=payload.add_to_favorites)
     await progress.update(
         stage="done",
         collections_done=len(collections),
@@ -1462,11 +1489,15 @@ async def _import_yandex_profile(
     )
 
 
-async def _refresh_flow_after_import(user_id: UUIDString, request: Request) -> None:
+async def _refresh_flow_after_import(
+    user_id: UUIDString, request: Request, explicit_signal: bool = False
+) -> None:
     """Коллекция поменяла вкус: сбросить выдачу и сразу пересчитать порцию
     волны. Импорт в онбординге (53-й на проде, 145 с) заканчивается прямо
     перед первой волной — без этого её считали бы вживую."""
     invalidate_recommendation_cache(user_id)
+    if explicit_signal:
+        mark_flow_signal(user_id, "explicit")
     await asyncio.to_thread(invalidate_flow_ready, user_id)
     await asyncio.to_thread(
         flow.request_precompute_blocking, user_id, str(request.base_url).rstrip("/")
@@ -1527,6 +1558,8 @@ async def _import(
     native = None
     if source == "soundcloud" and kind == "playlist":
         native = await _soundcloud_playlist_native(request, url)
+    elif source == "ytmusic" and kind == "playlist":
+        native = await _ytmusic_playlist_native(url)
 
     if native:
         title, cover, imports = native
@@ -1561,8 +1594,9 @@ async def _import(
         cover,
         imports,
         progress.saved_step,
+        payload.add_to_favorites,
     )
-    await _refresh_flow_after_import(current_user.id, request)
+    await _refresh_flow_after_import(current_user.id, request, explicit_signal=payload.add_to_favorites)
     await progress.update(
         stage="done",
         done=progress.state["total"],

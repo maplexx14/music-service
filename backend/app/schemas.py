@@ -553,6 +553,8 @@ class ImportRequest(BaseModel):
     # Id от клиента: под ним окно импорта опрашивает прогресс
     # (GET /api/import/progress/{import_id}).
     import_id: Optional[str] = None
+    # Добавить все импортированные треки в плейлист «Понравившиеся».
+    add_to_favorites: bool = False
 
 
 class ImportPreviewTrack(BaseModel):

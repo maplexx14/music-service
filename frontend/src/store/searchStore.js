@@ -11,6 +11,7 @@ const SEARCH_CACHE_VERSION = 2
 function restoredSearch() {
   const saved = readUiSession('search')
   if (!saved || typeof saved.query !== 'string') return {}
+  const fresh = saved.version === SEARCH_CACHE_VERSION && Date.now() - saved.savedAt < 5 * 60000
   return {
     query: saved.query.slice(0, 2000),
     recentQueries: Array.isArray(saved.recentQueries) ? [...new Set(saved.recentQueries.filter((q) => typeof q === 'string' && q.trim()).map((q) => q.trim().slice(0, 2000)))].slice(0, 10) : [],
@@ -19,9 +20,9 @@ function restoredSearch() {
     resultsQuery: typeof saved.resultsQuery === 'string' ? saved.resultsQuery : '',
     externalTracks: saved.externalTracks && ['top', 'ytmusic', 'soundcloud'].every((key) => Array.isArray(saved.externalTracks[key])) ? saved.externalTracks : emptyExternalTracks,
     externalPlaylists: Array.isArray(saved.externalPlaylists) ? saved.externalPlaylists : [],
-    providerTracks: saved.providerTracks && typeof saved.providerTracks === 'object' ? saved.providerTracks : {},
+    providerTracks: fresh && saved.providerTracks && typeof saved.providerTracks === 'object' ? saved.providerTracks : {},
     artists: Array.isArray(saved.artists) ? saved.artists : [],
-    cachedQuery: saved.version === SEARCH_CACHE_VERSION && Date.now() - saved.savedAt < 5 * 60000 && typeof saved.cachedQuery === 'string' ? saved.cachedQuery : '',
+    cachedQuery: fresh && typeof saved.cachedQuery === 'string' ? saved.cachedQuery : '',
   }
 }
 

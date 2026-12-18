@@ -19,12 +19,18 @@ const clearTimers = () => {
 const useToastStore = create((set, get) => ({
   toast: null,
 
-  addToast: (message, type = 'info', duration = 4000) => {
+  addToast: (message, type = 'info', duration = 4000, action = null) => {
     clearTimers()
     const current = get().toast
-    const same = current && !current.leaving && current.message === message && current.type === type
+    const same =
+      !action &&
+      !current?.action &&
+      current &&
+      !current.leaving &&
+      current.message === message &&
+      current.type === type
     const id = same ? current.id : nextId++
-    if (!same) set({ toast: { id, message, type } })
+    if (!same) set({ toast: { id, message, type, action } })
     if (duration > 0) {
       hideTimer = setTimeout(() => get().dismissToast(id), duration)
     }
@@ -44,9 +50,12 @@ const useToastStore = create((set, get) => ({
 }))
 
 export const toast = {
-  success: (message) => useToastStore.getState().addToast(message, 'success'),
-  error: (message) => useToastStore.getState().addToast(message, 'error'),
-  info: (message) => useToastStore.getState().addToast(message, 'info'),
+  success: (message, options = {}) =>
+    useToastStore.getState().addToast(message, 'success', options.duration ?? 4000, options.action ?? null),
+  error: (message, options = {}) =>
+    useToastStore.getState().addToast(message, 'error', options.duration ?? 4000, options.action ?? null),
+  info: (message, options = {}) =>
+    useToastStore.getState().addToast(message, 'info', options.duration ?? 4000, options.action ?? null),
 }
 
 export { useToastStore }

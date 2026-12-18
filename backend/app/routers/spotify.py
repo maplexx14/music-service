@@ -268,7 +268,9 @@ def _track_from_object(obj: Optional[dict], fallback_album: Optional[dict] = Non
     )
 
 
-async def search_spotify(query: str, limit: int = 20) -> List[SpotifyTrack]:
+async def search_spotify(
+    query: str, limit: int = 20, *, raise_on_error: bool = False
+) -> List[SpotifyTrack]:
     """Поиск треков в Spotify. Пустой список — если интеграция не настроена."""
     if not is_configured():
         return []
@@ -280,6 +282,8 @@ async def search_spotify(query: str, limit: int = 20) -> List[SpotifyTrack]:
         )
     except HTTPException as exc:
         logger.warning("Spotify search failed for %r: %s", query, exc.detail)
+        if raise_on_error:
+            raise
         return []
 
     tracks: List[SpotifyTrack] = []

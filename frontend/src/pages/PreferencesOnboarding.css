@@ -163,6 +163,104 @@
   word-break: break-all;
 }
 
+.onboarding-import-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-2);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease;
+}
+
+.onboarding-import-toggle:hover {
+  border-color: var(--border-hover, rgba(255, 255, 255, 0.2));
+}
+
+.onboarding-import-toggle-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.onboarding-import-toggle-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.onboarding-import-toggle-text small {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.onboarding-toggle {
+  position: relative;
+  flex: 0 0 48px;
+  width: 48px;
+  height: 36px;
+  touch-action: manipulation;
+}
+
+.onboarding-toggle input {
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+}
+
+.onboarding-toggle-slider {
+  position: absolute;
+  pointer-events: none;
+  inset: 4px 0;
+  background: var(--surface-3);
+  border-radius: 999px;
+  transition: background 0.2s ease;
+}
+
+.onboarding-toggle-slider::before {
+  content: '';
+  position: absolute;
+  height: 22px;
+  width: 22px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: var(--text-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.onboarding-toggle input:focus-visible + .onboarding-toggle-slider {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
+}
+
+.onboarding-toggle input:checked + .onboarding-toggle-slider {
+  background: var(--brand-gradient);
+}
+
+.onboarding-toggle input:checked + .onboarding-toggle-slider::before {
+  background: var(--surface-inverse);
+  transform: translateX(20px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-toggle-slider,
+  .onboarding-toggle-slider::before {
+    transition: none;
+  }
+}
+
 .onboarding-preview {
   display: flex;
   flex-direction: column;

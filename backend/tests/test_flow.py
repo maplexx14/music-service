@@ -4603,3 +4603,37 @@ def test_refill_per_artist_follows_the_discovery_slider():
     assert flow_router._refill_per_artist(0.5) == 2
     assert flow_router._refill_per_artist(1.0) == 1
     assert flow_router._refill_per_artist(-1.0) == 4 and flow_router._refill_per_artist(2.0) == 1
+
+
+def test_small_onboarding_artist_set_opens_discovery_slots(client, db, monkeypatch):
+    """Юзер с 5-6 отмеченными артистами и дефолтным ползунком не зацикливается
+    на одних и тех же 5-6 именах: недостающие до порции места отдаются новым
+    артистам из графа/радио вместо повтора одних и тех же артистов."""
+    from app.models import UserPreferences
+
+    user = create_user(db, username="onboarding-five-user")
+    fav_artists = [f"Fav{i}" for i in range(5)]
+    db.add(UserPreferences(user_id=user.id, favorite_artists=fav_artists, favorite_genres=[]))
+    db.commit()
+
+    async def _fav_pool(_request, artist, **_kw):
+        return [_external(artist, f"{artist}-song-{j}", f"fav-{artist}-{j}") for j in range(6)]
+
+    async def _sim_pool(artist):
+        return [_external(f"NewFrom{artist}-{j}", f"new-{j}", f"sim-{artist}-{j}") for j in range(4)]
+
+    monkeypatch.setattr("app.routers.flow._favorite_artist_pool", _fav_pool)
+    monkeypatch.setattr("app.routers.flow._similar_pool", _sim_pool)
+    monkeypatch.setattr("app.routers.flow._radio_pool", lambda *a, **k: _async([]))
+    monkeypatch.setattr("app.routers.flow._artist_seed_videos", lambda *a, **k: _async([]))
+
+    resp = client.get(
+        "/api/recommendations/flow?limit=10",
+        headers=auth_headers(client, username="onboarding-five-user"),
+    )
+    assert resp.status_code == 200, resp.text
+    tracks = resp.json()
+    artists = [t["artist"] for t in tracks]
+    novel_tracks = [t for t in tracks if t.get("artist") not in fav_artists]
+    assert len(novel_tracks) >= 5, artists
+    assert len(set(artists)) >= 8, artists

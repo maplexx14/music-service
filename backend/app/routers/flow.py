@@ -4739,13 +4739,17 @@ async def _compute_flow(
 
     def _needs_more_pools() -> bool:
         """Whether an additional provider call can still widen the ranker."""
-        available = (
-            len(favorite_explore)
-            + len(similar_explore)
-            + len(probe_explore)
-            + len(explore)
+        all_candidates = (
+            *favorite_explore,
+            *similar_explore,
+            *probe_explore,
+            *explore,
         )
-        if available < max(limit * 2, limit + 4):
+        distinct_artists = {
+            primary_artist_key(effective_track_artist_title(c)[0])
+            for c in all_candidates
+        }
+        if len(all_candidates) < max(limit * 2, limit + 4) or len(distinct_artists) < max(limit, 8):
             return True
         if not discovery_target:
             return False
@@ -5234,15 +5238,28 @@ async def _compute_flow(
     # Квоты новизны, лайков и свежего кластера — одной функцией (app/flow_slate.py).
     fresh_cluster = set(profile.get("fresh_cluster_artist_keys") or [])
     probe_identities = {_item_identity(t) for t in probe_explore}
+    base_novel_max = _novel_cap(limit, explore_ratio)
+    familiar_artists_available = len(
+        {
+            primary_artist_key(_item_artist_title(c)[0])
+            for c in ranked_candidates
+            if not _is_novel(c)
+        }
+    )
+    novel_shortfall = max(0, limit - familiar_artists_available)
+    effective_novel_max = max(base_novel_max, novel_shortfall)
+    effective_discovery_target = max(
+        discovery_target, min(effective_novel_max, novel_shortfall)
+    )
     selected_candidates, liked_selection = compose_slate(
         ranked_candidates,
         SlateRules(
             limit=limit,
-            discovery_target=discovery_target,
+            discovery_target=effective_discovery_target,
             liked_target=liked_target,
             fresh_cap=max(1, math.floor(limit * _FRESH_CLUSTER_SHARE)),
             capped_max=_genre_cap(limit),
-            novel_max=_novel_cap(limit, explore_ratio),
+            novel_max=effective_novel_max,
         ),
         is_novel=_is_novel,
         is_liked=lambda candidate: _item_identity(candidate) in liked_identities,
@@ -5468,6 +5485,16 @@ async def _session_select(
         learned = learned_ranker.scorer(model)
     ratio = _pool_discovery_ratio(pool, features)
     tuning = _pool_flow_tuning(pool, features)
+    familiar_pool_artists = len(
+        {
+            primary_artist_key(_flow_item_artist_title(item)[0])
+            for item in pool
+            if not (features.get(_flow_item_identity(item)) or {}).get("novel")
+        }
+    )
+    effective_novel_max = max(
+        _novel_cap(limit, ratio), max(0, limit - familiar_pool_artists)
+    )
     chosen, extra = flow_session.select(
         pool,
         limit=limit,
@@ -5481,7 +5508,7 @@ async def _session_select(
         previous_artists=history.get("artists") or [],
         capped=lambda item: (features.get(_flow_item_identity(item)) or {}).get("origin") == "genre",
         capped_max=_genre_cap(limit),
-        novel_max=_novel_cap(limit, ratio),
+        novel_max=effective_novel_max,
         liked_max=_liked_cap(limit, ratio, tuning.liked_factor),
         min_gap=tuning.artist_gap,
         rescue=rescue,

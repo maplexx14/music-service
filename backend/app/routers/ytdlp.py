@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import glob
 import logging
 import os
@@ -30,6 +31,12 @@ from app.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Когда True (напр., матчинг при импорте/поиске Deezer/Spotify), search_ytmusic
+# пробрасывает ошибку провайдера наружу вместо [] — иначе промах кэшируется на сутки.
+_raise_search_errors: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ytmusic_raise_search_errors", default=False
+)
 
 def _patch_watch_tab_parser() -> None:
     """Шим под ytmusicapi==1.8.2: get_watch_playlist(radio=True) падал ВСЕГДА.
@@ -384,6 +391,8 @@ async def search_ytmusic(
         )
     except Exception:  # noqa: BLE001
         logger.exception("YouTube Music search failed")
+        if _raise_search_errors.get():
+            raise
         return []
 
     results: List[ExternalTrackResponse] = []

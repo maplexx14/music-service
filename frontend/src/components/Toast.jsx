@@ -24,7 +24,7 @@ function ToastContainer() {
   const Icon = icons[toast.type] || Info
 
   const onPointerDown = (e) => {
-    if (e.button > 0 || e.target.closest('.toast-close')) return
+    if (e.button > 0 || e.target.closest('.toast-close, .toast-action')) return
     e.currentTarget.setPointerCapture?.(e.pointerId)
     swipeRef.current = { id: e.pointerId, y: e.clientY, dir: isTopPlacement() ? -1 : 1, dy: 0 }
     e.currentTarget.style.transition = 'none'
@@ -68,6 +68,19 @@ function ToastContainer() {
           <Icon size={18} strokeWidth={2.25} />
         </span>
         <span className="toast-message">{toast.message}</span>
+        {toast.action && (
+          <button
+            type="button"
+            className="toast-action"
+            onClick={() => {
+              const fn = toast.action.onClick
+              dismissToast(toast.id)
+              fn?.()
+            }}
+          >
+            {toast.action.label}
+          </button>
+        )}
         <button
           type="button"
           className="toast-close"

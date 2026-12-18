@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { usePlayerStore, trackLikeKey } from '../store/playerStore'
 import { Plus } from '@/components/icons'
+import HeartPlusIcon from '../components/HeartPlusIcon'
 import api from '../services/api'
 import { peekCache, writeCache, patchCache, cacheAge } from '../services/pageCache'
 import Spinner from '../components/Spinner'
@@ -43,6 +44,8 @@ function ExternalPlaylist() {
   const tracks = offline ? savedPlaylist?.tracks || [] : onlineTracks
   const loading = offline ? !offlineState.ready : onlineLoading
   const [importing, setImporting] = useState(false)
+  const [likingAll, setLikingAll] = useState(false)
+  const [undoTrackIds, setUndoTrackIds] = useState(null)
   const backdrop = useCoverBackdrop(playlist?.cover_url, { forceHero: true })
   // Атомарные селекторы вместо подписки на весь store: страница со списком
   // треков больше не перерисовывается на каждом тике currentTime (~4/сек).
@@ -55,6 +58,8 @@ function ExternalPlaylist() {
   const pendingLikeKeys = usePlayerStore((s) => s.pendingLikeKeys)
   const toggleLikeForTrack = usePlayerStore((s) => s.toggleLikeForTrack)
   const fetchLikedTracks = usePlayerStore((s) => s.fetchLikedTracks)
+  const likeTracksBatch = usePlayerStore((s) => s.likeTracksBatch)
+  const unlikeTracksBatch = usePlayerStore((s) => s.unlikeTracksBatch)
   const materializeTrack = usePlayerStore((s) => s.materializeTrack)
 
   // Внешний плейлист приходит целиком, одним ответом — постранично его тянуть
@@ -151,9 +156,63 @@ function ExternalPlaylist() {
       await toggleLikeForTrack(track, (id) => {
         setTracks((prev) => prev.map((t) => (t.id === track.id ? { ...t, db_id: id } : t)))
       })
+      setUndoTrackIds(null)
     } catch (error) {
       console.error('Error toggling like:', error)
       toast.error('Не удалось обновить понравившиеся')
+    }
+  }
+
+  const revertFavorites = async (idsToRemove) => {
+    if (likingAll || !idsToRemove?.length) return
+    setLikingAll(true)
+    try {
+      const data = await unlikeTracksBatch(idsToRemove)
+      setUndoTrackIds(null)
+      toast.info(`Убрано из любимых: ${data?.removed ?? idsToRemove.length}`)
+    } catch (error) {
+      console.error('Error reverting external playlist favorites:', error)
+      toast.error('Не удалось убрать треки из любимых')
+    } finally {
+      setLikingAll(false)
+    }
+  }
+
+  const handleAddAllToFavorites = async () => {
+    if (likingAll || offline || tracks.length === 0) return
+    if (allTracksLiked) {
+      const idsToRemove = undoTrackIds?.length
+        ? undoTrackIds
+        : tracks.map((t) => (isUuid(t.db_id) ? t.db_id : isUuid(t.id) ? t.id : null)).filter(Boolean)
+      await revertFavorites(idsToRemove)
+      return
+    }
+    setLikingAll(true)
+    try {
+      const data = await likeTracksBatch(tracks)
+      if (!data) return
+      if (data.resolved && Object.keys(data.resolved).length > 0) {
+        setTracks((prev) =>
+          prev.map((t) => {
+            const key = t.source ? `${t.source}:${t.external_id ?? String(t.id).split(':').slice(1).join(':')}` : null
+            const dbId = key ? data.resolved[key] : null
+            return dbId && t.db_id !== dbId ? { ...t, db_id: dbId } : t
+          }),
+        )
+      }
+      const added = data.added ?? 0
+      const addedIds = data.added_ids || []
+      setUndoTrackIds(addedIds.length ? addedIds : null)
+      if (added > 0) {
+        toast.success(`Добавлено в любимые: ${added}`)
+      } else {
+        toast.success('Все треки уже в любимых')
+      }
+    } catch (error) {
+      console.error('Error adding external playlist tracks to favorites:', error)
+      toast.error('Не удалось добавить треки в любимые')
+    } finally {
+      setLikingAll(false)
     }
   }
 
@@ -168,6 +227,12 @@ function ExternalPlaylist() {
     resolveId: ensureDbId,
   }
   const likedSet = useMemo(() => new Set(likedTrackIds), [likedTrackIds])
+  const allTracksLiked =
+    tracks.length > 0 &&
+    tracks.every((track) => {
+      const dbId = isUuid(track.db_id) ? track.db_id : null
+      return (dbId ? likedSet.has(dbId) : false) || pendingLikeKeys.includes(trackLikeKey(track))
+    })
 
   if (loading) {
     return (
@@ -205,6 +270,19 @@ function ExternalPlaylist() {
               download_source: { type: 'soundcloud', id }, page_url: `/external/soundcloud/playlists/${id}` }}
             totalTracks={playlist.track_count || tracks.length}
           />
+          <button
+            type="button"
+            className={`btn btn--secondary btn--lg play-button-large round-actions__icon${allTracksLiked ? ' liked' : ''}`}
+            onClick={handleAddAllToFavorites}
+            disabled={likingAll || offline || tracks.length === 0}
+            aria-label={allTracksLiked ? 'Убрать из любимых' : 'Добавить в любимые'}
+            title={allTracksLiked ? 'Убрать треки из любимых' : 'Добавить все треки в любимые'}
+          >
+            <HeartPlusIcon size={20} filled={allTracksLiked} />
+            <span className="round-actions__label">
+              {likingAll ? 'Обновляем…' : allTracksLiked ? 'В любимых' : 'В любимые'}
+            </span>
+          </button>
           <button
             className="btn btn--secondary btn--lg play-button-large round-actions__icon"
             onClick={handleImport}

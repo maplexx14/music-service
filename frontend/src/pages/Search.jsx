@@ -56,7 +56,10 @@ const fetchSpotifyEnabled = () => {
   spotifyStatusPromise ??= api
     .get('/spotify/status', { skipErrorToast: true })
     .then(({ data }) => !!data?.configured)
-    .catch(() => false)
+    .catch(() => {
+      spotifyStatusPromise = null
+      return false
+    })
   return spotifyStatusPromise
 }
 
