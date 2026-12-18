@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -67,6 +69,16 @@ class PlaybackService : Service() {
 
     private val listener: () -> Unit = { render() }
 
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                if (keepPlaybackActive || PlayerHub.playbackState == "playing") {
+                    dispatchMediaAction("pause")
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         isRunning = true
@@ -100,6 +112,13 @@ class PlaybackService : Service() {
             isActive = true
         }
         PlayerHub.addListener(listener)
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(noisyReceiver, noisyFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(noisyReceiver, noisyFilter)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -155,6 +174,10 @@ class PlaybackService : Service() {
         lastMetadataKey = null
         lastNotificationKey = null
         PlayerHub.removeListener(listener)
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (_: IllegalArgumentException) {
+        }
         mainHandler.removeCallbacksAndMessages(null)
         releaseLocks()
         session.isActive = false

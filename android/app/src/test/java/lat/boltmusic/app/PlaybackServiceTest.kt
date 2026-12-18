@@ -2,6 +2,8 @@ package lat.boltmusic.app
 
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Intent
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Looper
 import android.os.PowerManager
@@ -264,5 +266,19 @@ class PlaybackServiceTest {
             assertTrue(toggle.isEnabled)
             assertEquals(255, toggle.imageAlpha)
         }
+    }
+
+    @Test
+    fun becomingNoisyPausesPlayback() {
+        PlayerHub.setPlaybackRequested(true)
+        PlayerHub.setPlaybackState("playing")
+        commands.clear()
+
+        val context = RuntimeEnvironment.getApplication()
+        context.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(listOf("pause"), commands)
+        assertFalse(PlayerHub.isPlaybackRequested)
     }
 }
