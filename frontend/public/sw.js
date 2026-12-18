@@ -37,7 +37,9 @@ importScripts('/offline-response.js')
 // v22 replaces the launch screen with the full wordmark and bottom logo glow.
 // v23 updates home-screen PWA and apple-touch icons to v10.
 // v24 updates home-screen PWA, favicon, and apple-touch icons to v11.
-const CACHE_VERSION = 'bolt-shell-v24'
+// v25 precaches the remaining user-facing screens and uses network-first navigation with a timeout.
+const CACHE_VERSION = 'bolt-shell-v25'
+const NAV_TIMEOUT_MS = 1500
 const PRECACHE = ['/manifest.webmanifest', '/launch-glow-v10.webp']
 const SHELL_CONCURRENCY = 4
 
@@ -236,17 +238,36 @@ self.addEventListener('fetch', (event) => {
   // бы каркас из кэша, а успешный ответ записала бы в кэш вместо каркаса.
   if (url.pathname.endsWith('.apk')) return
 
-  // Навигация: stale-while-revalidate. Каркас в кэше самодостаточен (его
-  // хэшированные ассеты уже в CACHE_VERSION — см. cacheShell), поэтому при
-  // наличии кэша отдаём '/' мгновенно, без ожидания сети на холодном старте,
-  // а свежий деплой атомарно подтягиваем в фоне к следующему запуску.
+  // Навигация: network-first с коротким таймаутом и фолбэком в кэш.
+  // Свежий деплой подхватывается сразу, поэтому ленивые чанки соответствуют
+  // текущему index.html. На медленной сети (> NAV_TIMEOUT_MS) и офлайн
+  // мгновенно отдаётся самодостаточный каркас из кэша, а свежий обновляется в фоне.
   if (request.mode === 'navigate') {
     const network = fetch(request)
-    event.waitUntil(network.then((response) => (response.ok ? cacheShell(response.clone()) : undefined)).catch(() => {}))
+    const cacheCopy = network.then((response) => (response.ok ? response.clone() : null))
+    event.waitUntil(cacheCopy.then((copy) => (copy ? cacheShell(copy) : undefined)).catch(() => {}))
     event.respondWith(
       caches.match('/').then((cached) => {
-        if (cached) return cached
-        return network.catch(() => Response.error())
+        if (!cached) return network.catch(() => Response.error())
+        return new Promise((resolve) => {
+          let settled = false
+          const finish = (response) => {
+            if (settled) return
+            settled = true
+            resolve(response)
+          }
+          const timer = setTimeout(() => finish(cached), NAV_TIMEOUT_MS)
+          network.then(
+            (response) => {
+              clearTimeout(timer)
+              finish(response.ok ? response : cached)
+            },
+            () => {
+              clearTimeout(timer)
+              finish(cached)
+            },
+          )
+        })
       }),
     )
     return

@@ -15,7 +15,8 @@ function environment(online) {
     isOffline: () => !online,
     useOffline: () => !online,
     PageLoadError: () => {},
-    createElement: (_component, props) => props,
+    createElement: (component, props) => (props && component ? { component, ...props } : props),
+    useState: (initial) => [initial, () => {}],
     lazy: (factory) => ({ factory }),
     console: { error() {} },
     diag() {},
@@ -44,6 +45,24 @@ test('a failing lazy screen leaves the document and offline shell running', asyn
       assert.equal(app.reloads(), 1)
     }
   }
+})
+
+test('a transient lazy screen failure retries import before reloading the app', async () => {
+  const app = environment(true)
+  let attempts = 0
+  const Page = () => 'ok'
+  const screen = app.context.lazyScreen(() => {
+    attempts++
+    return attempts === 1
+      ? Promise.reject(new TypeError('Failed to fetch dynamically imported module'))
+      : Promise.resolve({ default: Page })
+  })
+  const { default: unavailable } = await screen.factory()
+  assert.equal(attempts, 1)
+  await unavailable().onRetry()
+  assert.equal(attempts, 2)
+  assert.equal(app.reloads(), 0)
+  assert.ok(app.names.has('bolt-shell-v12'))
 })
 
 test('a missing page chunk offline preserves the shell, downloads and current document', async () => {

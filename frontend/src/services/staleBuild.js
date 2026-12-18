@@ -1,4 +1,4 @@
-import { createElement, lazy } from 'react'
+import { createElement, lazy, useState } from 'react'
 import PageLoadError from '../components/PageLoadError'
 import { useOffline } from '../hooks/useOffline'
 import { isOffline } from './connectivity'
@@ -37,23 +37,48 @@ export async function reloadForStaleBuild({ force = false } = {}) {
   return true
 }
 
-function UnavailableScreen() {
-  const offline = useOffline()
-  return createElement(PageLoadError, {
-    title: 'Не удалось открыть экран',
-    hint: offline ? 'Подключитесь к интернету, чтобы открыть этот экран.' : 'Обновите приложение, чтобы загрузить экран, или откройте другую вкладку.',
-    retryLabel: 'Обновить приложение',
-    onRetry: offline ? undefined : () => reloadForStaleBuild({ force: true }),
-  })
-}
-
 export function lazyScreen(load) {
-  const screen = lazy(() => load().catch(error => {
-    console.error('[lazyScreen]', error)
-    // The shell and audio are already running. A failing route must stay
-    // within its own screen, including when a hidden tab is preloaded.
-    return { default: UnavailableScreen }
-  }))
-  screen.preload = () => load().catch(() => {})
+  let loaded = null
+  const screen = lazy(() => {
+    if (loaded) return Promise.resolve({ default: loaded })
+    return load()
+      .then((mod) => {
+        loaded = mod.default
+        return mod
+      })
+      .catch((error) => {
+        console.error('[lazyScreen]', error)
+        // The shell and audio are already running. A failing route must stay
+        // within its own screen, including when a hidden tab is preloaded.
+        function UnavailableScreen(props) {
+          const offline = useOffline()
+          const [resolved, setResolved] = useState(null)
+          const [retrying, setRetrying] = useState(false)
+          if (resolved) return createElement(resolved, props)
+          if (loaded) return createElement(loaded, props)
+          const handleRetry = async () => {
+            if (retrying) return
+            setRetrying(true)
+            try {
+              const mod = await load()
+              loaded = mod.default
+              setResolved(() => mod.default)
+            } catch {
+              await reloadForStaleBuild({ force: true })
+            } finally {
+              setRetrying(false)
+            }
+          }
+          return createElement(PageLoadError, {
+            title: 'Не удалось открыть экран',
+            hint: offline ? 'Подключитесь к интернету, чтобы открыть этот экран.' : 'Обновите приложение, чтобы загрузить экран, или откройте другую вкладку.',
+            retryLabel: 'Обновить приложение',
+            onRetry: offline ? undefined : handleRetry,
+          })
+        }
+        return { default: UnavailableScreen }
+      })
+  })
+  screen.preload = () => load().then((mod) => { loaded = mod.default }).catch(() => {})
   return screen
 }

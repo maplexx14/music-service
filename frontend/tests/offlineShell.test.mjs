@@ -58,7 +58,8 @@ function worker() {
   }
   const context = vm.createContext({
     caches, Response, Request, URL, Set, Headers, Promise,
-    setTimeout: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
     importScripts() {},
     self: {
       location: { origin: 'https://bolt.test' },
@@ -129,6 +130,22 @@ test('a first install waits for a complete offline shell', async () => {
   await installed
   assert.equal(app.didSkipWaiting(), true)
   assert.ok(await app.caches.match('/'))
+})
+
+test('navigation prefers fresh HTML over a cached shell when the network responds in time', async () => {
+  const app = worker()
+  const cache = await app.caches.open('bolt-shell-v25')
+  await cache.put('/', new Response('old shell'))
+  app.context.fetch = async (path) => path === '/offline-ui.json'
+    ? new Response(JSON.stringify([]))
+    : new Response('fresh shell', { status: 200 })
+  let response
+  app.listeners.get('fetch')({
+    request: { url: 'https://bolt.test/', method: 'GET', mode: 'navigate', headers: new Headers() },
+    waitUntil() {},
+    respondWith: (task) => { response = task },
+  })
+  assert.equal(await (await response).text(), 'fresh shell')
 })
 
 test('a fast 503 uses the cached shell, or the server response if there is no shell', async () => {
