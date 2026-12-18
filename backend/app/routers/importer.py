@@ -1471,7 +1471,9 @@ async def _import_yandex_profile(
             detail="Не удалось сделать играбельным ни один трек из профиля",
         )
 
-    await _refresh_flow_after_import(user.id, request, explicit_signal=payload.add_to_favorites)
+    if payload.add_to_favorites:
+        mark_flow_signal(user.id, "explicit")
+    await _refresh_flow_after_import(user.id, request)
     await progress.update(
         stage="done",
         collections_done=len(collections),
@@ -1489,15 +1491,11 @@ async def _import_yandex_profile(
     )
 
 
-async def _refresh_flow_after_import(
-    user_id: UUIDString, request: Request, explicit_signal: bool = False
-) -> None:
+async def _refresh_flow_after_import(user_id: UUIDString, request: Request) -> None:
     """Коллекция поменяла вкус: сбросить выдачу и сразу пересчитать порцию
     волны. Импорт в онбординге (53-й на проде, 145 с) заканчивается прямо
     перед первой волной — без этого её считали бы вживую."""
     invalidate_recommendation_cache(user_id)
-    if explicit_signal:
-        mark_flow_signal(user_id, "explicit")
     await asyncio.to_thread(invalidate_flow_ready, user_id)
     await asyncio.to_thread(
         flow.request_precompute_blocking, user_id, str(request.base_url).rstrip("/")
@@ -1596,7 +1594,9 @@ async def _import(
         progress.saved_step,
         payload.add_to_favorites,
     )
-    await _refresh_flow_after_import(current_user.id, request, explicit_signal=payload.add_to_favorites)
+    if payload.add_to_favorites:
+        mark_flow_signal(current_user.id, "explicit")
+    await _refresh_flow_after_import(current_user.id, request)
     await progress.update(
         stage="done",
         done=progress.state["total"],
