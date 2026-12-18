@@ -250,18 +250,26 @@ function ScreenStack({ renderRoutes, isMobile, warmTabs, tabShells = false, onBa
 
   useEffect(() => {
     if (!warmTabs) return undefined
+    const doc = typeof document === 'undefined' ? null : document
     let handle = null
     const warmNext = () => {
-      if (handle !== null || heavyAnimationsHeld()) return
+      if (handle !== null || heavyAnimationsHeld() || doc?.hidden) return
       const next = TAB_ROOTS.find((path) => !mountedTabsRef.current.has(path))
       if (!next) return
       handle = idle(() => {
         handle = null
-        if (heavyAnimationsHeld()) return
+        if (heavyAnimationsHeld() || doc?.hidden) return
         mountedTabsRef.current.add(next)
         forceUpdate()
         warmNext()
       })
+    }
+    const onVisibility = () => {
+      if (doc?.hidden && handle !== null) {
+        cancelIdle(handle)
+        handle = null
+      }
+      if (!doc?.hidden) warmNext()
     }
     // Монтаж списков между событиями движения отнимает кадры у пальца.
     // Оболочка соседа уже есть; прогрев содержимого продолжится после жеста.
@@ -272,9 +280,11 @@ function ScreenStack({ renderRoutes, isMobile, warmTabs, tabShells = false, onBa
       }
       if (!held) warmNext()
     })
+    doc?.addEventListener?.('visibilitychange', onVisibility)
     const timer = window.setTimeout(warmNext, WARM_DELAY_MS)
     return () => {
       offHold()
+      doc?.removeEventListener?.('visibilitychange', onVisibility)
       window.clearTimeout(timer)
       if (handle !== null) cancelIdle(handle)
     }

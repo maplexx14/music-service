@@ -10,13 +10,19 @@ function environment(online) {
   const storage = new Map()
   let reloads = 0
   const caches = { keys: async () => [...names], delete: async (key) => names.delete(key) }
+  const layoutEffects = []
   const context = vm.createContext({
     navigator: { onLine: online }, caches, Date,
     isOffline: () => !online,
     useOffline: () => !online,
+    useScreen: () => ({ active: true }),
     PageLoadError: () => {},
+    Spinner: () => {},
     createElement: (component, props) => (props && component ? { component, ...props } : props),
     useState: (initial) => [initial, () => {}],
+    useRef: (initial) => ({ current: initial }),
+    useEffect: () => {},
+    useLayoutEffect: (fn) => { layoutEffects.push(fn) },
     lazy: (factory) => ({ factory }),
     console: { error() {} },
     diag() {},
@@ -26,7 +32,7 @@ function environment(online) {
     document: {}, setTimeout() {},
   })
   vm.runInContext(source.replace(/\r\n/g, '\n').replace(/^import .+\n/gm, '').replace(/\bexport /g, '') + '\nthis.reloadForStaleBuild = reloadForStaleBuild; this.lazyScreen = lazyScreen;', context)
-  return { context, names, storage, reloads: () => reloads }
+  return { context, names, storage, layoutEffects, reloads: () => reloads }
 }
 
 test('a failing lazy screen leaves the document and offline shell running', async () => {
@@ -63,6 +69,42 @@ test('a transient lazy screen failure retries import before reloading the app', 
   assert.equal(attempts, 2)
   assert.equal(app.reloads(), 0)
   assert.ok(app.names.has('bolt-shell-v12'))
+})
+
+test('a tab that failed while hidden silently retries when it becomes active online', async () => {
+  const app = environment(true)
+  let attempts = 0
+  let active = false
+  let resolvedPage = null
+  const Page = () => 'ok'
+  app.context.useScreen = () => ({ active })
+  app.context.useState = (initial) => [
+    initial === null ? resolvedPage : initial,
+    (next) => {
+      const value = typeof next === 'function' ? next(resolvedPage) : next
+      if (value === Page) resolvedPage = value
+    },
+  ]
+  const screen = app.context.lazyScreen(() => {
+    attempts++
+    return attempts === 1
+      ? Promise.reject(new TypeError('Failed to fetch dynamically imported module'))
+      : Promise.resolve({ default: Page })
+  })
+  const { default: unavailable } = await screen.factory()
+  assert.equal(attempts, 1)
+  unavailable()
+  app.layoutEffects.pop()()
+  assert.equal(attempts, 1)
+
+  active = true
+  unavailable()
+  app.layoutEffects.pop()()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(attempts, 2)
+  assert.equal(resolvedPage, Page)
+  assert.equal(app.reloads(), 0)
 })
 
 test('a missing page chunk offline preserves the shell, downloads and current document', async () => {

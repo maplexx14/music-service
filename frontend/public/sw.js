@@ -38,7 +38,8 @@ importScripts('/offline-response.js')
 // v23 updates home-screen PWA and apple-touch icons to v10.
 // v24 updates home-screen PWA, favicon, and apple-touch icons to v11.
 // v25 precaches the remaining user-facing screens and uses network-first navigation with a timeout.
-const CACHE_VERSION = 'bolt-shell-v25'
+// v26 keeps previous shell caches while open tabs are still running, and prefers the active shell cache for navigation.
+const CACHE_VERSION = 'bolt-shell-v26'
 const NAV_TIMEOUT_MS = 1500
 const PRECACHE = ['/manifest.webmanifest', '/launch-glow-v10.webp']
 const SHELL_CONCURRENCY = 4
@@ -72,11 +73,21 @@ self.addEventListener('install', (event) => {
   )
 })
 
+function pruneObsoleteCaches(keepPreviousShells) {
+  return caches.keys().then((keys) =>
+    Promise.all(
+      keys
+        .filter((k) => !KEEP_CACHES.has(k) && !(keepPreviousShells && k.startsWith('bolt-shell-')))
+        .map((k) => caches.delete(k)),
+    ),
+  )
+}
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((k) => !KEEP_CACHES.has(k)).map((k) => caches.delete(k))))
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((windows) => pruneObsoleteCaches(windows.length > 0))
       .then(() => self.clients.claim()),
   )
 })
@@ -245,30 +256,40 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate') {
     const network = fetch(request)
     const cacheCopy = network.then((response) => (response.ok ? response.clone() : null))
-    event.waitUntil(cacheCopy.then((copy) => (copy ? cacheShell(copy) : undefined)).catch(() => {}))
+    event.waitUntil(
+      cacheCopy
+        .then((copy) => (copy ? cacheShell(copy) : undefined))
+        .then(() => self.clients?.matchAll?.({ type: 'window', includeUncontrolled: true }))
+        .then((windows) => (windows && windows.length <= 1 ? pruneObsoleteCaches(false) : undefined))
+        .catch(() => {}),
+    )
     event.respondWith(
-      caches.match('/').then((cached) => {
-        if (!cached) return network.catch(() => Response.error())
-        return new Promise((resolve) => {
-          let settled = false
-          const finish = (response) => {
-            if (settled) return
-            settled = true
-            resolve(response)
-          }
-          const timer = setTimeout(() => finish(cached), NAV_TIMEOUT_MS)
-          network.then(
-            (response) => {
-              clearTimeout(timer)
-              finish(response.ok ? response : cached)
-            },
-            () => {
-              clearTimeout(timer)
-              finish(cached)
-            },
-          )
-        })
-      }),
+      caches
+        .open(CACHE_VERSION)
+        .then((cache) => cache.match('/'))
+        .then((cached) => cached || caches.match('/'))
+        .then((cached) => {
+          if (!cached) return network.catch(() => Response.error())
+          return new Promise((resolve) => {
+            let settled = false
+            const finish = (response) => {
+              if (settled) return
+              settled = true
+              resolve(response)
+            }
+            const timer = setTimeout(() => finish(cached), NAV_TIMEOUT_MS)
+            network.then(
+              (response) => {
+                clearTimeout(timer)
+                finish(response.ok ? response : cached)
+              },
+              () => {
+                clearTimeout(timer)
+                finish(cached)
+              },
+            )
+          })
+        }),
     )
     return
   }

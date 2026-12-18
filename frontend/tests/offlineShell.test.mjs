@@ -36,6 +36,12 @@ function worker() {
   let skippedWaiting = false
   const keyOf = (path) => new URL(typeof path === 'string' ? path : path.url, 'https://bolt.test').href
   const caches = {
+    async keys() {
+      return [...stores.keys()]
+    },
+    async delete(name) {
+      return stores.delete(name)
+    },
     async open(name) {
       if (!stores.has(name)) stores.set(name, new Map())
       const entries = stores.get(name)
@@ -134,7 +140,7 @@ test('a first install waits for a complete offline shell', async () => {
 
 test('navigation prefers fresh HTML over a cached shell when the network responds in time', async () => {
   const app = worker()
-  const cache = await app.caches.open('bolt-shell-v25')
+  const cache = await app.caches.open('bolt-shell-v26')
   await cache.put('/', new Response('old shell'))
   app.context.fetch = async (path) => path === '/offline-ui.json'
     ? new Response(JSON.stringify([]))
@@ -146,6 +152,31 @@ test('navigation prefers fresh HTML over a cached shell when the network respond
     respondWith: (task) => { response = task },
   })
   assert.equal(await (await response).text(), 'fresh shell')
+})
+
+test('activate keeps previous shell caches while open tabs are still running', async () => {
+  const app = worker()
+  const oldCache = await app.caches.open('bolt-shell-v25')
+  await oldCache.put('/assets/old-tab.js', new Response('old chunk'))
+  await app.caches.open('bolt-shell-v26')
+  let claimed = false
+  let windows = [{ url: 'https://bolt.test/' }]
+  app.context.self.clients = {
+    matchAll: async () => windows,
+    claim: async () => { claimed = true },
+  }
+  let activated
+  app.listeners.get('activate')({ waitUntil: (task) => { activated = task } })
+  await activated
+  assert.equal(claimed, true)
+  assert.ok(app.stores.has('bolt-shell-v25'))
+  assert.ok(await app.caches.match('/assets/old-tab.js'))
+
+  windows = []
+  app.listeners.get('activate')({ waitUntil: (task) => { activated = task } })
+  await activated
+  assert.equal(app.stores.has('bolt-shell-v25'), false)
+  assert.ok(app.stores.has('bolt-shell-v26'))
 })
 
 test('a fast 503 uses the cached shell, or the server response if there is no shell', async () => {

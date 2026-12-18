@@ -1,6 +1,8 @@
-import { createElement, lazy, useState } from 'react'
+import { createElement, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import PageLoadError from '../components/PageLoadError'
+import Spinner from '../components/Spinner'
 import { useOffline } from '../hooks/useOffline'
+import { useScreen } from '../hooks/useScreen'
 import { isOffline } from './connectivity'
 import { diag } from '../utils/playerDiag'
 
@@ -52,21 +54,54 @@ export function lazyScreen(load) {
         // within its own screen, including when a hidden tab is preloaded.
         function UnavailableScreen(props) {
           const offline = useOffline()
+          const { active } = useScreen()
           const [resolved, setResolved] = useState(null)
           const [retrying, setRetrying] = useState(false)
+          const mountedRef = useRef(true)
+
+          useEffect(() => {
+            mountedRef.current = true
+            return () => {
+              mountedRef.current = false
+            }
+          }, [])
+
+          // A transient network glitch or background tab warming failure must
+          // not permanently pin a tab to the update prompt: retry silently when
+          // the tab becomes active and online, before showing the error screen.
+          useLayoutEffect(() => {
+            if (resolved || loaded || offline || !active) return undefined
+            let cancelled = false
+            setRetrying(true)
+            load()
+              .then((mod) => {
+                loaded = mod.default
+                if (!cancelled && mountedRef.current) setResolved(() => mod.default)
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (!cancelled && mountedRef.current) setRetrying(false)
+              })
+            return () => {
+              cancelled = true
+            }
+          }, [active, offline, resolved])
+
           if (resolved) return createElement(resolved, props)
           if (loaded) return createElement(loaded, props)
+          if (retrying) return createElement(Spinner, { page: true })
+
           const handleRetry = async () => {
             if (retrying) return
             setRetrying(true)
             try {
               const mod = await load()
               loaded = mod.default
-              setResolved(() => mod.default)
+              if (mountedRef.current) setResolved(() => mod.default)
             } catch {
               await reloadForStaleBuild({ force: true })
             } finally {
-              setRetrying(false)
+              if (mountedRef.current) setRetrying(false)
             }
           }
           return createElement(PageLoadError, {
