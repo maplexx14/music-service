@@ -6,7 +6,7 @@ from sqlalchemy.dialects import postgresql
 
 
 revision = "0045_rec_stats_tables"
-down_revision = "0044_onboarding_flags"
+down_revision = "0045_history_stats"
 branch_labels = None
 depends_on = None
 
