@@ -20,6 +20,7 @@ from mutagen import File as MutagenFile
 from app.identifiers import UUIDString
 from app.database import SessionLocal, get_db
 from app.cache import get_cache, get_cache_async, set_cache, set_cache_async
+from app.two_tower import upsert_track_embedding
 from app.recommendation_cache import (
     invalidate_recommendation_cache,
     mark_flow_signal,
@@ -622,7 +623,9 @@ def create_track(
     db.add(db_track)
     db.commit()
     db.refresh(db_track)
+    upsert_track_embedding(db, db_track, commit=True)
     return db_track
+
 
 
 def _load_track_released(db: Session, track_id: UUIDString) -> Optional[Track]:
@@ -719,6 +722,7 @@ def get_or_create_external_track(db: Session, payload: ExternalTrackImport) -> T
             raise
     else:
         db.refresh(track)
+        upsert_track_embedding(db, track, commit=True)
     _link_archived_object(db, track)
     return track
 
@@ -859,6 +863,7 @@ async def upload_track(
     db.add(db_track)
     db.commit()
     db.refresh(db_track)
+    upsert_track_embedding(db, db_track, commit=True)
     
     return db_track
 
@@ -1070,6 +1075,7 @@ async def complete_chunked_upload(
     db.add(db_track)
     db.commit()
     db.refresh(db_track)
+    upsert_track_embedding(db, db_track, commit=True)
     return db_track
 
 

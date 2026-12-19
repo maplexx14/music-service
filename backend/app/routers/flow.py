@@ -106,6 +106,7 @@ from app.title_tags import build_tag_filters, build_title_tag_profile
 from app.flow_slate import SlateRules, compose_slate
 from app.diversity import (
     artist_part_keys,
+    diversity_rerank,
     interleave_artists,
     primary_artist_key,
     primary_artist_name,
@@ -113,6 +114,10 @@ from app.diversity import (
     spread_into,
     weighted_order,
 )
+from app.rec_ensemble import get_ensemble
+from app.rec_rollout import rec_v2_mode_for_user
+from app.rec_stats import record_impression_session
+from app.two_tower import get_two_tower
 from app.recommendation_scoring import (
     ALGORITHM_VERSION,
     LOCAL_POPULARITY_REFERENCE,
@@ -3963,6 +3968,8 @@ async def _deliver_portion(
     if timings is not None:
         timings.append(("history", time.perf_counter() - stage))
     stage = time.perf_counter()
+    if not preload and mix:
+        await asyncio.to_thread(record_impression_session, user_id, step_inc=len(mix))
     await asyncio.to_thread(
         _record_flow_delivery,
         telemetry_bind,
@@ -5066,6 +5073,37 @@ async def _compute_flow(
     # (не «Понравившиеся») плейлистов сюда идут только как песни доказанных
     # любимых (favorite_collection, со своими кулдаунами): остальные влияют на
     # вкус, но не повторяются в потоке.
+    # Режим новой рекомендательной системы: active для founder, shadow для остальных на проде.
+    rec_v2_mode = rec_v2_mode_for_user(user_id, getattr(current_user, "username", None))
+
+    # ─── Этап 3: Two-Tower отбор кандидатов (UserTower ONNX <1мс -> топ-100 pgvector) ───
+    two_tower_candidates: List[Track] = []
+    tt_score_by_identity: dict[str, float] = {}
+    tt_svc = get_two_tower()
+    if tt_svc is not None and rec_v2_mode == "active":
+        stage_started = loop.time()
+        try:
+            two_tower_candidates, tt_sims = await asyncio.to_thread(
+                tt_svc.retrieve_candidate_tracks,
+                db,
+                user_id,
+                limit=100,
+                exclude_ids=excl_ids,
+                exclude_external_ids=excl_videos,
+                banned_artists=profile["banned_artists"],
+            )
+            for t in two_tower_candidates:
+                ident = _item_identity(t)
+                origin_by_identity.setdefault(ident, "two_tower")
+                if ident in tt_sims:
+                    tt_score_by_identity[ident] = float(tt_sims[ident])
+        except Exception:  # noqa: BLE001 — деградация без pgvector не роняет выдачу
+            logger.warning("flow two_tower retrieval failed user=%s", user_id, exc_info=True)
+            two_tower_candidates = []
+        _mark_stage("two_tower", stage_started)
+
+    # Смешиваем топ-100 из Two-Tower (pgvector) со ~100 кандидатами из текущих источников -> ~200 в ансамбль
+    source_candidates = []
     unified_candidates = []
     unified_identities = set()
     unified_keys = set()
@@ -5084,7 +5122,22 @@ async def _compute_flow(
             continue
         unified_identities.add(identity)
         unified_keys.add(key)
+        if len(source_candidates) < 100 or not two_tower_candidates:
+            source_candidates.append(candidate)
         unified_candidates.append(candidate)
+    if two_tower_candidates:
+        tt_added = []
+        for candidate in two_tower_candidates:
+            identity = _item_identity(candidate)
+            key = _norm_key(*_item_artist_title(candidate))
+            if identity in unified_identities or key in unified_keys:
+                continue
+            unified_identities.add(identity)
+            unified_keys.add(key)
+            tt_added.append(candidate)
+            if len(tt_added) >= 100:
+                break
+        unified_candidates = source_candidates[:100] + tt_added
 
     # Мейнстрим-фильтр: у артиста не из любимых (deep_catalog_artist_keys) в
     # волну идут только его хиты, топ-3 по Last.fm — см. app/mainstream.py.
@@ -5185,16 +5238,116 @@ async def _compute_flow(
         unified_candidates,
         label="unified",
     )
-    # Это мягкая поправка к общей релевантности, а не источник/artist quota.
-    # Сильный повтор артиста остаётся доступен на бедном каталоге; близкий по
-    # score альтернативный артист поднимается выше. После отбора interleave
-    # отвечает только за порядок прослушивания внутри выбранной порции.
-    ranked_candidates = soft_artist_rerank(
-        ranked_candidates,
-        _flow_score,
-        artist_of=lambda item: _item_artist_title(item)[0],
-        repeat_penalties=(0.0, 0.18, 0.48, 1.0, 1.7, 2.6),
-    )
+    # ─── Этап 1: Батч-инференс ансамбля (CatBoost + ModernRecRanker ONNX, 0.70/0.30) ───
+    ensemble_scores_by_identity: dict[str, float] = {}
+    ensemble_meta_by_identity: dict[str, dict] = {}
+    ua_prev_cnt_by_identity: dict[str, int] = {}
+    item_prev_cnt_by_identity: dict[str, int] = {}
+    ens = get_ensemble()
+    if ens is not None and ranked_candidates and rec_v2_mode in ("active", "shadow"):
+        stage_started = loop.time()
+        batch_cands = ranked_candidates[:200]
+        # Добираем 38-й признак tt_score (косинусная близость Two-Tower) для всех кандидатов батча
+        if tt_svc is not None and batch_cands:
+            missing_tt_keys = [
+                _item_identity(c)
+                for c in batch_cands
+                if _item_identity(c) not in tt_score_by_identity
+            ]
+            if missing_tt_keys:
+                try:
+                    extra_tt = await asyncio.to_thread(
+                        tt_svc.score_candidates_tt, db, user_id, missing_tt_keys
+                    )
+                    tt_score_by_identity.update(extra_tt)
+                except Exception:  # noqa: BLE001
+                    pass
+        batch_inputs = []
+        for cand in batch_cands:
+            c_artist, c_title = _item_artist_title(cand)
+            c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
+            c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
+            c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
+            c_genre = cand.get("genre") if isinstance(cand, dict) else getattr(cand, "genre", None)
+            c_dur = cand.get("duration") if isinstance(cand, dict) else getattr(cand, "duration", 0)
+            batch_inputs.append(
+                {
+                    "track_id": c_id if uuid_or_none(c_id) is not None else None,
+                    "source": c_src,
+                    "external_id": c_ext,
+                    "artist": c_artist,
+                    "title": c_title,
+                    "genre": c_genre,
+                    "duration": c_dur or 0,
+                    "features": _score_features(cand),
+                    "tt_score": tt_score_by_identity.get(_item_identity(cand), 0.0),
+                }
+            )
+        ens_hour = float(hour if hour is not None else ranking_now.hour)
+        ens_res = await asyncio.to_thread(
+            ens.score_candidates_batch,
+            user_id=user_id,
+            candidates=batch_inputs,
+            surface="flow",
+            hour=ens_hour,
+            db=db,
+        )
+        if ens_res is not None:
+            for cand, sc, cb_sc, nn_sc, ua_c, it_c in zip(
+                batch_cands,
+                ens_res.scores,
+                ens_res.cb_scores,
+                ens_res.nn_scores,
+                ens_res.ua_prev_cnt,
+                ens_res.item_prev_cnt,
+            ):
+                ident = _item_identity(cand)
+                ensemble_scores_by_identity[ident] = float(sc)
+                ua_prev_cnt_by_identity[ident] = int(ua_c)
+                item_prev_cnt_by_identity[ident] = int(it_c)
+                ensemble_meta_by_identity[ident] = {
+                    "ensemble": round(float(sc), 4),
+                    "cb_score": round(float(cb_sc), 4),
+                    "nn_score": round(float(nn_sc), 4),
+                    "ua_prev_cnt": int(ua_c),
+                    "item_prev_cnt": int(it_c),
+                }
+            tail_cands = ranked_candidates[200:]
+            if rec_v2_mode == "active":
+                batch_cands.sort(
+                    key=lambda cand: -ensemble_scores_by_identity.get(_item_identity(cand), 0.0)
+                )
+                ranked_candidates = batch_cands + tail_cands
+        _mark_stage("ensemble", stage_started)
+
+    def _effective_rank_score(candidate) -> float:
+        ident = _item_identity(candidate)
+        if rec_v2_mode == "active" and ident in ensemble_scores_by_identity:
+            return ensemble_scores_by_identity[ident]
+        return _flow_score(candidate)
+
+    # ─── Этап 2: Diversity Reranker (только в active-режиме; в shadow выдача не меняется) ───
+    if rec_v2_mode == "active" and ensemble_scores_by_identity:
+        ranked_candidates = diversity_rerank(
+            ranked_candidates,
+            _effective_rank_score,
+            artist_of=lambda item: _item_artist_title(item)[0],
+            is_exploration=lambda item: (
+                ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
+                or item_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
+            ),
+            min_artist_gap=max(5, tuning.artist_gap),
+            repeat_penalty=0.12,
+            exploration_every=4,
+            previous_artists=history.get("artists") or [],
+        )
+    else:
+        ranked_candidates = soft_artist_rerank(
+            ranked_candidates,
+            _flow_score,
+            artist_of=lambda item: _item_artist_title(item)[0],
+            repeat_penalties=(0.0, 0.18, 0.48, 1.0, 1.7, 2.6),
+        )
     familiar_artists = profile.get("artist_weight") or {}
 
     def _is_novel(candidate) -> bool:
@@ -5287,18 +5440,33 @@ async def _compute_flow(
     liked_items = [
         item for item in mix if _item_identity(item) in liked_identities
     ]
-    mix = spread_into(
-        interleave_artists(
-            [item for item in mix if _item_identity(item) not in liked_identities],
+    if rec_v2_mode == "active" and ensemble_scores_by_identity:
+        mix = diversity_rerank(
+            mix,
+            lambda item: ensemble_scores_by_identity.get(_item_identity(item), 0.0),
+            artist_of=lambda item: _item_artist_title(item)[0],
+            is_exploration=lambda item: (
+                ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
+                or item_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
+            ),
+            min_artist_gap=max(5, tuning.artist_gap),
+            repeat_penalty=0.12,
+            exploration_every=4,
+            previous_artists=history.get("artists") or [],
+        )
+    else:
+        mix = spread_into(
+            interleave_artists(
+                [item for item in mix if _item_identity(item) not in liked_identities],
+                artist_getter=lambda item: _item_artist_title(item)[0],
+                min_gap=tuning.artist_gap,
+                previous_artists=history.get("artists") or [],
+                context=ranking_context,
+            ),
+            liked_items,
             artist_getter=lambda item: _item_artist_title(item)[0],
             min_gap=tuning.artist_gap,
-            previous_artists=history.get("artists") or [],
-            context=ranking_context,
-        ),
-        liked_items,
-        artist_getter=lambda item: _item_artist_title(item)[0],
-        min_gap=tuning.artist_gap,
-    )
+        )
 
     scores_by_identity: dict = {}
     features_by_identity: dict = {}
@@ -5306,7 +5474,18 @@ async def _compute_flow(
         identity = _item_identity(item)
         scores_by_identity[identity] = selected_scores.get(identity, _flow_score(item))
         try:
-            features_by_identity[identity] = _score_features(item)
+            fdict = _score_features(item)
+            if identity in ensemble_meta_by_identity:
+                v2_meta = dict(ensemble_meta_by_identity[identity])
+                if identity in tt_score_by_identity:
+                    v2_meta["tt_score"] = round(tt_score_by_identity[identity], 4)
+                fdict["rec_v2_mode"] = rec_v2_mode
+                if rec_v2_mode == "active":
+                    fdict.update(v2_meta)
+                else:
+                    # В shadow-режиме сохраняем скоры новой системы в телеметрию без влияния на выдачу
+                    fdict["shadow_v2"] = v2_meta
+            features_by_identity[identity] = fdict
         except Exception:  # noqa: BLE001 — телеметрия не должна ронять выдачу
             logger.exception("flow score features failed user=%s", user_id)
     probe_identities_delivered = {_item_identity(t) for t in probe_explore}

@@ -63,7 +63,10 @@ from app.recommendation_cache import (
     remember_delivery,
     store_recommendations,
 )
-from app.diversity import cap_per_artist, interleave_artists, mmr, primary_artist_key, soft_artist_rerank
+from app.diversity import cap_per_artist, diversity_rerank, interleave_artists, mmr, primary_artist_key, soft_artist_rerank
+from app.rec_ensemble import get_ensemble
+from app.rec_rollout import rec_v2_mode_for_user
+from app.rec_stats import record_feedback_event
 from app.artist_utils import (
     artist_key,
     effective_artist_title,
@@ -1895,6 +1898,67 @@ def _compute_recommendations(
             ranked_pool[: max(limit * 3, limit)],
             pair_scores(db, local_ranked_ids),
         )[:limit]
+        ens = get_ensemble()
+        rec_v2_mode = rec_v2_mode_for_user(current_user.id, getattr(current_user, "username", None))
+        if ens is not None and ranked_pool and rec_v2_mode in ("active", "shadow"):
+            batch_pool = ranked_pool[:200]
+            batch_inputs = [
+                {
+                    "track_id": track.id if uuid_or_none(track.id) is not None else None,
+                    "source": getattr(track, "source", None),
+                    "external_id": getattr(track, "external_id", None),
+                    "artist": effective_track_artist_title(track)[0],
+                    "title": effective_track_artist_title(track)[1],
+                    "genre": getattr(track, "genre", None),
+                    "duration": getattr(track, "duration", 0) or 0,
+                    "features": hit_features.get(track.id) or {"origin": "local", "novel": False},
+                }
+                for track in batch_pool
+            ]
+            ens_hour = float(hour if hour is not None else datetime.now(timezone.utc).hour)
+            ens_res = ens.score_candidates_batch(
+                user_id=current_user.id,
+                candidates=batch_inputs,
+                surface="library",
+                hour=ens_hour,
+                db=db,
+            )
+            if ens_res is not None:
+                ens_score_by_id = {
+                    id(track): sc for track, sc in zip(batch_pool, ens_res.scores)
+                }
+                exp_by_id = {
+                    id(track): (ua_c == 0 or it_c == 0)
+                    for track, ua_c, it_c in zip(
+                        batch_pool, ens_res.ua_prev_cnt, ens_res.item_prev_cnt
+                    )
+                }
+                if rec_v2_mode == "active":
+                    batch_pool.sort(key=lambda track: -ens_score_by_id[id(track)])
+                    recommended_tracks = diversity_rerank(
+                        batch_pool,
+                        lambda track: ens_score_by_id[id(track)],
+                        artist_of=lambda track: effective_track_artist_title(track)[0],
+                        is_exploration=lambda track: exp_by_id.get(id(track), False),
+                        min_artist_gap=5,
+                        repeat_penalty=0.12,
+                        exploration_every=4,
+                        limit=limit,
+                    )
+                else:
+                    # Shadow-режим: сохраняем скоры новой системы в hit_features для телеметрии, выдачу не меняем
+                    for track, sc, cb_sc, nn_sc in zip(
+                        batch_pool, ens_res.scores, ens_res.cb_scores, ens_res.nn_scores
+                    ):
+                        hit_features[track.id] = {
+                            **(hit_features.get(track.id) or {}),
+                            "rec_v2_mode": "shadow",
+                            "shadow_v2": {
+                                "ensemble": round(float(sc), 4),
+                                "cb_score": round(float(cb_sc), 4),
+                                "nn_score": round(float(nn_sc), 4),
+                            },
+                        }
     else:
         # Пропущенный онбординг без коллекции/повторов: нейтральный старт.
         # Не сохраняем этот приор как вкус пользователя: первый собственный
@@ -2138,6 +2202,22 @@ def record_recommendation_event(
         algorithm_version=ALGORITHM_VERSION,
     )
     db.commit()
+    try:
+        record_feedback_event(
+            user_id=current_user.id,
+            event_type=payload.event_type,
+            value=payload.value,
+            track_id=track_id,
+            source=payload.source,
+            external_id=payload.external_id,
+            artist=payload.artist,
+            title=payload.title,
+            origin=(payload.metadata or {}).get("origin") if isinstance(payload.metadata, dict) else None,
+            request_id=payload.request_id,
+            db=db,
+        )
+    except Exception:  # noqa: BLE001 — телеметрия счётчиков не должна ронять ответ
+        logger.debug("rec_stats write-path failed user=%s", current_user.id, exc_info=True)
     if payload.event_type != "impression":
         invalidate_recommendation_cache(current_user.id)
     if payload.event_type in ("skip", "dislike"):

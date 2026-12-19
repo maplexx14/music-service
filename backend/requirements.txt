@@ -61,3 +61,7 @@ yandex-music==2.1.1
 # него не достать даже оффлайновые find_parents/flatten_tree.
 beets==2.13.1
 pylast==7.1.0
+# Ансамбль ранжирования рекомендаций (Этап 1: CatBoost + ModernRecRanker ONNX + QuantileTransformer)
+numpy==1.26.4
+catboost==1.2.8
+onnxruntime==1.20.1

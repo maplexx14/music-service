@@ -1,4 +1,5 @@
 from sqlalchemy import Column, Integer, String, Uuid, ForeignKey, DateTime, Boolean, Table, Text, Float, JSON, Index, select, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship, column_property
 from sqlalchemy.sql import func
 from app.database import Base
@@ -156,6 +157,37 @@ track_cooccurrence = Table(
 # 2FA не включал (см. routers/auth.py login): украденного пароля одного мало.
 # Храним хэш токена, а не сам токен: дамп БД не должен давать готовый ключ,
 # которым чужое устройство притворится знакомым.
+# Агрегированные онлайн-счётчики треков и профилей пользователей для ансамбля
+# рекомендаций (Этап 1: rec:item_stats и rec:user:{id} с периодическим сбросом в БД).
+rec_item_stats = Table(
+    'rec_item_stats',
+    Base.metadata,
+    Column('item_key', Text, primary_key=True),
+    Column('cnt', Integer, nullable=False, default=0, server_default='0'),
+    Column('pos_sum', Float, nullable=False, default=0.0, server_default='0'),
+    Column('updated_at', DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
+rec_user_profile = Table(
+    'rec_user_profile',
+    Base.metadata,
+    Column('user_id', Uuid(as_uuid=False), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True),
+    Column('data', JSON().with_variant(JSONB(), 'postgresql'), nullable=False, default=dict, server_default='{}'),
+    Column('updated_at', DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
+# 64-мерные L2-нормированные эмбеддинги треков для Two-Tower отбора кандидатов (Этап 3).
+# В PostgreSQL миграция 0046 создаёт колонку emb типа vector(64) с индексом HNSW (vector_cosine_ops);
+# в SQLite-тестах хранится текстовое представление вектора '[0.1,0.2,...]'.
+track_embeddings = Table(
+    'track_embeddings',
+    Base.metadata,
+    Column('item_key', Text, primary_key=True),
+    Column('emb', Text, nullable=False),
+    Column('updated_at', DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
+
 user_trusted_devices = Table(
     'user_trusted_devices',
     Base.metadata,

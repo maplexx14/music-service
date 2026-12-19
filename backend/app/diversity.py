@@ -473,3 +473,122 @@ def soft_artist_rerank(
             score, index, _item = group[position]
             heapq.heappush(heap, (-(score - penalty), index, key))
     return result
+
+
+def diversity_rerank(
+    items: List[T],
+    score_of: Callable[[T], float],
+    *,
+    artist_of: Callable[[T], str] = lambda t: getattr(t, "artist", ""),
+    is_exploration: Optional[Callable[[T], bool]] = None,
+    min_artist_gap: int = 5,
+    repeat_penalty: float = 0.12,
+    exploration_every: int = 4,
+    previous_artists: Optional[Iterable[str]] = None,
+    limit: Optional[int] = None,
+) -> List[T]:
+    """Пост-ранжирование (Этап 2: Diversity Reranker) поверх скоров ансамбля.
+
+    1. Окно разнесения артистов (Artist Spacing): жадный проход, один и тот же
+       артист не ставится чаще, чем раз в ``min_artist_gap`` (по умолчанию 5) треков,
+       включая хвост ``previous_artists`` прошлой порции.
+    2. Штраф за повторы в подборке: каждый следующий трек того же артиста внутри
+       одной выдачи получает штраф ``repeat_penalty * count_in_slate``.
+    3. Квота на новизну (Exploration): каждый ``exploration_every``-й слот
+       (по умолчанию каждый 4-й — 25%, в коридоре 20–30%) жёстко резервируется
+       под кандидатов с ``is_exploration(item) == True`` (``ua_prev_cnt == 0``
+       или свежий релиз ``item_prev_cnt == 0``).
+
+    Если на шаге нет ни одного кандидата, удовлетворяющего жёсткому окну
+    ``min_artist_gap``, выбирается кандидат с максимальной дистанцией от своего
+    последнего появления (мягкая деградация на бедном каталоге).
+    """
+    if not items:
+        return []
+
+    wanted = len(items) if limit is None else min(max(0, int(limit)), len(items))
+    if wanted == 0:
+        return []
+
+    gap = max(1, int(min_artist_gap))
+    penalty_step = max(0.0, float(repeat_penalty))
+
+    # Предвычисляем скоры, ключи артистов и флаг exploration за O(N)
+    pool = [
+        (
+            index,
+            float(score_of(item)),
+            primary_artist_key(artist_of(item)),
+            bool(is_exploration(item)) if is_exploration is not None else False,
+            item,
+        )
+        for index, item in enumerate(items)
+    ]
+
+    # История позиций артистов с учётом хвоста прошлой порции
+    prev_tail = [
+        primary_artist_key(a)
+        for a in (previous_artists or ())
+        if a and primary_artist_key(a)
+    ][-(gap - 1):] if gap > 1 else []
+
+    last_pos: dict[str, int] = {}
+    for offset, akey in enumerate(prev_tail):
+        last_pos[akey] = offset - len(prev_tail)
+
+    artist_counts: Counter = Counter()
+    used = [False] * len(pool)
+    result: List[T] = []
+
+    def _pick_best(slot: int, *, require_exploration: bool, enforce_gap: bool) -> Optional[int]:
+        best_i: Optional[int] = None
+        best_key: Optional[tuple] = None
+        for i, (orig_idx, base_score, akey, is_exp, _item) in enumerate(pool):
+            if used[i]:
+                continue
+            if require_exploration and not is_exp:
+                continue
+            prev_p = last_pos.get(akey)
+            dist = (slot - prev_p) if (akey and prev_p is not None) else gap
+            if enforce_gap and akey and dist < gap:
+                continue
+            eff_score = base_score - penalty_step * artist_counts[akey]
+            # При ослаблении окна предпочитаем артиста, которого не было дольше
+            cand_key = (
+                min(dist, gap) if not enforce_gap else gap,
+                eff_score,
+                -orig_idx,
+            )
+            if best_key is None or cand_key > best_key:
+                best_key = cand_key
+                best_i = i
+        return best_i
+
+    for slot in range(wanted):
+        need_exp = (
+            is_exploration is not None
+            and exploration_every > 0
+            and ((slot + 1) % exploration_every == 0)
+        )
+        chosen: Optional[int] = None
+        if need_exp:
+            # Сначала ищем новизну с соблюдением окна разнесения артистов, затем мягко
+            chosen = _pick_best(slot, require_exploration=True, enforce_gap=True)
+            if chosen is None:
+                chosen = _pick_best(slot, require_exploration=True, enforce_gap=False)
+        if chosen is None:
+            chosen = _pick_best(slot, require_exploration=False, enforce_gap=True)
+        if chosen is None:
+            chosen = _pick_best(slot, require_exploration=False, enforce_gap=False)
+        if chosen is None:
+            break
+
+        used[chosen] = True
+        _orig_idx, _base_score, akey, _is_exp, item = pool[chosen]
+        result.append(item)
+        if akey:
+            last_pos[akey] = slot
+            artist_counts[akey] += 1
+
+    return result
+

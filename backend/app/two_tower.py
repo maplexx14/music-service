@@ -1,0 +1,631 @@
+"""Рантайм Two-Tower (Этап 3: отбор кандидатов через UserTower ONNX + pgvector HNSW).
+
+Возможности:
+1. Singleton-загрузка ``two_tower_user.onnx``, ``two_tower_item.onnx`` и ``two_tower_meta.json``
+   на старте бэкенда / ``flow-warmer`` (``intra_op_num_threads=2`` + warmup).
+2. Инференс ``UserTower`` (<1 мс) → поиск топ-100 треков в ``pgvector`` по косинусному
+   расстоянию (``emb <=> vector`` с HNSW-индексом ``vector_cosine_ops``).
+3. Динамическое пополнение каталога: при загрузке/импорте нового трека прогон
+   ``(item_idx=0, artist, genre, duration)`` через ``two_tower_item.onnx`` и запись в ``track_embeddings``.
+4. Батч-заливка всего каталога из ``two_tower_items.npz`` в ``track_embeddings``.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import logging
+import os
+from pathlib import Path
+import threading
+import time
+from typing import Any, Optional, Sequence
+
+import numpy as np
+from sqlalchemy import and_, or_, select, text
+from sqlalchemy.orm import Session
+
+from app.artist_utils import artist_key
+from app.models import Track, track_embeddings
+from app.rec_features import (
+    canonical_artist_key,
+    canonical_genre_key,
+    canonical_item_key,
+)
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+TWO_TOWER_THREADS = max(1, int(os.getenv("TWO_TOWER_THREADS", "2")))
+
+
+def _is_pgvector_column(db: Session) -> bool:
+    """True, если в Postgres колонка ``track_embeddings.emb`` имеет нативный тип ``vector``."""
+    if db.get_bind().dialect.name != "postgresql":
+        return False
+    try:
+        udt = db.execute(
+            text(
+                """
+                SELECT udt_name FROM information_schema.columns
+                WHERE table_name = 'track_embeddings' AND column_name = 'emb'
+                LIMIT 1
+                """
+            )
+        ).scalar()
+        return udt == "vector"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def ensure_pgvector_schema(db: Session) -> bool:
+    """Апгрейдит ``track_embeddings.emb`` из TEXT в ``vector(64)`` + HNSW, если расширение vector доступно."""
+    if db.get_bind().dialect.name != "postgresql":
+        return False
+    try:
+        has_ext = bool(
+            db.execute(text("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")).scalar()
+        )
+        if not has_ext:
+            return False
+        db.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        if not _is_pgvector_column(db):
+            db.execute(
+                text(
+                    "ALTER TABLE track_embeddings ALTER COLUMN emb TYPE vector(64) USING emb::vector"
+                )
+            )
+        db.execute(
+            text(
+                """
+                CREATE INDEX IF NOT EXISTS ix_track_embeddings_emb_hnsw
+                ON track_embeddings
+                USING hnsw (emb vector_cosine_ops)
+                """
+            )
+        )
+        db.commit()
+        return True
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning("two_tower ensure_pgvector_schema failed", exc_info=True)
+        return False
+
+
+def format_pgvector(vec: np.ndarray) -> str:
+    """Преобразует 1D float32-вектор в литерал pgvector '[x1,x2,...]'."""
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    return "[" + ",".join(f"{float(v):.6f}" for v in arr) + "]"
+
+
+def parse_pgvector(raw: Any) -> Optional[np.ndarray]:
+    if raw is None:
+        return None
+    if isinstance(raw, np.ndarray):
+        return raw.astype(np.float32).reshape(-1)
+    text_val = raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
+    text_val = text_val.strip()
+    if text_val.startswith("[") and text_val.endswith("]"):
+        text_val = text_val[1:-1]
+    if not text_val:
+        return None
+    try:
+        return np.fromstring(text_val, sep=",", dtype=np.float32)
+    except ValueError:
+        return None
+
+
+class TwoTowerService:
+    """Потокобезопасный Singleton для UserTower и ItemTower (ONNX Runtime)."""
+
+    def __init__(
+        self,
+        models_dir: Optional[Path] = None,
+        *,
+        threads: int = TWO_TOWER_THREADS,
+    ) -> None:
+        self.models_dir = Path(models_dir or os.getenv("REC_MODELS_DIR") or _DEFAULT_MODELS_DIR)
+        self.threads = max(1, int(threads))
+        self.emb_dim: int = 64
+        self.audio_dim: int = 0
+        self.dynamic_window: int = 15
+        self.dynamic_decay: float = 0.88
+        self.user_map: dict[str, int] = {}
+        self.artist_map: dict[str, int] = {}
+        self.genre_map: dict[str, int] = {}
+        self.dur_mean: float = 180.0
+        self.dur_std: float = 60.0
+        self.user_sess: Any = None
+        self.item_sess: Any = None
+        self.ready: bool = False
+        self._load_error: Optional[str] = None
+
+    def load_and_warmup(self) -> bool:
+        started = time.perf_counter()
+        u_path = self.models_dir / "two_tower_user.onnx"
+        i_path = self.models_dir / "two_tower_item.onnx"
+        m_path = self.models_dir / "two_tower_meta.json"
+
+        missing = [p.name for p in (u_path, i_path, m_path) if not p.is_file()]
+        if missing:
+            self._load_error = f"missing Two-Tower artifacts in {self.models_dir}: {', '.join(missing)}"
+            logger.warning("two_tower disabled: %s", self._load_error)
+            self.ready = False
+            return False
+
+        try:
+            import onnxruntime as ort
+        except Exception as exc:  # noqa: BLE001
+            self._load_error = f"onnxruntime unavailable: {exc}"
+            logger.warning("two_tower disabled: %s", self._load_error)
+            self.ready = False
+            return False
+
+        try:
+            meta = json.loads(m_path.read_text(encoding="utf-8"))
+            self.emb_dim = int(meta.get("emb_dim", 64))
+            self.audio_dim = int(meta.get("audio_dim", 0))
+            self.dynamic_window = int(meta.get("dynamic_window", 15))
+            self.dynamic_decay = float(meta.get("dynamic_decay", 0.88))
+            self.user_map = {str(k): int(v) for k, v in (meta.get("user_map") or {}).items()}
+            self.artist_map = {str(k): int(v) for k, v in (meta.get("artist_map") or {}).items()}
+            self.genre_map = {str(k): int(v) for k, v in (meta.get("genre_map") or {}).items()}
+            ds = meta.get("dur_scaler") or {}
+            self.dur_mean = float(ds.get("mean", 180.0))
+            self.dur_std = max(1e-3, float(ds.get("std", 60.0)))
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = self.threads
+            opts.inter_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+
+            self.user_sess = ort.InferenceSession(str(u_path), sess_options=opts, providers=["CPUExecutionProvider"])
+            self.item_sess = ort.InferenceSession(str(i_path), sess_options=opts, providers=["CPUExecutionProvider"])
+
+            # Холостой прогон обеих башен
+            self.user_sess.run(None, {"user_idx": np.array([0], dtype=np.int64)})
+            item_input_names = {inp.name for inp in self.item_sess.get_inputs()}
+            self._item_uses_audio = "audio_emb" in item_input_names
+            warmup_item_feed = {
+                "item_idx": np.array([0], dtype=np.int64),
+                "artist_idx": np.array([0], dtype=np.int64),
+                "genre_idx": np.array([0], dtype=np.int64),
+                "duration_scaled": np.array([[0.0]], dtype=np.float32),
+            }
+            if self._item_uses_audio:
+                adim = self.audio_dim or 16
+                warmup_item_feed["audio_emb"] = np.zeros((1, adim), dtype=np.float32)
+            self.item_sess.run(None, warmup_item_feed)
+
+            self.ready = True
+            self._load_error = None
+            logger.info(
+                "two_tower loaded & warmed up in %.1f ms (users=%d, artists=%d, genres=%d)",
+                (time.perf_counter() - started) * 1000.0,
+                len(self.user_map),
+                len(self.artist_map),
+                len(self.genre_map),
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._load_error = str(exc)
+            logger.exception("two_tower failed to load")
+            self.ready = False
+            return False
+
+    def _scale_duration(self, duration: Optional[float]) -> float:
+        d = min(1200.0, max(0.0, float(duration or 0.0)))
+        if d <= 0.0:
+            d = self.dur_mean
+        return float((d - self.dur_mean) / self.dur_std)
+
+    def encode_user(self, user_id: str) -> Optional[np.ndarray]:
+        """Возвращает 64-мерный L2-нормированный вектор пользователя (<1 мс) или None для холодного юзера."""
+        if not self.ready:
+            return None
+        uidx = self.user_map.get(str(user_id))
+        if not uidx:
+            return None
+        out = self.user_sess.run(None, {"user_idx": np.array([uidx], dtype=np.int64)})[0]
+        return np.asarray(out[0], dtype=np.float32)
+
+    def encode_user_dynamic(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        redis_client=None,
+    ) -> Optional[np.ndarray]:
+        """Динамический UserTower (Этап 4): экспоненциально взвешенное среднее векторов
+        последних 15–20 лайкнутых/дослушанных треков + мягкий бленд со статичным вектором.
+
+        Мгновенно реагирует на каждое действие в сессии и работает даже для холодных юзеров.
+        """
+        from app.rec_stats import get_recent_positive_items
+
+        static_vec = self.encode_user(user_id)
+        recent_keys = get_recent_positive_items(
+            user_id, limit=self.dynamic_window, client=redis_client
+        )
+        dyn_vec: Optional[np.ndarray] = None
+        if recent_keys:
+            rows = db.execute(
+                select(track_embeddings.c.item_key, track_embeddings.c.emb).where(
+                    track_embeddings.c.item_key.in_(recent_keys)
+                )
+            ).all()
+            emb_by_key = {}
+            for ik, raw in rows:
+                arr = parse_pgvector(raw)
+                if arr is not None and arr.shape == (self.emb_dim,):
+                    emb_by_key[str(ik)] = arr
+            vecs = []
+            weights = []
+            w = 1.0
+            for ik in recent_keys:
+                v = emb_by_key.get(ik)
+                if v is not None:
+                    vecs.append(v)
+                    weights.append(w)
+                    w *= self.dynamic_decay
+            if vecs:
+                w_arr = np.asarray(weights, dtype=np.float32)[:, None]
+                avg = (np.vstack(vecs) * w_arr).sum(axis=0)
+                norm = float(np.linalg.norm(avg))
+                if norm > 1e-6:
+                    dyn_vec = (avg / norm).astype(np.float32)
+
+        if dyn_vec is not None and static_vec is not None:
+            blended = 0.70 * dyn_vec + 0.30 * static_vec
+            norm = float(np.linalg.norm(blended))
+            return (blended / max(norm, 1e-6)).astype(np.float32)
+        return dyn_vec if dyn_vec is not None else static_vec
+
+    def encode_item(
+        self,
+        *,
+        artist: Optional[str],
+        genre: Optional[str] = None,
+        duration: Optional[float] = None,
+        item_idx: int = 0,
+        acoustic_features: Any = None,
+        audio_emb: Optional[np.ndarray] = None,
+    ) -> Optional[np.ndarray]:
+        """Кодирует новый трек (``item_idx=0``, ``artist``, ``genre``, ``duration``, ``audio_emb``) через ``two_tower_item.onnx``."""
+        if not self.ready:
+            return None
+        a_idx = self.artist_map.get(canonical_artist_key(artist), 0)
+        g_idx = self.genre_map.get(canonical_genre_key(genre), 0)
+        d_scaled = self._scale_duration(duration)
+        feed = {
+            "item_idx": np.array([int(item_idx)], dtype=np.int64),
+            "artist_idx": np.array([a_idx], dtype=np.int64),
+            "genre_idx": np.array([g_idx], dtype=np.int64),
+            "duration_scaled": np.array([[d_scaled]], dtype=np.float32),
+        }
+        if getattr(self, "_item_uses_audio", False):
+            adim = self.audio_dim or 16
+            if audio_emb is not None:
+                avec = np.asarray(audio_emb, dtype=np.float32).reshape(1, adim)
+            else:
+                from scripts.extract_audio_embeddings import acoustic_features_to_vec16
+                avec = acoustic_features_to_vec16(acoustic_features, duration=float(duration or 0.0)).reshape(1, adim)
+            feed["audio_emb"] = avec
+        out = self.item_sess.run(None, feed)[0]
+        return np.asarray(out[0], dtype=np.float32)
+
+    def score_candidates_tt(
+        self,
+        db: Session,
+        user_id: str,
+        item_keys: Sequence[str],
+        *,
+        redis_client=None,
+    ) -> dict[str, float]:
+        """Считает косинусную близость ``tt_score`` (38-й признак ансамбля) для списка item_key."""
+        if not self.ready or not item_keys:
+            return {}
+        u_vec = self.encode_user_dynamic(db, user_id, redis_client=redis_client)
+        if u_vec is None:
+            return {}
+        unique_keys = list(dict.fromkeys(k for k in item_keys if k and k != "unknown"))
+        if not unique_keys:
+            return {}
+        rows = db.execute(
+            select(track_embeddings.c.item_key, track_embeddings.c.emb).where(
+                track_embeddings.c.item_key.in_(unique_keys)
+            )
+        ).all()
+        out: dict[str, float] = {}
+        for ik, raw in rows:
+            arr = parse_pgvector(raw)
+            if arr is not None and arr.shape == u_vec.shape:
+                out[str(ik)] = float(np.dot(u_vec, arr))
+        return out
+
+    def retrieve_top_k_keys(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        limit: int = 100,
+    ) -> list[tuple[str, float]]:
+        """Возвращает топ-``limit`` ``(item_key, cosine_sim)`` из ``track_embeddings``."""
+        u_vec = self.encode_user_dynamic(db, user_id)
+        if u_vec is None:
+            return []
+
+        if _is_pgvector_column(db):
+            qvec = format_pgvector(u_vec)
+            rows = db.execute(
+                text(
+                    """
+                    SELECT item_key, 1.0 - (emb <=> CAST(:qvec AS vector)) AS sim
+                    FROM track_embeddings
+                    ORDER BY emb <=> CAST(:qvec AS vector)
+                    LIMIT :lim
+                    """
+                ),
+                {"qvec": qvec, "lim": int(limit)},
+            ).all()
+            return [(str(ikey), float(sim)) for ikey, sim in rows]
+
+        # SQLite fallback для юнит-тестов (косинусное сходство в numpy)
+        rows = db.execute(select(track_embeddings.c.item_key, track_embeddings.c.emb)).all()
+        if not rows:
+            return []
+        keys: list[str] = []
+        vecs: list[np.ndarray] = []
+        for ikey, raw_emb in rows:
+            arr = parse_pgvector(raw_emb)
+            if arr is not None and arr.shape == u_vec.shape:
+                keys.append(str(ikey))
+                vecs.append(arr)
+        if not vecs:
+            return []
+        mat = np.vstack(vecs)
+        sims = mat @ u_vec
+        k = min(int(limit), len(keys))
+        top_idx = np.argpartition(sims, -k)[-k:]
+        top_idx = top_idx[np.argsort(sims[top_idx])[::-1]]
+        return [(keys[i], float(sims[i])) for i in top_idx]
+
+    def retrieve_candidate_tracks(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        limit: int = 100,
+        exclude_ids: Optional[set] = None,
+        exclude_external_ids: Optional[set] = None,
+        banned_artists: Optional[set] = None,
+    ) -> tuple[list[Track], dict[str, float]]:
+        """Достаёт до ``limit`` треков-кандидатов из ``pgvector`` и резолвит их в ``Track``."""
+        top_pairs = self.retrieve_top_k_keys(db, user_id, limit=max(limit * 2, limit + 50))
+        if not top_pairs:
+            return [], {}
+
+        local_ids: list[str] = []
+        ext_pairs: list[tuple[str, str]] = []
+        sim_by_key: dict[str, float] = {}
+        for ikey, sim in top_pairs:
+            sim_by_key[ikey] = sim
+            if ikey.startswith("local:"):
+                local_ids.append(ikey[6:])
+            elif ":" in ikey and not ikey.startswith("norm:"):
+                src, ext = ikey.split(":", 1)
+                if src and ext:
+                    ext_pairs.append((src, ext))
+
+        conditions = []
+        if local_ids:
+            conditions.append(Track.id.in_(local_ids))
+        if ext_pairs:
+            ext_ids_only = list({ext for _src, ext in ext_pairs})
+            conditions.append(Track.external_id.in_(ext_ids_only))
+        if not conditions:
+            return [], {}
+
+        tracks = db.query(Track).filter(or_(*conditions)).all()
+        by_key: dict[str, Track] = {}
+        for t in tracks:
+            ikey = canonical_item_key(
+                track_id=t.id,
+                source=t.source,
+                external_id=t.external_id,
+                artist=t.artist,
+                title=t.title,
+            )
+            by_key.setdefault(ikey, t)
+            by_key.setdefault(f"local:{t.id}", t)
+
+        excl_ids = exclude_ids or set()
+        excl_ext = exclude_external_ids or set()
+        banned = banned_artists or set()
+
+        result: list[Track] = []
+        result_sims: dict[str, float] = {}
+        seen_track_ids: set[str] = set()
+        for ikey, sim in top_pairs:
+            t = by_key.get(ikey)
+            if t is None or t.id in seen_track_ids or t.id in excl_ids:
+                continue
+            if t.external_id and (t.external_id in excl_ext or f"{t.source}:{t.external_id}" in excl_ext):
+                continue
+            if banned and artist_key(t.artist or "") in banned:
+                continue
+            seen_track_ids.add(t.id)
+            result.append(t)
+            result_sims[ikey] = sim
+            if len(result) >= limit:
+                break
+        return result, result_sims
+
+
+def upsert_item_vector(db: Session, item_key: str, vec: np.ndarray, *, commit: bool = False) -> None:
+    """Записывает один 64-мерный вектор в ``track_embeddings``."""
+    now = datetime.now(timezone.utc)
+    vec_str = format_pgvector(vec)
+    use_pgvector = _is_pgvector_column(db)
+    if use_pgvector:
+        db.execute(
+            text(
+                """
+                INSERT INTO track_embeddings (item_key, emb, updated_at)
+                VALUES (:item_key, CAST(:emb AS vector), :updated_at)
+                ON CONFLICT (item_key) DO UPDATE
+                SET emb = EXCLUDED.emb, updated_at = EXCLUDED.updated_at
+                """
+            ),
+            {"item_key": item_key, "emb": vec_str, "updated_at": now},
+        )
+    elif db.get_bind().dialect.name == "postgresql":
+        db.execute(
+            text(
+                """
+                INSERT INTO track_embeddings (item_key, emb, updated_at)
+                VALUES (:item_key, :emb, :updated_at)
+                ON CONFLICT (item_key) DO UPDATE
+                SET emb = EXCLUDED.emb, updated_at = EXCLUDED.updated_at
+                """
+            ),
+            {"item_key": item_key, "emb": vec_str, "updated_at": now},
+        )
+    else:
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+        stmt = sqlite_insert(track_embeddings).values(
+            item_key=item_key, emb=vec_str, updated_at=now
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[track_embeddings.c.item_key],
+            set_={"emb": stmt.excluded.emb, "updated_at": stmt.excluded.updated_at},
+        )
+        db.execute(stmt)
+    if commit:
+        db.commit()
+
+
+def upsert_track_embedding(
+    db: Session,
+    track: Track,
+    *,
+    service: Optional[TwoTowerService] = None,
+    commit: bool = False,
+) -> bool:
+    """Динамическое пополнение каталога: прогоняет новый трек (item_idx=0) через ItemTower и пишет в pgvector."""
+    svc = service or get_two_tower()
+    if svc is None or not svc.ready:
+        return False
+    item_key = canonical_item_key(
+        track_id=getattr(track, "id", None),
+        source=getattr(track, "source", None),
+        external_id=getattr(track, "external_id", None),
+        artist=getattr(track, "artist", None),
+        title=getattr(track, "title", None),
+    )
+    if item_key == "unknown":
+        return False
+    vec = svc.encode_item(
+        artist=getattr(track, "artist", None),
+        genre=getattr(track, "genre", None),
+        duration=getattr(track, "duration", 0),
+        item_idx=0,
+        acoustic_features=getattr(track, "acoustic_features", None),
+    )
+    if vec is None:
+        return False
+    try:
+        upsert_item_vector(db, item_key, vec, commit=commit)
+        return True
+    except Exception:  # noqa: BLE001 — индексация не должна ронять загрузку трека
+        logger.warning("two_tower upsert_track_embedding failed key=%s", item_key, exc_info=True)
+        return False
+
+
+def sync_npz_to_pgvector(db: Session, npz_path: Path, *, batch_size: int = 1000) -> int:
+    """Батч-заливка векторов всего каталога из ``two_tower_items.npz`` в ``track_embeddings``."""
+    data = np.load(str(npz_path), allow_pickle=True)
+    item_keys = data["item_keys"]
+    embeddings = data["embeddings"]
+    n = len(item_keys)
+    if n == 0:
+        return 0
+
+    now = datetime.now(timezone.utc)
+    ensure_pgvector_schema(db)
+    use_pgvector = _is_pgvector_column(db)
+    dialect = db.get_bind().dialect.name
+    inserted = 0
+
+    for start in range(0, n, batch_size):
+        end = min(n, start + batch_size)
+        rows = [
+            {
+                "item_key": str(item_keys[i]),
+                "emb": format_pgvector(embeddings[i]),
+                "updated_at": now,
+            }
+            for i in range(start, end)
+            if str(item_keys[i])
+        ]
+        if not rows:
+            continue
+        if use_pgvector:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO track_embeddings (item_key, emb, updated_at)
+                    VALUES (:item_key, CAST(:emb AS vector), :updated_at)
+                    ON CONFLICT (item_key) DO UPDATE
+                    SET emb = EXCLUDED.emb, updated_at = EXCLUDED.updated_at
+                    """
+                ),
+                rows,
+            )
+        elif dialect == "postgresql":
+            db.execute(
+                text(
+                    """
+                    INSERT INTO track_embeddings (item_key, emb, updated_at)
+                    VALUES (:item_key, :emb, :updated_at)
+                    ON CONFLICT (item_key) DO UPDATE
+                    SET emb = EXCLUDED.emb, updated_at = EXCLUDED.updated_at
+                    """
+                ),
+                rows,
+            )
+        else:
+            from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+            stmt = sqlite_insert(track_embeddings).values(rows)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[track_embeddings.c.item_key],
+                set_={"emb": stmt.excluded.emb, "updated_at": stmt.excluded.updated_at},
+            )
+            db.execute(stmt)
+        db.commit()
+        inserted += len(rows)
+
+    return inserted
+
+
+_tt_lock = threading.Lock()
+_tt_instance: Optional[TwoTowerService] = None
+
+
+def init_two_tower(models_dir: Optional[Path] = None, *, force: bool = False) -> TwoTowerService:
+    """Инициализирует (или перезагружает после переобучения) Singleton Two-Tower."""
+    global _tt_instance
+    with _tt_lock:
+        if _tt_instance is None or force:
+            inst = TwoTowerService(models_dir=models_dir)
+            if os.getenv("TWO_TOWER_DISABLED", "").lower() not in ("1", "true", "yes"):
+                inst.load_and_warmup()
+            _tt_instance = inst
+        return _tt_instance
+
+
+def get_two_tower() -> Optional[TwoTowerService]:
+    if _tt_instance is not None and _tt_instance.ready:
+        return _tt_instance
+    return None

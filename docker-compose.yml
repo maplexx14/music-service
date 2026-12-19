@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   postgres:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg15
     container_name: music_postgres
     # Без restart-политики стек не поднимается после перезагрузки хоста или
     # рестарта Docker Desktop: однажды всё легло на трое суток (backend/nginx/
@@ -86,6 +86,9 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-music_user}:${POSTGRES_PASSWORD:-music_password}@postgres:5432/${POSTGRES_DB:-music_db}
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      REC_V2_MODE: ${REC_V2_MODE:-shadow}
+      REC_V2_ACTIVE_USERNAMES: ${REC_V2_ACTIVE_USERNAMES:-founder}
+      REC_V2_ACTIVE_USERS: ${REC_V2_ACTIVE_USERS:-1}
       # Хранилище: minio (объектное, по умолчанию) или local (диск).
       STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
       # Внутренний адрес MinIO в docker-сети (put/remove).

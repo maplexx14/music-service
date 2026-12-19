@@ -227,4 +227,28 @@ else
   echo "ACME http-01 доступен через публичный порт 80"
 fi
 
+# ─── Разовый прогрев счётчиков (Этап 1) и pgvector-эмбеддингов (Этап 3–4) ───
+# Запускается только если таблицы ещё пусты (не тормозит повторные деплои).
+if compose exec -T backend python -c "
+from sqlalchemy import text
+from app.database import SessionLocal
+with SessionLocal() as db:
+    n = db.execute(text('SELECT count(*) FROM rec_item_stats')).scalar() or 0
+raise SystemExit(0 if n == 0 else 1)
+" 2>/dev/null; then
+  echo "rec_item_stats пуста — запускаю разовый backfill и прогрев Redis…"
+  compose exec -T backend python -m scripts.backfill_rec_stats || echo "WARNING: backfill_rec_stats failed" >&2
+fi
+
+if compose exec -T backend python -c "
+from sqlalchemy import text
+from app.database import SessionLocal
+with SessionLocal() as db:
+    n = db.execute(text('SELECT count(*) FROM track_embeddings')).scalar() or 0
+raise SystemExit(0 if n == 0 else 1)
+" 2>/dev/null; then
+  echo "track_embeddings пуста — включаю pgvector HNSW и заливаю Two-Tower векторы…"
+  compose exec -T backend python -m scripts.load_two_tower_embeddings || echo "WARNING: load_two_tower_embeddings failed" >&2
+fi
+
 echo "Deployment completed."

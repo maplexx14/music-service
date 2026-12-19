@@ -509,6 +509,27 @@ async def _slsk_harvest_loop() -> None:
 
 
 @app.on_event("startup")
+async def _start_rec_ensemble_and_flush() -> None:
+    """Singleton-загрузка моделей ансамбля + warmup на старте и фоновый сброс счётчиков в Postgres."""
+    from app.database import SessionLocal
+    from app.rec_ensemble import init_ensemble
+    from app.rec_stats import periodic_flush_loop
+    from app.two_tower import init_two_tower
+
+    await asyncio.to_thread(init_ensemble)
+    await asyncio.to_thread(init_two_tower)
+    app.state.rec_stats_flush_task = asyncio.create_task(periodic_flush_loop(SessionLocal))
+
+
+@app.on_event("shutdown")
+async def _stop_rec_stats_flush() -> None:
+    task = getattr(app.state, "rec_stats_flush_task", None)
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@app.on_event("startup")
 async def _warmup_ytdlp() -> None:
     # Первый резолв YouTube Music в свежем процессе платит cold-start за
     # импорт yt_dlp и загрузку реестра экстракторов/плагинов (~0.5-0.7с) —

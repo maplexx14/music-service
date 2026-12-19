@@ -69,6 +69,9 @@ SIGNAL_POLL = float(os.getenv("FLOW_WARMER_SIGNAL_POLL_SEC", "1"))
 # процессом: чистый Python держал бы GIL расчётов порций. 0 — выключено.
 RANKER_EVERY = int(os.getenv("FLOW_RANKER_TRAIN_SEC", str(24 * 60 * 60)))
 RANKER_FIRST_DELAY = int(os.getenv("FLOW_RANKER_FIRST_DELAY_SEC", "300"))
+# Регулярное переобучение Two-Tower + батч-обновление векторов в pgvector (раз в сутки; 0 — выкл.).
+TWO_TOWER_RETRAIN_EVERY = int(os.getenv("TWO_TOWER_RETRAIN_SEC", str(24 * 60 * 60)))
+TWO_TOWER_FIRST_DELAY = int(os.getenv("TWO_TOWER_FIRST_DELAY_SEC", "600"))
 # BLPOP короче socket_timeout клиента Redis (cache.py, 2 с), иначе пустая
 # очередь заканчивалась бы исключением таймаута сокета.
 _POP_TIMEOUT = 1
@@ -335,7 +338,36 @@ async def _ranker_loop() -> None:
         await asyncio.sleep(RANKER_EVERY)
 
 
+async def _two_tower_retrain_loop() -> None:
+    if TWO_TOWER_RETRAIN_EVERY <= 0:
+        return
+    from app.two_tower import init_two_tower
+
+    await asyncio.sleep(TWO_TOWER_FIRST_DELAY)
+    while True:
+        started = time.monotonic()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "scripts.train_two_tower", "--from-db", "--sync-pgvector",
+            )
+            code = await process.wait()
+            if code == 0:
+                await asyncio.to_thread(init_two_tower, None, force=True)
+            logger.info(
+                "flow-warmer: two-tower retrained code=%s %.0fs", code, time.monotonic() - started
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("flow-warmer: two-tower retrain failed", exc_info=True)
+        await asyncio.sleep(TWO_TOWER_RETRAIN_EVERY)
+
+
 async def _run() -> None:
+    from app.rec_ensemble import init_ensemble
+    from app.rec_stats import periodic_flush_loop
+    from app.two_tower import init_two_tower
+
+    await asyncio.to_thread(init_ensemble)
+    await asyncio.to_thread(init_two_tower)
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="flow-warmer")
     )
@@ -348,6 +380,8 @@ async def _run() -> None:
         _refresh_loop(),
         _signal_loop(),
         _ranker_loop(),
+        periodic_flush_loop(SessionLocal),
+        _two_tower_retrain_loop(),
     )
 
 

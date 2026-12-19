@@ -34,7 +34,7 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:15-alpine
+    image: pgvector/pgvector:pg15
     container_name: music_postgres
     restart: unless-stopped
     logging: *default-logging
@@ -143,6 +143,10 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      # ─── Рекомендательная система v2 (Shadow для всех + Active для founder) ───
+      REC_V2_MODE: ${REC_V2_MODE:-shadow}
+      REC_V2_ACTIVE_USERNAMES: ${REC_V2_ACTIVE_USERNAMES:-founder}
+      REC_V2_ACTIVE_USERS: ${REC_V2_ACTIVE_USERS:-1}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
       MINIO_ENDPOINT: minio:9000
       # Браузер за этим адресом НЕ ходит (всё проксируется через бэкенд), но
