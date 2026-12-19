@@ -1915,7 +1915,7 @@ def _compute_recommendations(
                 }
                 for track in batch_pool
             ]
-            ens_hour = float(hour if hour is not None else datetime.now(timezone.utc).hour)
+            ens_hour = float(ranking_now.hour)
             ens_res = ens.score_candidates_batch(
                 user_id=current_user.id,
                 candidates=batch_inputs,
