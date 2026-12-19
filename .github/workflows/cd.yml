@@ -55,4 +55,7 @@ jobs:
             # (см. .gitignore) и данные в томах на месте.
             git checkout -f -B main origin/main
             git reset --hard origin/main
+            # Убираем неотслеживаемые файлы миграций (иначе COPY . . в образ
+            # создаёт вторую голову и alembic upgrade head падает с Multiple head revisions).
+            git clean -fd -- backend/alembic/versions
             ./deploy.sh
