@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         setContentView(root)
+        UpdateCheckReceiver.schedule(applicationContext)
 
         PlayerHub.actionSink = { action, seekTime -> runMediaAction(action, seekTime) }
 
@@ -134,7 +135,11 @@ class MainActivity : ComponentActivity() {
             }
         })
 
-        if (savedInstanceState == null) {
+        val showUpdate = intent?.getBooleanExtra(UpdateNotifier.EXTRA_SHOW_UPDATE, false) == true
+        intent?.removeExtra(UpdateNotifier.EXTRA_SHOW_UPDATE)
+        if (showUpdate) {
+            webView.post { if (!isFinishing && !isDestroyed) updater.showUpdateNow() }
+        } else if (savedInstanceState == null) {
             suggestWebViewUpdate()
             webView.postDelayed({ if (!isFinishing && !isDestroyed) updater.checkOnStart() }, 4000L)
         }
@@ -175,6 +180,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.getBooleanExtra(UpdateNotifier.EXTRA_SHOW_UPDATE, false)) {
+            intent.removeExtra(UpdateNotifier.EXTRA_SHOW_UPDATE)
+            updater.showUpdateNow()
+            return
+        }
         urlFromIntent(intent)?.let { openInPage(it) }
     }
 

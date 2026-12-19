@@ -9,7 +9,6 @@ import android.os.Looper
 import android.util.Log
 import android.widget.ProgressBar
 import androidx.core.content.FileProvider
-import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -31,41 +30,34 @@ class Updater(private val activity: Activity) {
     private var waitingForPermission: File? = null
 
     fun checkOnStart() {
-        if (System.currentTimeMillis() - prefs.getLong(PREF_POSTPONED_AT, 0) < POSTPONE_MS) return
+        val postponed = System.currentTimeMillis() - prefs.getLong(PREF_POSTPONED_AT, 0) < POSTPONE_MS
+        checkVersion(showDialog = !postponed)
+    }
+
+    /** Нажали на системное уведомление о новой версии — сразу предлагаем обновление. */
+    fun showUpdateNow() {
+        checkVersion(showDialog = true)
+    }
+
+    private fun checkVersion(showDialog: Boolean) {
         executor.execute {
             val info = try {
-                fetchVersion()
+                fetchUpdateInfo(origin())
             } catch (e: Exception) {
                 Log.w(TAG, "version check failed", e)
                 null
             } ?: return@execute
-            if (info.versionCode <= BuildConfig.VERSION_CODE) return@execute
+            if (info.versionCode <= BuildConfig.VERSION_CODE) {
+                UpdateNotifier.cancel(activity)
+                return@execute
+            }
+            UpdateNotifier.notifyIfAvailable(activity, info)
+            if (!showDialog) return@execute
             main.post { if (!activity.isFinishing) offer(info) }
         }
     }
 
-    private class VersionInfo(val versionCode: Int, val versionName: String, val notes: String)
-
-    private fun fetchVersion(): VersionInfo? {
-        val url = URL("${origin()}/bolt-version.json?t=${System.currentTimeMillis()}")
-        val connection = url.openConnection() as HttpURLConnection
-        connection.connectTimeout = 10_000
-        connection.readTimeout = 10_000
-        connection.useCaches = false
-        try {
-            if (connection.responseCode != 200) return null
-            val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            return VersionInfo(
-                versionCode = json.optInt("versionCode", 0),
-                versionName = json.optString("versionName"),
-                notes = json.optString("notes"),
-            )
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private fun offer(info: VersionInfo) {
+    private fun offer(info: UpdateInfo) {
         val message = buildString {
             append("Доступна версия ${info.versionName}, у вас ${BuildConfig.VERSION_NAME}.")
             if (info.notes.isNotBlank()) append("\n\n").append(info.notes)
@@ -73,14 +65,15 @@ class Updater(private val activity: Activity) {
         AlertDialog.Builder(activity)
             .setTitle("Обновление bolt")
             .setMessage(message)
-            .setPositiveButton("Обновить") { _, _ -> download() }
+            .setPositiveButton("Обновить") { _, _ -> download(info) }
             .setNegativeButton("Позже") { _, _ ->
                 prefs.edit().putLong(PREF_POSTPONED_AT, System.currentTimeMillis()).apply()
             }
             .show()
     }
 
-    private fun download() {
+    private fun download(info: UpdateInfo) {
+        UpdateNotifier.cancel(activity)
         val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             isIndeterminate = true
             max = 100
@@ -94,7 +87,7 @@ class Updater(private val activity: Activity) {
             .show()
         executor.execute {
             val file = try {
-                fetchApk { percent ->
+                fetchApk(info.versionCode) { percent ->
                     main.post {
                         bar.isIndeterminate = false
                         bar.progress = percent
@@ -107,20 +100,29 @@ class Updater(private val activity: Activity) {
             main.post {
                 dialog.dismiss()
                 if (activity.isFinishing) return@post
-                when {
-                    file == null -> fail("Не удалось скачать обновление. Проверьте интернет и попробуйте ещё раз.")
-                    // Версию на сайте подняли, а APK ещё старый — не гоняем по кругу.
-                    archiveVersion(file) <= BuildConfig.VERSION_CODE -> fail("У вас уже последняя версия.")
-                    else -> install(file)
+                if (file == null) {
+                    fail("Не удалось скачать обновление. Проверьте интернет и попробуйте ещё раз.")
+                    return@post
+                }
+                val downloadedVersion = archiveVersion(file)
+                when (classifyUpdateFile(downloadedVersion, info.versionCode, BuildConfig.VERSION_CODE)) {
+                    UpdateFileState.INVALID ->
+                        fail("Скачанный APK повреждён или не подходит для обновления. Попробуйте ещё раз.")
+                    UpdateFileState.STALE -> {
+                        Log.w(TAG, "downloaded APK version $downloadedVersion is older than advertised ${info.versionCode}")
+                        fail("На сервере пока опубликован старый APK. Попробуйте обновить позже.")
+                    }
+                    UpdateFileState.ALREADY_INSTALLED -> fail("У вас уже последняя версия.")
+                    UpdateFileState.READY -> install(file)
                 }
             }
         }
     }
 
-    private fun fetchApk(onProgress: (Int) -> Unit): File {
+    private fun fetchApk(versionCode: Int, onProgress: (Int) -> Unit): File {
         val dir = File(activity.cacheDir, "update").apply { mkdirs() }
         val target = File(dir, "bolt.apk")
-        val connection = URL("${origin()}/bolt.apk").openConnection() as HttpURLConnection
+        val connection = URL("${origin()}/bolt.apk?v=$versionCode").openConnection() as HttpURLConnection
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         connection.useCaches = false
@@ -154,9 +156,9 @@ class Updater(private val activity: Activity) {
     }
 
     @Suppress("DEPRECATION")
-    private fun archiveVersion(file: File): Long {
-        val info = activity.packageManager.getPackageArchiveInfo(file.path, 0) ?: return -1
-        if (info.packageName != activity.packageName) return -1
+    private fun archiveVersion(file: File): Long? {
+        val info = activity.packageManager.getPackageArchiveInfo(file.path, 0) ?: return null
+        if (info.packageName != activity.packageName) return null
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
     }
 
@@ -207,3 +209,18 @@ class Updater(private val activity: Activity) {
         private const val POSTPONE_MS = 24 * 60 * 60 * 1000L
     }
 }
+
+internal enum class UpdateFileState {
+    INVALID,
+    STALE,
+    ALREADY_INSTALLED,
+    READY,
+}
+
+internal fun classifyUpdateFile(downloadedVersion: Long?, advertisedVersion: Int, installedVersion: Int): UpdateFileState =
+    when {
+        downloadedVersion == null -> UpdateFileState.INVALID
+        downloadedVersion < advertisedVersion -> UpdateFileState.STALE
+        downloadedVersion <= installedVersion -> UpdateFileState.ALREADY_INSTALLED
+        else -> UpdateFileState.READY
+    }

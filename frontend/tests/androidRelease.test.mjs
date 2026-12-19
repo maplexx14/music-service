@@ -9,6 +9,7 @@ import {
   parseAndroidRelease,
   shouldShowAndroidRelease,
 } from '../src/services/androidRelease.js'
+import { readApkManifestVersion } from './helpers/apkManifest.mjs'
 
 const android = 'Mozilla/5.0 (Linux; Android 15; vivo) AppleWebKit/537.36 Chrome/130.0 Mobile Safari/537.36'
 const release = { versionCode: 6, versionName: '1.5', notes: 'Исправлено переключение треков.' }
@@ -68,6 +69,18 @@ test('published manifest supplies the release shown on the site', async () => {
   assert.ok(parsed)
   assert.equal(parsed.versionCode, published.versionCode)
   assert.equal(parsed.versionName, published.versionName)
+})
+
+test('published APK version matches the release manifest', async () => {
+  const [publishedJson, apk] = await Promise.all([
+    readFile(new URL('../public/bolt-version.json', import.meta.url), 'utf8'),
+    readFile(new URL('../public/bolt.apk', import.meta.url)),
+  ])
+  const published = parseAndroidRelease(JSON.parse(publishedJson))
+  assert.deepEqual(readApkManifestVersion(apk), {
+    versionCode: published.versionCode,
+    versionName: published.versionName,
+  })
 })
 
 test('download uses a version query and keeps the stable native updater URL', () => {

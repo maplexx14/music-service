@@ -1,6 +1,10 @@
 <resources>
     <string name="app_name">bolt</string>
     <string name="channel_playback">Воспроизведение</string>
+    <string name="channel_updates">Обновления</string>
+    <string name="channel_updates_description">Уведомления о новых версиях приложения</string>
+    <string name="update_notification_title">Вышла новая версия bolt</string>
+    <string name="update_notification_text">Доступна версия %1$s. Нажмите, чтобы обновить.</string>
     <string name="playback_previous">Предыдущая композиция</string>
     <string name="playback_next">Следующая композиция</string>
     <string name="playback_play">Воспроизвести</string>
