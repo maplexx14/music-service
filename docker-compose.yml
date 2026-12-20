@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   postgres:
-    image: pgvector/pgvector:pg15
+    image: postgres:15-alpine
     container_name: music_postgres
     # Без restart-политики стек не поднимается после перезагрузки хоста или
     # рестарта Docker Desktop: однажды всё легло на трое суток (backend/nginx/

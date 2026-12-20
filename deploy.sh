@@ -114,25 +114,18 @@ fi
 compose up -d --remove-orphans
 compose ps
 
-# ─── Починка collation-индексов при переезде Postgres (alpine musl -> debian glibc) ───
-# Образ pgvector/pgvector:pg15 собран на Debian (glibc), тогда как прежний
-# postgres:15-alpine — на Alpine (musl). Из-за смены collation текстовые B-tree
-# индексы (users.username, users.email и др.) перестают находить строки, пока
-# не выполнен REINDEX DATABASE + REFRESH COLLATION VERSION (разовая операция).
-coll_mismatch="$(compose exec -T postgres sh -c '
-  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "
-    SELECT (datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid))::text
-    FROM pg_database WHERE datname = current_database();
-  "
-' 2>/dev/null | tr -d '[:space:]' || true)"
-if [[ "$coll_mismatch" == "t" ]]; then
-  echo "postgres: расхождение collation (musl -> glibc) — выполняю REINDEX DATABASE…"
-  compose exec -T postgres sh -c '
-    psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "REINDEX DATABASE \"$POSTGRES_DB\";"
-    psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "ALTER DATABASE \"$POSTGRES_DB\" REFRESH COLLATION VERSION;"
-  '
-  echo "postgres: REINDEX DATABASE и REFRESH COLLATION VERSION завершены"
-fi
+# ─── Ждём готовности Postgres после возможного пересоздания и чиним индексы users ───
+for _ in $(seq 1 30); do
+  if compose exec -T postgres sh -c 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+echo "postgres: пересобираю индексы таблицы users (REINDEX TABLE users)…"
+compose exec -T postgres sh -c '
+  psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "REINDEX TABLE users;"
+'
+echo "postgres: REINDEX TABLE users выполнен"
 
 # ─────────────────── проверка, что деплой действительно живой ───────────────────
 # `up -d` возвращается сразу после запуска контейнеров: бэкенд в этот момент
