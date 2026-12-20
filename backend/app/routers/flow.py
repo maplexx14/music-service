@@ -115,7 +115,12 @@ from app.diversity import (
     weighted_order,
 )
 from app.rec_ensemble import get_ensemble
-from app.rec_rollout import rec_v2_assignment_for_user
+from app.rec_rollout import (
+    PIPELINE_VERSION,
+    RANKER_VERSION,
+    RETRIEVER_VERSION,
+    rec_v2_assignment_for_user,
+)
 from app.rec_stats import record_impression_session
 from app.two_tower import get_two_tower
 from app.recommendation_scoring import (
@@ -5527,6 +5532,9 @@ async def _compute_flow(
                     v2_meta["tt_score"] = round(tt_score_by_identity[identity], 4)
                 fdict["rec_v2_mode"] = rec_v2_mode
                 fdict["rec_v2_bucket"] = rec_v2_bucket
+                fdict["rec_pipeline"] = PIPELINE_VERSION
+                fdict["retriever"] = RETRIEVER_VERSION
+                fdict["ranker"] = RANKER_VERSION
                 if rec_v2_mode == "active":
                     fdict.update(v2_meta)
                 else:

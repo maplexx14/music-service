@@ -71,7 +71,7 @@ def main() -> None:
     with SessionLocal() as db:
         rows = db.execute(sql, {"days": max(1, int(args.days))}).all()
 
-    print(f"=== REC V2 A/B REPORT (last {args.days} days) ===")
+    print(f"=== THUNDER (THUN thun-v3 + DER der-v1) A/B REPORT (last {args.days} days) ===")
     header = (
         f"{'bucket':14} {'users':>5} {'impr':>7} {'inter':>6} "
         f"{'compl%':>7} {'skip%':>7} {'fskip%':>7} {'like%':>7} {'novel%':>7} {'artists':>7}"
