@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Optional, Sequence
@@ -36,6 +39,30 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 TWO_TOWER_THREADS = max(1, int(os.getenv("TWO_TOWER_THREADS", "2")))
+_TOKEN_CLEAN = re.compile(r"[^\w\s]+", re.UNICODE)
+
+
+def _text_hash_vec(text: str, dim: int = 512) -> np.ndarray:
+    """Signed feature hashing char 3..5-грамм (идентично train_two_tower_v3.py)."""
+    cleaned = _TOKEN_CLEAN.sub(" ", (text or "").lower()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    vec = np.zeros(dim, dtype=np.float32)
+    if not cleaned:
+        return vec
+    padded = f" {cleaned} "
+    length = len(padded)
+    for n in (3, 4, 5):
+        if length < n:
+            continue
+        for i in range(length - n + 1):
+            gram = padded[i : i + n]
+            h = hashlib.blake2b(gram.encode("utf-8", "ignore"), digest_size=4).digest()
+            val = int.from_bytes(h, "little")
+            vec[val % dim] += 1.0 if ((val >> 31) & 1) == 0 else -1.0
+    norm = float(np.linalg.norm(vec))
+    if norm > 1e-6:
+        vec /= norm
+    return vec
 
 
 def _is_pgvector_column(db: Session) -> bool:
@@ -127,6 +154,10 @@ class TwoTowerService:
         self.threads = max(1, int(threads))
         self.emb_dim: int = 64
         self.audio_dim: int = 0
+        self.text_dim: int = 0
+        self.text_hash_dim: int = 512
+        self._text_mean: Optional[np.ndarray] = None
+        self._text_proj: Optional[np.ndarray] = None
         self.dynamic_window: int = 15
         self.dynamic_decay: float = 0.88
         self.user_map: dict[str, int] = {}
@@ -134,6 +165,13 @@ class TwoTowerService:
         self.genre_map: dict[str, int] = {}
         self.dur_mean: float = 180.0
         self.dur_std: float = 60.0
+        self.play_mean: float = 0.0
+        self.play_std: float = 1.0
+        self.listener_mean: float = 0.0
+        self.listener_std: float = 1.0
+        self._item_uses_audio: bool = False
+        self._item_uses_num_feats: bool = False
+        self._item_uses_text: bool = False
         self.user_sess: Any = None
         self.item_sess: Any = None
         self.ready: bool = False
@@ -168,6 +206,8 @@ class TwoTowerService:
             meta = json.loads(m_path.read_text(encoding="utf-8"))
             self.emb_dim = int(meta.get("emb_dim", 64))
             self.audio_dim = int(meta.get("audio_dim", 0))
+            self.text_dim = int(meta.get("text_dim", 0))
+            self.text_hash_dim = int(meta.get("text_hash_dim", 512))
             self.dynamic_window = int(meta.get("dynamic_window", 15))
             self.dynamic_decay = float(meta.get("dynamic_decay", 0.88))
             self.user_map = {str(k): int(v) for k, v in (meta.get("user_map") or {}).items()}
@@ -176,6 +216,21 @@ class TwoTowerService:
             ds = meta.get("dur_scaler") or {}
             self.dur_mean = float(ds.get("mean", 180.0))
             self.dur_std = max(1e-3, float(ds.get("std", 60.0)))
+            ps = meta.get("play_scaler") or {}
+            self.play_mean = float(ps.get("mean", 0.0))
+            self.play_std = max(1e-3, float(ps.get("std", 1.0)))
+            ls = meta.get("listener_scaler") or {}
+            self.listener_mean = float(ls.get("mean", 0.0))
+            self.listener_std = max(1e-3, float(ls.get("std", 1.0)))
+
+            tp_path = self.models_dir / "two_tower_text_proj.npz"
+            if tp_path.is_file():
+                tp = np.load(str(tp_path))
+                self._text_mean = np.asarray(tp["text_mean"], dtype=np.float32)
+                self._text_proj = np.asarray(tp["text_proj"], dtype=np.float32)
+            else:
+                self._text_mean = None
+                self._text_proj = None
 
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = self.threads
@@ -185,19 +240,27 @@ class TwoTowerService:
             self.user_sess = ort.InferenceSession(str(u_path), sess_options=opts, providers=["CPUExecutionProvider"])
             self.item_sess = ort.InferenceSession(str(i_path), sess_options=opts, providers=["CPUExecutionProvider"])
 
-            # Холостой прогон обеих башен
+            # Холостой прогон обеих башен (совместимость v2 и v3)
             self.user_sess.run(None, {"user_idx": np.array([0], dtype=np.int64)})
             item_input_names = {inp.name for inp in self.item_sess.get_inputs()}
             self._item_uses_audio = "audio_emb" in item_input_names
-            warmup_item_feed = {
+            self._item_uses_num_feats = "num_feats" in item_input_names
+            self._item_uses_text = "text_emb" in item_input_names
+            warmup_item_feed: dict[str, np.ndarray] = {
                 "item_idx": np.array([0], dtype=np.int64),
                 "artist_idx": np.array([0], dtype=np.int64),
                 "genre_idx": np.array([0], dtype=np.int64),
-                "duration_scaled": np.array([[0.0]], dtype=np.float32),
             }
+            if self._item_uses_num_feats:
+                warmup_item_feed["num_feats"] = np.zeros((1, 4), dtype=np.float32)
+            else:
+                warmup_item_feed["duration_scaled"] = np.array([[0.0]], dtype=np.float32)
             if self._item_uses_audio:
                 adim = self.audio_dim or 16
                 warmup_item_feed["audio_emb"] = np.zeros((1, adim), dtype=np.float32)
+            if self._item_uses_text:
+                tdim = self.text_dim or 32
+                warmup_item_feed["text_emb"] = np.zeros((1, tdim), dtype=np.float32)
             self.item_sess.run(None, warmup_item_feed)
 
             self.ready = True
@@ -284,36 +347,61 @@ class TwoTowerService:
             return (blended / max(norm, 1e-6)).astype(np.float32)
         return dyn_vec if dyn_vec is not None else static_vec
 
+    def _encode_text_emb(self, artist: Optional[str], title: Optional[str], album: Optional[str]) -> np.ndarray:
+        tdim = self.text_dim or 32
+        if self._text_mean is None or self._text_proj is None:
+            return np.zeros((1, tdim), dtype=np.float32)
+        h = _text_hash_vec(f"{artist or ''} {title or ''} {album or ''}", dim=self.text_hash_dim).reshape(1, -1)
+        proj = (h - self._text_mean) @ self._text_proj
+        norm = float(np.linalg.norm(proj))
+        if norm > 1e-6:
+            proj /= norm
+        return proj.astype(np.float32)
+
     def encode_item(
         self,
         *,
         artist: Optional[str],
+        title: Optional[str] = None,
+        album: Optional[str] = None,
         genre: Optional[str] = None,
         duration: Optional[float] = None,
+        play_count: Optional[float] = 0.0,
+        listener_count: Optional[float] = 0.0,
         item_idx: int = 0,
         acoustic_features: Any = None,
         audio_emb: Optional[np.ndarray] = None,
     ) -> Optional[np.ndarray]:
-        """Кодирует новый трек (``item_idx=0``, ``artist``, ``genre``, ``duration``, ``audio_emb``) через ``two_tower_item.onnx``."""
+        """Кодирует новый трек через ``two_tower_item.onnx`` (поддерживает сигнатуры v2 и v3)."""
         if not self.ready:
             return None
         a_idx = self.artist_map.get(canonical_artist_key(artist), 0)
         g_idx = self.genre_map.get(canonical_genre_key(genre), 0)
         d_scaled = self._scale_duration(duration)
-        feed = {
+        feed: dict[str, np.ndarray] = {
             "item_idx": np.array([int(item_idx)], dtype=np.int64),
             "artist_idx": np.array([a_idx], dtype=np.int64),
             "genre_idx": np.array([g_idx], dtype=np.int64),
-            "duration_scaled": np.array([[d_scaled]], dtype=np.float32),
         }
-        if getattr(self, "_item_uses_audio", False):
+        avec: Optional[np.ndarray] = None
+        if self._item_uses_audio or self._item_uses_num_feats:
             adim = self.audio_dim or 16
             if audio_emb is not None:
                 avec = np.asarray(audio_emb, dtype=np.float32).reshape(1, adim)
             else:
                 from scripts.extract_audio_embeddings import acoustic_features_to_vec16
                 avec = acoustic_features_to_vec16(acoustic_features, duration=float(duration or 0.0)).reshape(1, adim)
+        if self._item_uses_num_feats:
+            has_audio = 1.0 if (avec is not None and float(np.linalg.norm(avec)) > 1e-6) else 0.0
+            lp = (math.log1p(max(0.0, float(play_count or 0.0))) - self.play_mean) / self.play_std
+            ll = (math.log1p(max(0.0, float(listener_count or 0.0))) - self.listener_mean) / self.listener_std
+            feed["num_feats"] = np.array([[d_scaled, lp, ll, has_audio]], dtype=np.float32)
+        else:
+            feed["duration_scaled"] = np.array([[d_scaled]], dtype=np.float32)
+        if self._item_uses_audio and avec is not None:
             feed["audio_emb"] = avec
+        if self._item_uses_text:
+            feed["text_emb"] = self._encode_text_emb(artist, title, album)
         out = self.item_sess.run(None, feed)[0]
         return np.asarray(out[0], dtype=np.float32)
 
@@ -553,8 +641,12 @@ def upsert_track_embedding(
         return False
     vec = svc.encode_item(
         artist=getattr(track, "artist", None),
+        title=getattr(track, "title", None),
+        album=getattr(track, "album", None),
         genre=getattr(track, "genre", None),
         duration=getattr(track, "duration", 0),
+        play_count=getattr(track, "play_count", 0),
+        listener_count=getattr(track, "unique_listener_count", 0),
         item_idx=0,
         acoustic_features=getattr(track, "acoustic_features", None),
     )

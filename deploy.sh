@@ -254,13 +254,21 @@ raise SystemExit(0 if n == 0 else 1)
 fi
 
 if ! compose exec -T backend python -c "
+import json
+from pathlib import Path
 from sqlalchemy import text
+from app.cache import redis_client
 from app.database import SessionLocal
+meta = json.loads(Path('/app/models/two_tower_meta.json').read_text(encoding='utf-8'))
+target_ver = str(meta.get('version') or '')
+cur_ver = redis_client.get('rec:tt:version')
+if isinstance(cur_ver, bytes):
+    cur_ver = cur_ver.decode('utf-8', 'ignore')
 with SessionLocal() as db:
     n = db.execute(text('SELECT count(*) FROM track_embeddings')).scalar() or 0
-raise SystemExit(0 if n > 0 else 1)
+raise SystemExit(0 if (n > 0 and cur_ver == target_ver) else 1)
 " 2>/dev/null; then
-  echo "track_embeddings пуста или несовместима (после смены образа Postgres) — пересоздаю и заливаю Two-Tower векторы…"
+  echo "track_embeddings устарела, пуста или несовместима — пересоздаю и заливаю Two-Tower векторы…"
   compose exec -T postgres sh -c '
     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "
       DROP TABLE IF EXISTS track_embeddings;
@@ -271,7 +279,13 @@ raise SystemExit(0 if n > 0 else 1)
       );
     "
   ' || echo "WARNING: recreate track_embeddings failed" >&2
-  compose exec -T backend python -m scripts.load_two_tower_embeddings || echo "WARNING: load_two_tower_embeddings failed" >&2
+  compose exec -T backend python -m scripts.load_two_tower_embeddings && compose exec -T backend python -c "
+import json
+from pathlib import Path
+from app.cache import redis_client
+meta = json.loads(Path('/app/models/two_tower_meta.json').read_text(encoding='utf-8'))
+redis_client.set('rec:tt:version', str(meta.get('version') or ''))
+" || echo "WARNING: load_two_tower_embeddings failed" >&2
 fi
 
 echo "Deployment completed."
