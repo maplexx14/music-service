@@ -21,24 +21,31 @@ def main() -> None:
             SELECT
                 ri.id,
                 ri.user_id,
+                ri.request_id,
+                coalesce(ri.track_id::text, ri.source || ':' || ri.external_id) AS item_key,
                 ri.shown_at,
                 coalesce(ri.features->>'rec_v2_bucket', ri.features->>'rec_v2_mode', 'legacy') AS bucket,
                 split_part(coalesce(ri.features->>'track_key', ''), '|', 1) AS artist_key,
-                (coalesce(ri.features->>'novel', 'false') = 'true') AS is_novel
+                (coalesce(ri.features->>'novel', 'false') = 'true') AS is_novel,
+                o.target AS outcome_target
             FROM recommendation_impressions ri
+            LEFT JOIN recommendation_impression_outcomes o ON o.impression_id = ri.id
             WHERE ri.shown_at >= now() - make_interval(days => :days)
         ),
         ev AS (
             SELECT
-                re.impression_id,
-                bool_or(re.event_type IN ('play', 'complete', 'like', 'skip')) AS has_event,
-                bool_or(re.event_type = 'complete' OR (re.played_sec IS NOT NULL AND re.duration_sec > 0 AND re.played_sec >= 0.7 * re.duration_sec)) AS is_complete,
-                bool_or(re.event_type = 'skip' AND coalesce(re.played_sec, 0) < 15) AS is_fast_skip,
-                bool_or(re.event_type = 'like') AS is_like,
-                max(coalesce(re.played_sec, 0)) AS played_sec
+                re.user_id,
+                re.request_id,
+                coalesce(re.track_id::text, re.source || ':' || re.external_id) AS item_key,
+                bool_or(re.event_type IN ('play', 'listen', 'skip', 'dislike', 'like')) AS has_event,
+                bool_or(re.event_type = 'listen' AND coalesce(re.value, 0) >= 0.7) AS is_complete,
+                bool_or(re.event_type IN ('skip', 'dislike')) AS is_skip,
+                bool_or(re.event_type = 'skip' AND coalesce(re.value, 0) < 0.15) AS is_fast_skip,
+                bool_or(re.event_type = 'like') AS is_like
             FROM recommendation_events re
-            WHERE re.impression_id IS NOT NULL
-            GROUP BY re.impression_id
+            WHERE re.occurred_at >= now() - make_interval(days => :days)
+              AND re.request_id IS NOT NULL
+            GROUP BY 1, 2, 3
         )
         SELECT
             imp.bucket,
@@ -46,12 +53,16 @@ def main() -> None:
             count(*) AS impressions,
             count(*) FILTER (WHERE ev.has_event) AS interacted,
             round(100.0 * count(*) FILTER (WHERE ev.is_complete) / NULLIF(count(*) FILTER (WHERE ev.has_event), 0), 2) AS complete_pct,
+            round(100.0 * count(*) FILTER (WHERE ev.is_skip) / NULLIF(count(*) FILTER (WHERE ev.has_event), 0), 2) AS skip_pct,
             round(100.0 * count(*) FILTER (WHERE ev.is_fast_skip) / NULLIF(count(*) FILTER (WHERE ev.has_event), 0), 2) AS fast_skip_pct,
             round(100.0 * count(*) FILTER (WHERE ev.is_like) / NULLIF(count(*) FILTER (WHERE ev.has_event), 0), 2) AS like_pct,
             round(100.0 * count(*) FILTER (WHERE imp.is_novel) / NULLIF(count(*), 0), 2) AS novel_pct,
-            round(sum(coalesce(ev.played_sec, 0)) / NULLIF(count(DISTINCT imp.user_id), 0) / 60.0, 1) AS min_per_user
+            count(DISTINCT imp.artist_key) AS uniq_artists
         FROM imp
-        LEFT JOIN ev ON ev.impression_id = imp.id
+        LEFT JOIN ev
+          ON ev.user_id = imp.user_id
+         AND ev.request_id = imp.request_id
+         AND ev.item_key = imp.item_key
         GROUP BY imp.bucket
         ORDER BY imp.bucket;
         """
@@ -63,7 +74,7 @@ def main() -> None:
     print(f"=== REC V2 A/B REPORT (last {args.days} days) ===")
     header = (
         f"{'bucket':14} {'users':>5} {'impr':>7} {'inter':>6} "
-        f"{'compl%':>7} {'fskip%':>7} {'like%':>7} {'novel%':>7} {'min/u':>7}"
+        f"{'compl%':>7} {'skip%':>7} {'fskip%':>7} {'like%':>7} {'novel%':>7} {'artists':>7}"
     )
     print(header)
     print("-" * len(header))
@@ -71,8 +82,8 @@ def main() -> None:
         print(
             f"{str(r.bucket):14} {int(r.users or 0):5d} {int(r.impressions or 0):7d} "
             f"{int(r.interacted or 0):6d} {str(r.complete_pct or '-'):>7} "
-            f"{str(r.fast_skip_pct or '-'):>7} {str(r.like_pct or '-'):>7} "
-            f"{str(r.novel_pct or '-'):>7} {str(r.min_per_user or '-'):>7}"
+            f"{str(r.skip_pct or '-'):>7} {str(r.fast_skip_pct or '-'):>7} "
+            f"{str(r.like_pct or '-'):>7} {str(r.novel_pct or '-'):>7} {int(r.uniq_artists or 0):7d}"
         )
 
 
