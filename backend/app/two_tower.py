@@ -141,6 +141,84 @@ def parse_pgvector(raw: Any) -> Optional[np.ndarray]:
         return None
 
 
+def _cluster_interest_vectors(
+    vecs: np.ndarray,
+    weights: np.ndarray,
+    *,
+    max_clusters: int = 3,
+    merge_cos: float = 0.72,
+    iters: int = 4,
+) -> list[tuple[np.ndarray, float]]:
+    """Разбивает недавние позитивные треки пользователя на 1..``max_clusters`` кластеров вкуса.
+
+    Использует взвешенный сферический k-means с farthest-first инициализацией:
+    - Первый центр — самый свежий позитивный трек (текущий контекст сессии).
+    - Новый кластер добавляется только если есть трек с косинусной близостью
+      ``< merge_cos`` ко всем уже выбранным центрам (например, классика vs рок).
+    - Возвращает список ``[(unit_centroid, weight_share), ...]`` по убыванию веса.
+    """
+    n = int(vecs.shape[0])
+    if n == 0:
+        return []
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    unit = vecs / np.maximum(norms, 1e-6)
+    w = np.asarray(weights, dtype=np.float32).reshape(-1)
+    total_w = float(w.sum()) or 1.0
+
+    k_max = max(1, min(int(max_clusters), n))
+    if k_max == 1 or n == 1:
+        avg = (unit * w[:, None]).sum(axis=0)
+        norm = float(np.linalg.norm(avg))
+        if norm <= 1e-6:
+            return []
+        return [((avg / norm).astype(np.float32), 1.0)]
+
+    # Farthest-first выбор центров (детерминированный)
+    centers = [unit[0].copy()]
+    for _ in range(1, k_max):
+        c_mat = np.vstack(centers)
+        max_sim = (unit @ c_mat.T).max(axis=1)
+        far_idx = int(np.argmin(max_sim))
+        if float(max_sim[far_idx]) >= merge_cos:
+            break
+        centers.append(unit[far_idx].copy())
+
+    if len(centers) == 1:
+        avg = (unit * w[:, None]).sum(axis=0)
+        norm = float(np.linalg.norm(avg))
+        if norm <= 1e-6:
+            return []
+        return [((avg / norm).astype(np.float32), 1.0)]
+
+    c_mat = np.vstack(centers)
+    assign = np.zeros(n, dtype=np.int64)
+    for _ in range(iters):
+        assign = np.argmax(unit @ c_mat.T, axis=1)
+        new_centers = []
+        for ci in range(c_mat.shape[0]):
+            mask = assign == ci
+            if not np.any(mask):
+                continue
+            avg = (unit[mask] * w[mask, None]).sum(axis=0)
+            norm = float(np.linalg.norm(avg))
+            if norm > 1e-6:
+                new_centers.append((avg / norm).astype(np.float32))
+        if not new_centers:
+            break
+        c_mat = np.vstack(new_centers)
+
+    assign = np.argmax(unit @ c_mat.T, axis=1)
+    out: list[tuple[np.ndarray, float]] = []
+    for ci in range(c_mat.shape[0]):
+        mask = assign == ci
+        if not np.any(mask):
+            continue
+        cw = float(w[mask].sum()) / total_w
+        out.append((c_mat[ci].astype(np.float32), cw))
+    out.sort(key=lambda pair: pair[1], reverse=True)
+    return out
+
+
 class TwoTowerService:
     """Потокобезопасный Singleton для UserTower и ItemTower (ONNX Runtime)."""
 
@@ -295,18 +373,20 @@ class TwoTowerService:
         out = self.user_sess.run(None, {"user_idx": np.array([uidx], dtype=np.int64)})[0]
         return np.asarray(out[0], dtype=np.float32)
 
-    def encode_user_dynamic(
+    def encode_user_multi_interest(
         self,
         db: Session,
         user_id: str,
         *,
         redis_client=None,
         dynamic_weight: float = 0.70,
-    ) -> Optional[np.ndarray]:
-        """Динамический UserTower (Этап 4): экспоненциально взвешенное среднее векторов
-        последних 15–20 лайкнутых/дослушанных треков + мягкий бленд со статичным вектором.
+        max_clusters: int = 3,
+    ) -> list[tuple[np.ndarray, float]]:
+        """Multi-Interest UserTower: 1..``max_clusters`` векторов интересов пользователя.
 
-        Мгновенно реагирует на каждое действие в сессии и работает даже для холодных юзеров.
+        Не усредняет полярные жанры (например, классику и рок) в один «средний» вектор:
+        выделяет отдельные кластеры из последних позитивов и мягко подмешивает
+        статичный вектор с учётом ``dynamic_weight`` (ползунок «Опора на недавнее»).
         """
         from app.rec_stats import get_recent_positive_items
 
@@ -314,7 +394,7 @@ class TwoTowerService:
         recent_keys = get_recent_positive_items(
             user_id, limit=self.dynamic_window, client=redis_client
         )
-        dyn_vec: Optional[np.ndarray] = None
+        clusters: list[tuple[np.ndarray, float]] = []
         if recent_keys:
             rows = db.execute(
                 select(track_embeddings.c.item_key, track_embeddings.c.emb).where(
@@ -336,18 +416,47 @@ class TwoTowerService:
                     weights.append(w)
                     w *= self.dynamic_decay
             if vecs:
-                w_arr = np.asarray(weights, dtype=np.float32)[:, None]
-                avg = (np.vstack(vecs) * w_arr).sum(axis=0)
-                norm = float(np.linalg.norm(avg))
-                if norm > 1e-6:
-                    dyn_vec = (avg / norm).astype(np.float32)
+                clusters = _cluster_interest_vectors(
+                    np.vstack(vecs),
+                    np.asarray(weights, dtype=np.float32),
+                    max_clusters=max_clusters,
+                )
 
-        if dyn_vec is not None and static_vec is not None:
-            w_dyn = min(1.0, max(0.0, float(dynamic_weight)))
-            blended = w_dyn * dyn_vec + (1.0 - w_dyn) * static_vec
-            norm = float(np.linalg.norm(blended))
-            return (blended / max(norm, 1e-6)).astype(np.float32)
-        return dyn_vec if dyn_vec is not None else static_vec
+        if clusters and static_vec is not None:
+            # Чем выше dynamic_weight (ползунок «Опора на недавнее»), тем чётче разделены кластеры;
+            # при низком recent сильнее подмешиваем глобальный статичный профиль.
+            alpha = min(1.0, max(0.35, float(dynamic_weight)))
+            blended_clusters: list[tuple[np.ndarray, float]] = []
+            for c_vec, cw in clusters:
+                b = alpha * c_vec + (1.0 - alpha) * static_vec
+                norm = float(np.linalg.norm(b))
+                if norm > 1e-6:
+                    blended_clusters.append(((b / norm).astype(np.float32), cw))
+            if blended_clusters:
+                return blended_clusters
+        if clusters:
+            return clusters
+        if static_vec is not None:
+            return [(static_vec, 1.0)]
+        return []
+
+    def encode_user_dynamic(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        redis_client=None,
+        dynamic_weight: float = 0.70,
+    ) -> Optional[np.ndarray]:
+        """Динамический UserTower (Этап 4): одиночный вектор (основной кластер / бленд)."""
+        interests = self.encode_user_multi_interest(
+            db,
+            user_id,
+            redis_client=redis_client,
+            dynamic_weight=dynamic_weight,
+            max_clusters=1,
+        )
+        return interests[0][0] if interests else None
 
     def _encode_text_emb(self, artist: Optional[str], title: Optional[str], album: Optional[str]) -> np.ndarray:
         tdim = self.text_dim or 32
@@ -415,15 +524,22 @@ class TwoTowerService:
         *,
         redis_client=None,
         dynamic_weight: float = 0.70,
+        max_clusters: int = 3,
     ) -> dict[str, float]:
-        """Считает косинусную близость ``tt_score`` (38-й признак ансамбля) для списка item_key."""
+        """Считает косинусную близость ``tt_score`` (38-й признак ансамбля) как максимум по кластерам интересов."""
         if not self.ready or not item_keys:
             return {}
-        u_vec = self.encode_user_dynamic(
-            db, user_id, redis_client=redis_client, dynamic_weight=dynamic_weight
+        interests = self.encode_user_multi_interest(
+            db,
+            user_id,
+            redis_client=redis_client,
+            dynamic_weight=dynamic_weight,
+            max_clusters=max_clusters,
         )
-        if u_vec is None:
+        if not interests:
             return {}
+        u_mat = np.vstack([v for v, _w in interests])  # (K, D)
+        emb_dim = int(u_mat.shape[1])
         unique_keys = list(dict.fromkeys(k for k in item_keys if k and k != "unknown"))
         if not unique_keys:
             return {}
@@ -435,8 +551,8 @@ class TwoTowerService:
         out: dict[str, float] = {}
         for ik, raw in rows:
             arr = parse_pgvector(raw)
-            if arr is not None and arr.shape == u_vec.shape:
-                out[str(ik)] = float(np.dot(u_vec, arr))
+            if arr is not None and arr.shape == (emb_dim,):
+                out[str(ik)] = float(np.max(u_mat @ arr))
         return out
 
     def retrieve_top_k_keys(
@@ -446,29 +562,45 @@ class TwoTowerService:
         *,
         limit: int = 100,
         dynamic_weight: float = 0.70,
+        max_clusters: int = 3,
     ) -> list[tuple[str, float]]:
-        """Возвращает топ-``limit`` ``(item_key, cosine_sim)`` из ``track_embeddings``."""
-        u_vec = self.encode_user_dynamic(db, user_id, dynamic_weight=dynamic_weight)
-        if u_vec is None:
+        """Возвращает топ-``limit`` ``(item_key, cosine_sim)`` из ``track_embeddings`` по всем кластерам интересов."""
+        interests = self.encode_user_multi_interest(
+            db, user_id, dynamic_weight=dynamic_weight, max_clusters=max_clusters
+        )
+        if not interests:
             return []
 
+        lim = max(1, int(limit))
+        k_clusters = len(interests)
+
         if _is_pgvector_column(db):
-            qvec = format_pgvector(u_vec)
-            rows = db.execute(
-                text(
-                    """
-                    SELECT item_key, 1.0 - (emb <=> CAST(:qvec AS vector)) AS sim
-                    FROM track_embeddings
-                    ORDER BY emb <=> CAST(:qvec AS vector)
-                    LIMIT :lim
-                    """
-                ),
-                {"qvec": qvec, "lim": int(limit)},
-            ).all()
-            return [(str(ikey), float(sim)) for ikey, sim in rows]
+            best_by_key: dict[str, float] = {}
+            for u_vec, share in interests:
+                per_lim = max(max(1, lim // (2 * k_clusters)), int(round(lim * share)) + 5)
+                qvec = format_pgvector(u_vec)
+                rows = db.execute(
+                    text(
+                        """
+                        SELECT item_key, 1.0 - (emb <=> CAST(:qvec AS vector)) AS sim
+                        FROM track_embeddings
+                        ORDER BY emb <=> CAST(:qvec AS vector)
+                        LIMIT :lim
+                        """
+                    ),
+                    {"qvec": qvec, "lim": per_lim},
+                ).all()
+                for ikey, sim in rows:
+                    k_str = str(ikey)
+                    s_val = float(sim)
+                    if k_str not in best_by_key or s_val > best_by_key[k_str]:
+                        best_by_key[k_str] = s_val
+            ranked = sorted(best_by_key.items(), key=lambda kv: kv[1], reverse=True)
+            return ranked[:lim]
 
         # Fallback для postgres:15-alpine (emb TEXT) и SQLite-тестов:
-        # кэшируем матрицу векторов в памяти (TTL 10 мин) -> косинусный top-K за <2 мс.
+        # кэшируем матрицу векторов в памяти (TTL 10 мин) -> multi-interest top-K за <2 мс.
+        emb_dim = int(interests[0][0].shape[0])
         now_m = time.monotonic()
         with self._mem_lock:
             cache_valid = (
@@ -491,7 +623,7 @@ class TwoTowerService:
             vecs: list[np.ndarray] = []
             for ikey, raw_emb in rows:
                 arr = parse_pgvector(raw_emb)
-                if arr is not None and arr.shape == u_vec.shape:
+                if arr is not None and arr.shape == (emb_dim,):
                     keys.append(str(ikey))
                     vecs.append(arr)
             if not vecs:
@@ -503,11 +635,28 @@ class TwoTowerService:
                     self._mem_mat = mat
                     self._mem_loaded_at = now_m
 
-        sims = mat @ u_vec
-        k = min(int(limit), len(keys))
-        top_idx = np.argpartition(sims, -k)[-k:]
-        top_idx = top_idx[np.argsort(sims[top_idx])[::-1]]
-        return [(keys[i], float(sims[i])) for i in top_idx]
+        u_mat = np.vstack([v for v, _w in interests])  # (K, D)
+        all_sims = mat @ u_mat.T  # (N, K)
+        if k_clusters == 1:
+            sims = all_sims[:, 0]
+            k = min(lim, len(keys))
+            top_idx = np.argpartition(sims, -k)[-k:]
+            top_idx = top_idx[np.argsort(sims[top_idx])[::-1]]
+            return [(keys[i], float(sims[i])) for i in top_idx]
+
+        # Берём пропорциональную квоту из каждого кластера (с минимальным полом для минорных жанров),
+        # затем объединяем по максимальному сходству.
+        max_sims = all_sims.max(axis=1)
+        picked_indices: set[int] = set()
+        min_quota = max(1, lim // (2 * k_clusters))
+        for ci, (_u_vec, share) in enumerate(interests):
+            quota = min(len(keys), max(min_quota, int(round(lim * share)) + 5))
+            col = all_sims[:, ci]
+            c_idx = np.argpartition(col, -quota)[-quota:]
+            picked_indices.update(int(i) for i in c_idx)
+
+        ordered = sorted(picked_indices, key=lambda i: float(max_sims[i]), reverse=True)
+        return [(keys[i], float(max_sims[i])) for i in ordered[:lim]]
 
     def retrieve_candidate_tracks(
         self,

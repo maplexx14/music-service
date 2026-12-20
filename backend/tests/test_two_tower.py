@@ -144,3 +144,32 @@ def test_stage4_dynamic_user_tower_adapts_immediately_to_session_likes(sqlite_db
     scores = svc.score_candidates_tt(sqlite_db, cold_user, ["ytmusic:dyn_1", "ytmusic:dyn_2"], redis_client=r)
     assert scores["ytmusic:dyn_1"] > scores["ytmusic:dyn_2"]
 
+
+def test_multi_interest_separates_polar_genres():
+    from app.two_tower import _cluster_interest_vectors
+
+    # Два ортогональных кластера (условно классика и рок) + один «шумовой» тест на однородность
+    v_classical = np.zeros(64, dtype=np.float32)
+    v_classical[0] = 1.0
+    v_rock = np.zeros(64, dtype=np.float32)
+    v_rock[1] = 1.0
+    v_pop = np.zeros(64, dtype=np.float32)
+    v_pop[2] = 1.0
+
+    vecs = np.vstack([v_classical, v_rock, v_classical * 0.99 + v_pop * 0.05, v_rock * 0.99 + v_pop * 0.05])
+    weights = np.array([1.0, 0.9, 0.8, 0.7], dtype=np.float32)
+    clusters = _cluster_interest_vectors(vecs, weights, max_clusters=3, merge_cos=0.72)
+    assert len(clusters) == 2
+
+    u_mat = np.vstack([c for c, _w in clusters])
+    # И классика, и рок получают высокий max-cosine (~1.0), а поп — около 0
+    assert float(np.max(u_mat @ v_classical)) > 0.95
+    assert float(np.max(u_mat @ v_rock)) > 0.95
+    assert float(np.max(u_mat @ v_pop)) < 0.15
+
+    # Однородный вкус не дробится искусственно
+    same = np.vstack([v_rock, v_rock, v_rock])
+    one_cluster = _cluster_interest_vectors(same, np.array([1.0, 0.9, 0.8], dtype=np.float32), max_clusters=3)
+    assert len(one_cluster) == 1
+
+
