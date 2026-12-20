@@ -245,6 +245,9 @@ def gate(
     familiar=None,
     familiar_slots: int = 0,
     familiar_per_artist: int = 2,
+    novel=None,
+    novel_slots: int = 0,
+    novel_per_artist: int = 2,
 ) -> tuple[list, dict[int, bool]]:
     """Оставляет хиты; ``exempt`` (лайки, любимые артисты) проходит без проверки.
 
@@ -257,14 +260,9 @@ def gate(
     песнями. Возвращает (оставленные в исходном порядке, {id(item): хит ли}) —
     второе только для проверенных, в телеметрию.
 
-    ``familiar`` — признак знакомого кандидата, ``familiar_slots`` — сколько
-    мест под знакомых нужно выдаче. Если прошедших знакомых меньше, недостающие
-    добираются отсеянными знакомыми тем же порядком известности. Иначе места
-    знакомых занимали лайки: прод, 2026-10-20, в пуле волны владельца 10
-    треков из 30, лайки через один. Добор — не больше ``familiar_per_artist``
-    треков артиста вместе с уже оставленными (волна задаёт его ползунком
-    новизны): по известности первым шёл артист с большим каталогом, и
-    Powerwolf занял 7 мест пула из 21.
+    ``familiar`` / ``familiar_slots`` и ``novel`` / ``novel_slots`` гарантируют,
+    что при деградации Last.fm (например 403/таймаут) или узком кэше хитов
+    знакомые и новые артисты не вымываются из пула целиком.
     """
     hit_by_item: dict[int, bool] = {}
     kept, reserve = [], []
@@ -292,12 +290,28 @@ def gate(
     if familiar is not None and familiar_slots > 0 and reserve:
         missing = familiar_slots - sum(1 for item in kept if familiar(item))
         per_artist = Counter(artist_of(item) for item in kept)
+        remaining = []
         for item in reserve:
-            if missing <= 0:
+            if missing > 0 and familiar(item) and per_artist[artist_of(item)] < familiar_per_artist:
+                kept.append(item)
+                per_artist[artist_of(item)] += 1
+                missing -= 1
+            else:
+                remaining.append(item)
+        reserve = remaining
+    if novel is not None and novel_slots > 0 and reserve:
+        missing_novel = novel_slots - sum(1 for item in kept if novel(item))
+        per_artist = Counter(artist_of(item) for item in kept)
+        for item in reserve:
+            if missing_novel <= 0:
                 break
-            if not familiar(item) or per_artist[artist_of(item)] >= familiar_per_artist:
+            if not novel(item) or per_artist[artist_of(item)] >= novel_per_artist:
+                continue
+            # Если Last.fm вернул реальные данные по артисту и отклонил трек (не хит / <MIN_LISTENERS),
+            # уважаем вердикт. Добираем только когда Last.fm не ответил (403/таймаут/нет в кэше).
+            if infos.get(artist_of(item)):
                 continue
             kept.append(item)
             per_artist[artist_of(item)] += 1
-            missing -= 1
+            missing_novel -= 1
     return kept, hit_by_item

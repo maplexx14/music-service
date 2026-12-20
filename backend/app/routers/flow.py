@@ -5205,6 +5205,13 @@ async def _compute_flow(
             and _artist_affinity(_item_artist_title(item)[0], gate_weights) is not None,
             familiar_slots=max(0, limit - liked_target - _novel_cap(limit, explore_ratio)),
             familiar_per_artist=_refill_per_artist(explore_ratio),
+            novel=_is_novel,
+            novel_slots=(
+                max(discovery_target * 2, _novel_cap(limit, explore_ratio))
+                if explore_ratio > 0.01
+                else 0
+            ),
+            novel_per_artist=tt_max_per_artist,
         )
         for candidate in unified_candidates:
             if id(candidate) in hit_by_item:
