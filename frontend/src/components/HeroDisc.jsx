@@ -5,7 +5,8 @@ import { usePowerSave } from '../hooks/usePowerSave'
 import { useDiscCover } from '../hooks/useDiscCover'
 import { useUiSettingsStore } from '../store/uiSettingsStore'
 import { PLAYBACK_ANIMATION_ID } from '../utils/frameMeter'
-import { resolveCoverUrl } from '../utils/media'
+import { resolveCoverUrl, handleCoverError } from '../utils/media'
+import defaultCover from '../assets/default-cover.webp'
 import { isLowQuality } from '../utils/streamQuality'
 import { isSoftwareRendering } from '../utils/gpu'
 import { SOFTWARE_DISC_FPS } from '../utils/discSpin'
@@ -79,10 +80,11 @@ function HeroDisc({ track, preview = false, upgrade = false, coverPriority }) {
   const [isDragging, setIsDragging] = useState(false)
   const coverUrl = resolveCoverUrl(currentTrack?.cover_url, 'disc')
   const fullCoverUrl = upgrade ? resolveCoverUrl(currentTrack?.cover_url, 'full') : null
-  const { src: shownCover, settled: coverSettled, upgradeSettled } = useDiscCover(coverUrl, fullCoverUrl, coverPriority ?? (preview ? 'auto' : 'high'), {
+  const { src: loadedCover, settled: coverSettled, upgradeSettled } = useDiscCover(coverUrl, fullCoverUrl, coverPriority ?? (preview ? 'auto' : 'high'), {
     allowUpgrade: heavyCoverAllowed,
     alternateUpgradeUrl: upgrade ? resolveCoverUrl(currentTrack?.cover_url, 'hero') : null,
   })
+  const shownCover = loadedCover || (coverSettled && currentTrack ? defaultCover : null)
 
   // A new record must not blink: the outgoing artwork stays underneath while
   // the decoded one fades in above it.
@@ -403,6 +405,7 @@ function HeroDisc({ track, preview = false, upgrade = false, coverPriority }) {
             alt=""
             draggable={false}
             decoding="async"
+            onError={handleCoverError}
           />}
         </div>
         {cd && <div className="hero-disc-hub" />}

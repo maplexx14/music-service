@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react'
 import { useDiscCover } from '../hooks/useDiscCover'
 import { resolveCoverUrl } from '../utils/media'
+import defaultCover from '../assets/default-cover.webp'
 import { paintCdDiscArtwork } from '../utils/cdDiscArtwork'
 import { subscribeCdDiscRecord, takeCdDiscRecord } from '../utils/cdDiscRecords'
 import { settleCdQueueRecord } from '../utils/cdQueueHandoff'
@@ -39,7 +40,8 @@ function paintFrame(image, featured, mobile) {
 }
 
 export default memo(function CdQueueDisc({ track, recordKey, slot, generation = 0, featured, mobile }) {
-  const { src } = useDiscCover(resolveCoverUrl(track?.cover_url, 'card'), null, 'auto')
+  const { src: rawSrc, settled } = useDiscCover(resolveCoverUrl(track?.cover_url, 'card'), null, 'auto')
+  const src = rawSrc || (settled && track ? defaultCover : null)
   const hostRef = useRef(null)
   const transferredRef = useRef(false)
   const [recordVersion, setRecordVersion] = useState(0)
@@ -84,7 +86,12 @@ export default memo(function CdQueueDisc({ track, recordKey, slot, generation = 
     else {
       image = new Image()
       image.onload = () => show(image)
-      image.onerror = () => show(null)
+      image.onerror = () => {
+        if (src !== defaultCover) {
+          image.onerror = () => show(null)
+          image.src = defaultCover
+        } else show(null)
+      }
       image.src = src
       if (image.complete && image.naturalWidth) show(image)
     }

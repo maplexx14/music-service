@@ -12,6 +12,7 @@ import { haptic, HAPTIC } from '../utils/haptics'
 import { skipForward } from '../services/playerTransport'
 import { isSoftwareRendering } from '../utils/gpu'
 import { resolveCoverUrl } from '../utils/media'
+import defaultCover from '../assets/default-cover.webp'
 import { isLowQuality } from '../utils/streamQuality'
 import { createDiscSpin, DISC_REVOLUTION_SECONDS, SOFTWARE_DISC_FPS } from '../utils/discSpin'
 import { squareToQuadTransform, cdPointInQuad } from '../utils/cdProjection'
@@ -513,9 +514,10 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
   const track = visualTrack || preview?.tracks?.[0]
   const heavyCoverAllowed = usePlayerStore((s) => !s.currentTrack || !s.isPlaying ||
     (s.heavyCoverTrackId === s.currentTrack.id || (s.audibleTrackId === s.currentTrack.id && !isLowQuality())))
-  const { src: coverSrc, settled: coverSettled } = useDiscCover(resolveCoverUrl(track?.cover_url, 'card'), resolveCoverUrl(track?.cover_url, 'hero'), 'auto', {
+  const { src: rawCoverSrc, settled: coverSettled } = useDiscCover(resolveCoverUrl(track?.cover_url, 'card'), resolveCoverUrl(track?.cover_url, 'hero'), 'auto', {
     allowUpgrade: heavyCoverAllowed,
   })
+  const coverSrc = rawCoverSrc || (coverSettled && track ? defaultCover : null)
   const { active: screenActive } = useScreen()
   const powerSave = usePowerSave()
   const liteMode = useUiSettingsStore((s) => s.liteMode)

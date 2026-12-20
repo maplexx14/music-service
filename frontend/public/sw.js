@@ -234,7 +234,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.origin === self.location.origin && url.pathname === COVER_PATH) {
-    event.respondWith(coverResponse(event, request).catch(() => fetch(request)))
+    event.respondWith(coverResponse(event, request).catch(() => Response.error()))
     return
   }
 

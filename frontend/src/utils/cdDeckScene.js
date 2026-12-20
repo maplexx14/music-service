@@ -30,6 +30,7 @@ import { createCdSceneLoadTask } from './cdSceneLoadTask.js'
 import hubLogo from '../assets/bolt-logo.png'
 import logoHeart from '../assets/loader-heart.webp'
 import boltWordmark from '../assets/bolt-wordmark-desktop.webp'
+import defaultCover from '../assets/default-cover.webp'
 
 const TAU = Math.PI * 2
 const DISC_RADIUS = 2.1
@@ -2926,8 +2927,15 @@ async function buildCdDeckScene(canvas, { onError, onFirstFrame, softwareRenderi
         // Upload the new texture and repaint the disc tile using those caches.
         invalidate(true, !previous)
       }
+      let retriedDefault = false
       coverImage.onerror = () => {
         if (disposed || version !== coverVersion) return
+        if (url !== defaultCover && !retriedDefault) {
+          retriedDefault = true
+          coverImage.removeAttribute('crossorigin')
+          coverImage.src = defaultCover
+          return
+        }
         const previous = artworkMaterial.map
         artworkMaterial.map = null
         if (previous) { resources.delete(previous); previous.dispose() }
