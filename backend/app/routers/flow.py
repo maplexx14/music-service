@@ -5098,6 +5098,10 @@ async def _compute_flow(
                 if ident in tt_sims:
                     tt_score_by_identity[ident] = float(tt_sims[ident])
         except Exception:  # noqa: BLE001 — деградация без pgvector не роняет выдачу
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
             logger.warning("flow two_tower retrieval failed user=%s", user_id, exc_info=True)
             two_tower_candidates = []
         _mark_stage("two_tower", stage_started)
@@ -5261,7 +5265,11 @@ async def _compute_flow(
                     )
                     tt_score_by_identity.update(extra_tt)
                 except Exception:  # noqa: BLE001
-                    pass
+                    try:
+                        db.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    logger.warning("flow two_tower score_candidates failed user=%s", user_id, exc_info=True)
         batch_inputs = []
         for cand in batch_cands:
             c_artist, c_title = _item_artist_title(cand)

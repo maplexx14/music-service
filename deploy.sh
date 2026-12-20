@@ -271,12 +271,16 @@ raise SystemExit(0 if (n > 0 and cur_ver == target_ver) else 1)
   echo "track_embeddings устарела, пуста или несовместима — пересоздаю и заливаю Two-Tower векторы…"
   compose exec -T postgres sh -c '
     psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "
-      DROP TABLE IF EXISTS track_embeddings;
+      BEGIN;
+      UPDATE pg_class SET relam = 403 WHERE relname = '\''ix_track_embeddings_emb_hnsw'\'';
+      DROP TABLE IF EXISTS track_embeddings CASCADE;
+      DROP EXTENSION IF EXISTS vector CASCADE;
       CREATE TABLE track_embeddings (
         item_key TEXT PRIMARY KEY,
         emb TEXT NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
       );
+      COMMIT;
     "
   ' || echo "WARNING: recreate track_embeddings failed" >&2
   compose exec -T backend python -m scripts.load_two_tower_embeddings && compose exec -T backend python -c "
