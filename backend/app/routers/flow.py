@@ -115,7 +115,7 @@ from app.diversity import (
     weighted_order,
 )
 from app.rec_ensemble import get_ensemble
-from app.rec_rollout import rec_v2_mode_for_user
+from app.rec_rollout import rec_v2_assignment_for_user
 from app.rec_stats import record_impression_session
 from app.two_tower import get_two_tower
 from app.recommendation_scoring import (
@@ -5073,8 +5073,10 @@ async def _compute_flow(
     # (не «Понравившиеся») плейлистов сюда идут только как песни доказанных
     # любимых (favorite_collection, со своими кулдаунами): остальные влияют на
     # вкус, но не повторяются в потоке.
-    # Режим новой рекомендательной системы: active для founder, shadow для остальных на проде.
-    rec_v2_mode = rec_v2_mode_for_user(user_id, getattr(current_user, "username", None))
+    # Режим новой рекомендательной системы: A/B (treatment/control), active для allowlist (founder), либо shadow.
+    rec_v2_mode, rec_v2_bucket = rec_v2_assignment_for_user(
+        user_id, getattr(current_user, "username", None)
+    )
 
     familiar_artists = profile.get("artist_weight") or {}
 
@@ -5524,6 +5526,7 @@ async def _compute_flow(
                 if identity in tt_score_by_identity:
                     v2_meta["tt_score"] = round(tt_score_by_identity[identity], 4)
                 fdict["rec_v2_mode"] = rec_v2_mode
+                fdict["rec_v2_bucket"] = rec_v2_bucket
                 if rec_v2_mode == "active":
                     fdict.update(v2_meta)
                 else:

@@ -65,7 +65,7 @@ from app.recommendation_cache import (
 )
 from app.diversity import cap_per_artist, diversity_rerank, interleave_artists, mmr, primary_artist_key, soft_artist_rerank
 from app.rec_ensemble import get_ensemble
-from app.rec_rollout import rec_v2_mode_for_user
+from app.rec_rollout import rec_v2_assignment_for_user
 from app.rec_stats import record_feedback_event
 from app.artist_utils import (
     artist_key,
@@ -1899,7 +1899,9 @@ def _compute_recommendations(
             pair_scores(db, local_ranked_ids),
         )[:limit]
         ens = get_ensemble()
-        rec_v2_mode = rec_v2_mode_for_user(current_user.id, getattr(current_user, "username", None))
+        rec_v2_mode, rec_v2_bucket = rec_v2_assignment_for_user(
+            current_user.id, getattr(current_user, "username", None)
+        )
         if ens is not None and ranked_pool and rec_v2_mode in ("active", "shadow"):
             batch_pool = ranked_pool[:200]
             batch_inputs = [
@@ -1945,6 +1947,17 @@ def _compute_recommendations(
                         exploration_every=4,
                         limit=limit,
                     )
+                    for track, sc, cb_sc, nn_sc in zip(
+                        batch_pool, ens_res.scores, ens_res.cb_scores, ens_res.nn_scores
+                    ):
+                        hit_features[track.id] = {
+                            **(hit_features.get(track.id) or {}),
+                            "rec_v2_mode": "active",
+                            "rec_v2_bucket": rec_v2_bucket,
+                            "ensemble": round(float(sc), 4),
+                            "cb_score": round(float(cb_sc), 4),
+                            "nn_score": round(float(nn_sc), 4),
+                        }
                 else:
                     # Shadow-режим: сохраняем скоры новой системы в hit_features для телеметрии, выдачу не меняем
                     for track, sc, cb_sc, nn_sc in zip(
@@ -1953,6 +1966,7 @@ def _compute_recommendations(
                         hit_features[track.id] = {
                             **(hit_features.get(track.id) or {}),
                             "rec_v2_mode": "shadow",
+                            "rec_v2_bucket": rec_v2_bucket,
                             "shadow_v2": {
                                 "ensemble": round(float(sc), 4),
                                 "cb_score": round(float(cb_sc), 4),

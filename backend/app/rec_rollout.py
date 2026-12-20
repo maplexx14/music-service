@@ -1,22 +1,30 @@
 """Управление режимом выкатки новой рекомендательной системы (Этапы 1–4).
 
 Переменные окружения:
-- ``REC_V2_MODE``: ``"shadow"`` (по умолчанию на проде) | ``"active"`` | ``"off"``.
-- ``REC_V2_ACTIVE_USERNAMES``: список username через запятую, для которых система
-  включена в активном режиме (по умолчанию ``"founder"``).
-- ``REC_V2_ACTIVE_USERS``: список user_id (UUID или ``"1"``) через запятую для
-  активного режима.
+- ``REC_V2_MODE``:
+  - ``"ab"`` — детерминированный sticky A/B-тест по ``user_id`` (доля ``REC_V2_AB_RATIO``
+    попадает в ``treatment`` → ``"active"``, остальные в ``control`` → ``"shadow"``);
+    пользователи из allowlist (``founder``) всегда остаются в ``forced_active``.
+  - ``"shadow"`` — все в ``"shadow"``, кроме allowlist (``founder`` → ``"active"``).
+  - ``"active"`` — новая система включена для всех.
+  - ``"off"`` — новая система не вызывается.
+- ``REC_V2_AB_RATIO``: доля пользователей в treatment-ветке при ``REC_V2_MODE=ab``
+  (по умолчанию ``0.5`` — 50/50).
+- ``REC_V2_AB_SALT``: соль хэша для разбиения A/B (по умолчанию ``"rec-v2-ab-2026-12"``).
+- ``REC_V2_ACTIVE_USERNAMES``: список username через запятую для принудительного
+  активного режима (по умолчанию ``"founder"``).
+- ``REC_V2_ACTIVE_USERS``: список user_id (UUID или ``"1"``) через запятую.
 
 Поведение:
-- ``"active"`` — Two-Tower (топ-100 pgvector) + 38-призначный батч-ансамбль +
+- ``"active"`` — Two-Tower v3 (топ-100) + 38-призначный батч-ансамбль +
   Diversity Reranker реально формируют выдачу.
-- ``"shadow"`` — пользователь получает прежнюю выдачу, а скоры ансамбля и
-  ``tt_score`` логируются в ``recommendation_impressions.features["shadow_v2"]``
-  для онлайн-сравнения без риска для продакшена.
+- ``"shadow"`` — пользователь получает прежнюю выдачу (control), а скоры ансамбля
+  логируются в ``recommendation_impressions.features["shadow_v2"]``.
 - ``"off"`` — новая система не вызывается.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from typing import Literal, Optional
 
@@ -27,16 +35,35 @@ def _parse_csv_lower(raw: str) -> frozenset[str]:
     return frozenset(part.strip().lower() for part in (raw or "").split(",") if part.strip())
 
 
-def rec_v2_mode_for_user(
+def _parse_ratio(raw: str, default: float = 0.5) -> float:
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if val != val:  # NaN
+        return default
+    return min(1.0, max(0.0, val))
+
+
+def _ab_hash_unit(user_id: str, salt: str) -> float:
+    digest = hashlib.blake2b(f"{salt}:{user_id}".encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big") / float(1 << 64)
+
+
+def rec_v2_assignment_for_user(
     user_id: Optional[str],
     username: Optional[str] = None,
-) -> RolloutMode:
-    """Определяет режим работы новой рекомендательной системы для конкретного пользователя."""
+) -> tuple[RolloutMode, str]:
+    """Возвращает ``(mode, bucket)`` для пользователя.
+
+    ``bucket`` пишется в ``recommendation_impressions.features["rec_v2_bucket"]``
+    для чистого A/B-анализа (``treatment`` vs ``control``, отдельно от ``forced_active``).
+    """
     global_mode = (os.getenv("REC_V2_MODE", "shadow") or "shadow").strip().lower()
     if global_mode == "off":
-        return "off"
+        return "off", "off"
     if global_mode == "active":
-        return "active"
+        return "active", "global_active"
 
     active_users = _parse_csv_lower(os.getenv("REC_V2_ACTIVE_USERS", "1"))
     active_usernames = _parse_csv_lower(os.getenv("REC_V2_ACTIVE_USERNAMES", "founder"))
@@ -44,6 +71,23 @@ def rec_v2_mode_for_user(
     uid_norm = (str(user_id) if user_id is not None else "").strip().lower()
     uname_norm = (username or "").strip().lower()
     if (uid_norm and uid_norm in active_users) or (uname_norm and uname_norm in active_usernames):
-        return "active"
+        return "active", "forced_active"
 
-    return "shadow"
+    if global_mode == "ab":
+        ratio = _parse_ratio(os.getenv("REC_V2_AB_RATIO", "0.5"), default=0.5)
+        salt = (os.getenv("REC_V2_AB_SALT", "rec-v2-ab-2026-12") or "rec-v2-ab-2026-12").strip()
+        key = uid_norm or uname_norm
+        if key and _ab_hash_unit(key, salt) < ratio:
+            return "active", "treatment"
+        return "shadow", "control"
+
+    return "shadow", "global_shadow"
+
+
+def rec_v2_mode_for_user(
+    user_id: Optional[str],
+    username: Optional[str] = None,
+) -> RolloutMode:
+    """Определяет режим работы новой рекомендательной системы для конкретного пользователя."""
+    mode, _bucket = rec_v2_assignment_for_user(user_id, username)
+    return mode
