@@ -146,7 +146,7 @@ services:
       # ─── Рекомендательная система v2 (A/B 50/50 + Active для founder) ───
       REC_V2_MODE: ${REC_V2_MODE:-ab}
       REC_V2_AB_RATIO: ${REC_V2_AB_RATIO:-0.5}
-      REC_V2_AB_SALT: ${REC_V2_AB_SALT:-rec-v2-ab-2026-12}
+      REC_V2_AB_SALT: ${REC_V2_AB_SALT:-rec-v2-ab-7d-16}
       REC_V2_ACTIVE_USERNAMES: ${REC_V2_ACTIVE_USERNAMES:-founder}
       REC_V2_ACTIVE_USERS: ${REC_V2_ACTIVE_USERS:-1}
       STORAGE_BACKEND: ${STORAGE_BACKEND:-minio}
