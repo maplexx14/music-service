@@ -301,6 +301,7 @@ class TwoTowerService:
         user_id: str,
         *,
         redis_client=None,
+        dynamic_weight: float = 0.70,
     ) -> Optional[np.ndarray]:
         """Динамический UserTower (Этап 4): экспоненциально взвешенное среднее векторов
         последних 15–20 лайкнутых/дослушанных треков + мягкий бленд со статичным вектором.
@@ -342,7 +343,8 @@ class TwoTowerService:
                     dyn_vec = (avg / norm).astype(np.float32)
 
         if dyn_vec is not None and static_vec is not None:
-            blended = 0.70 * dyn_vec + 0.30 * static_vec
+            w_dyn = min(1.0, max(0.0, float(dynamic_weight)))
+            blended = w_dyn * dyn_vec + (1.0 - w_dyn) * static_vec
             norm = float(np.linalg.norm(blended))
             return (blended / max(norm, 1e-6)).astype(np.float32)
         return dyn_vec if dyn_vec is not None else static_vec
@@ -412,11 +414,14 @@ class TwoTowerService:
         item_keys: Sequence[str],
         *,
         redis_client=None,
+        dynamic_weight: float = 0.70,
     ) -> dict[str, float]:
         """Считает косинусную близость ``tt_score`` (38-й признак ансамбля) для списка item_key."""
         if not self.ready or not item_keys:
             return {}
-        u_vec = self.encode_user_dynamic(db, user_id, redis_client=redis_client)
+        u_vec = self.encode_user_dynamic(
+            db, user_id, redis_client=redis_client, dynamic_weight=dynamic_weight
+        )
         if u_vec is None:
             return {}
         unique_keys = list(dict.fromkeys(k for k in item_keys if k and k != "unknown"))
@@ -440,9 +445,10 @@ class TwoTowerService:
         user_id: str,
         *,
         limit: int = 100,
+        dynamic_weight: float = 0.70,
     ) -> list[tuple[str, float]]:
         """Возвращает топ-``limit`` ``(item_key, cosine_sim)`` из ``track_embeddings``."""
-        u_vec = self.encode_user_dynamic(db, user_id)
+        u_vec = self.encode_user_dynamic(db, user_id, dynamic_weight=dynamic_weight)
         if u_vec is None:
             return []
 
@@ -515,10 +521,12 @@ class TwoTowerService:
         familiar_artists: Optional[set] = None,
         max_per_artist: int = 3,
         min_novel_share: float = 0.5,
+        dynamic_weight: float = 0.70,
     ) -> tuple[list[Track], dict[str, float]]:
         """Достаёт до ``limit`` треков-кандидатов из ``pgvector`` и резолвит их в ``Track``."""
-        pool_k = max(limit * 6, 400) if familiar_artists else max(limit * 3, limit + 100)
-        top_pairs = self.retrieve_top_k_keys(db, user_id, limit=pool_k)
+        novel_share = min(1.0, max(0.0, float(min_novel_share)))
+        pool_k = max(limit * 6, 400) if (familiar_artists and novel_share > 0.0) else max(limit * 3, limit + 100)
+        top_pairs = self.retrieve_top_k_keys(db, user_id, limit=pool_k, dynamic_weight=dynamic_weight)
         if not top_pairs:
             return [], {}
 
@@ -585,8 +593,8 @@ class TwoTowerService:
             else:
                 familiar_items.append((t, ikey, sim))
 
-        if familiar and novel_items:
-            novel_quota = min(len(novel_items), max(1, int(round(limit * min_novel_share))))
+        if familiar and novel_items and novel_share > 0.0:
+            novel_quota = min(len(novel_items), int(round(limit * novel_share)))
             chosen = novel_items[:novel_quota]
             rem = limit - len(chosen)
             if rem > 0:

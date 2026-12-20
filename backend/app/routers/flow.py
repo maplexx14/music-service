@@ -5083,6 +5083,10 @@ async def _compute_flow(
         return _artist_affinity(artist, familiar_artists) is None
 
     # ─── Этап 3: Two-Tower отбор кандидатов (UserTower ONNX <1мс -> топ-100 pgvector) ───
+    # Лимиты управляются ползунками «Настроить поток»: explore_ratio, variety, recent.
+    tt_min_novel_share = min(0.95, max(0.0, float(explore_ratio)))
+    tt_max_per_artist = max(1, round(5 - 4 * tuning.variety))
+    tt_dynamic_weight = round(0.15 + 0.80 * tuning.recent, 3)
     two_tower_candidates: List[Track] = []
     tt_score_by_identity: dict[str, float] = {}
     tt_svc = get_two_tower()
@@ -5098,8 +5102,9 @@ async def _compute_flow(
                 exclude_external_ids=excl_videos,
                 banned_artists=profile["banned_artists"],
                 familiar_artists=set(familiar_artists.keys()),
-                max_per_artist=3,
-                min_novel_share=0.5,
+                max_per_artist=tt_max_per_artist,
+                min_novel_share=tt_min_novel_share,
+                dynamic_weight=tt_dynamic_weight,
             )
             for t in two_tower_candidates:
                 ident = _item_identity(t)
@@ -5257,12 +5262,13 @@ async def _compute_flow(
     ens = get_ensemble()
     if ens is not None and ranked_candidates and rec_v2_mode in ("active", "shadow"):
         stage_started = loop.time()
-        # В батч ансамбля (200) гарантируем долю новых артистов (до 80 слотов),
+        # В батч ансамбля (200) долю новых артистов задаёт ползунок открытий (explore_ratio),
         # чтобы _rank_pool не вытеснил их за пределы топ-200 до скоринга ансамблем.
         if len(ranked_candidates) > 200:
+            novel_batch_quota = min(200, max(0, round(200 * float(explore_ratio))))
             novel_pool = [c for c in ranked_candidates if _is_novel(c)]
             fam_pool = [c for c in ranked_candidates if not _is_novel(c)]
-            take_novel = novel_pool[:80]
+            take_novel = novel_pool[:novel_batch_quota]
             take_fam = fam_pool[: 200 - len(take_novel)]
             if len(take_novel) + len(take_fam) < 200:
                 take_novel = novel_pool[: 200 - len(take_fam)]
@@ -5282,7 +5288,11 @@ async def _compute_flow(
             if missing_tt_keys:
                 try:
                     extra_tt = await asyncio.to_thread(
-                        tt_svc.score_candidates_tt, db, user_id, missing_tt_keys
+                        tt_svc.score_candidates_tt,
+                        db,
+                        user_id,
+                        missing_tt_keys,
+                        dynamic_weight=tt_dynamic_weight,
                     )
                     tt_score_by_identity.update(extra_tt)
                 except Exception:  # noqa: BLE001
@@ -5355,7 +5365,11 @@ async def _compute_flow(
         return _flow_score(candidate)
 
     # ─── Этап 2: Diversity Reranker (только в active-режиме; в shadow выдача не меняется) ───
+    # Параметры разнообразия и квоты открытий управляются ползунками «Настроить поток».
     if rec_v2_mode == "active" and ensemble_scores_by_identity:
+        div_exploration_every = (
+            0 if explore_ratio <= 0.01 else max(1, round(1.0 / float(explore_ratio)))
+        )
         ranked_candidates = diversity_rerank(
             ranked_candidates,
             _effective_rank_score,
@@ -5364,9 +5378,9 @@ async def _compute_flow(
                 _is_novel(item)
                 or ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
             ),
-            min_artist_gap=max(5, tuning.artist_gap),
-            repeat_penalty=0.12,
-            exploration_every=4,
+            min_artist_gap=tuning.artist_gap,
+            repeat_penalty=round(0.12 * tuning.repeat_factor, 4),
+            exploration_every=div_exploration_every,
             previous_artists=history.get("artists") or [],
         )
     else:
