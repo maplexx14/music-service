@@ -5076,6 +5076,12 @@ async def _compute_flow(
     # Режим новой рекомендательной системы: active для founder, shadow для остальных на проде.
     rec_v2_mode = rec_v2_mode_for_user(user_id, getattr(current_user, "username", None))
 
+    familiar_artists = profile.get("artist_weight") or {}
+
+    def _is_novel(candidate) -> bool:
+        artist, _title = _item_artist_title(candidate)
+        return _artist_affinity(artist, familiar_artists) is None
+
     # ─── Этап 3: Two-Tower отбор кандидатов (UserTower ONNX <1мс -> топ-100 pgvector) ───
     two_tower_candidates: List[Track] = []
     tt_score_by_identity: dict[str, float] = {}
@@ -5091,6 +5097,9 @@ async def _compute_flow(
                 exclude_ids=excl_ids,
                 exclude_external_ids=excl_videos,
                 banned_artists=profile["banned_artists"],
+                familiar_artists=set(familiar_artists.keys()),
+                max_per_artist=3,
+                min_novel_share=0.5,
             )
             for t in two_tower_candidates:
                 ident = _item_identity(t)
@@ -5106,8 +5115,8 @@ async def _compute_flow(
             two_tower_candidates = []
         _mark_stage("two_tower", stage_started)
 
-    # Смешиваем топ-100 из Two-Tower (pgvector) со ~100 кандидатами из текущих источников -> ~200 в ансамбль
-    source_candidates = []
+    # Сохраняем все текущие источники (включая probe/similar/explore с новыми артистами)
+    # и добавляем до 100 уникальных кандидатов из Two-Tower.
     unified_candidates = []
     unified_identities = set()
     unified_keys = set()
@@ -5126,8 +5135,6 @@ async def _compute_flow(
             continue
         unified_identities.add(identity)
         unified_keys.add(key)
-        if len(source_candidates) < 100 or not two_tower_candidates:
-            source_candidates.append(candidate)
         unified_candidates.append(candidate)
     if two_tower_candidates:
         tt_added = []
@@ -5141,7 +5148,7 @@ async def _compute_flow(
             tt_added.append(candidate)
             if len(tt_added) >= 100:
                 break
-        unified_candidates = source_candidates[:100] + tt_added
+        unified_candidates.extend(tt_added)
 
     # Мейнстрим-фильтр: у артиста не из любимых (deep_catalog_artist_keys) в
     # волну идут только его хиты, топ-3 по Last.fm — см. app/mainstream.py.
@@ -5250,7 +5257,21 @@ async def _compute_flow(
     ens = get_ensemble()
     if ens is not None and ranked_candidates and rec_v2_mode in ("active", "shadow"):
         stage_started = loop.time()
-        batch_cands = ranked_candidates[:200]
+        # В батч ансамбля (200) гарантируем долю новых артистов (до 80 слотов),
+        # чтобы _rank_pool не вытеснил их за пределы топ-200 до скоринга ансамблем.
+        if len(ranked_candidates) > 200:
+            novel_pool = [c for c in ranked_candidates if _is_novel(c)]
+            fam_pool = [c for c in ranked_candidates if not _is_novel(c)]
+            take_novel = novel_pool[:80]
+            take_fam = fam_pool[: 200 - len(take_novel)]
+            if len(take_novel) + len(take_fam) < 200:
+                take_novel = novel_pool[: 200 - len(take_fam)]
+            batch_cands = take_fam + take_novel
+            batch_id_set = {id(c) for c in batch_cands}
+            tail_cands = [c for c in ranked_candidates if id(c) not in batch_id_set]
+        else:
+            batch_cands = list(ranked_candidates)
+            tail_cands = []
         # Добираем 38-й признак tt_score (косинусная близость Two-Tower) для всех кандидатов батча
         if tt_svc is not None and batch_cands:
             missing_tt_keys = [
@@ -5320,7 +5341,6 @@ async def _compute_flow(
                     "ua_prev_cnt": int(ua_c),
                     "item_prev_cnt": int(it_c),
                 }
-            tail_cands = ranked_candidates[200:]
             if rec_v2_mode == "active":
                 batch_cands.sort(
                     key=lambda cand: -ensemble_scores_by_identity.get(_item_identity(cand), 0.0)
@@ -5341,8 +5361,8 @@ async def _compute_flow(
             _effective_rank_score,
             artist_of=lambda item: _item_artist_title(item)[0],
             is_exploration=lambda item: (
-                ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
-                or item_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
+                _is_novel(item)
+                or ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
             ),
             min_artist_gap=max(5, tuning.artist_gap),
             repeat_penalty=0.12,
@@ -5356,11 +5376,6 @@ async def _compute_flow(
             artist_of=lambda item: _item_artist_title(item)[0],
             repeat_penalties=(0.0, 0.18, 0.48, 1.0, 1.7, 2.6),
         )
-    familiar_artists = profile.get("artist_weight") or {}
-
-    def _is_novel(candidate) -> bool:
-        artist, _title = _item_artist_title(candidate)
-        return _artist_affinity(artist, familiar_artists) is None
 
     # Какому источнику достаётся место — решает его приём у юзера (сэмпл
     # Томпсона, discovery_feedback.thompson_source_order), а не общий рейтинг:

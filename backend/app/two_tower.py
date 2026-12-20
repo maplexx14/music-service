@@ -512,9 +512,13 @@ class TwoTowerService:
         exclude_ids: Optional[set] = None,
         exclude_external_ids: Optional[set] = None,
         banned_artists: Optional[set] = None,
+        familiar_artists: Optional[set] = None,
+        max_per_artist: int = 3,
+        min_novel_share: float = 0.5,
     ) -> tuple[list[Track], dict[str, float]]:
         """Достаёт до ``limit`` треков-кандидатов из ``pgvector`` и резолвит их в ``Track``."""
-        top_pairs = self.retrieve_top_k_keys(db, user_id, limit=max(limit * 2, limit + 50))
+        pool_k = max(limit * 6, 400) if familiar_artists else max(limit * 3, limit + 100)
+        top_pairs = self.retrieve_top_k_keys(db, user_id, limit=pool_k)
         if not top_pairs:
             return [], {}
 
@@ -555,9 +559,12 @@ class TwoTowerService:
         excl_ids = exclude_ids or set()
         excl_ext = exclude_external_ids or set()
         banned = banned_artists or set()
+        familiar = {artist_key(a) for a in (familiar_artists or ()) if a}
+        cap = max(1, int(max_per_artist))
 
-        result: list[Track] = []
-        result_sims: dict[str, float] = {}
+        novel_items: list[tuple[Track, str, float]] = []
+        familiar_items: list[tuple[Track, str, float]] = []
+        artist_counts: dict[str, int] = {}
         seen_track_ids: set[str] = set()
         for ikey, sim in top_pairs:
             t = by_key.get(ikey)
@@ -565,13 +572,33 @@ class TwoTowerService:
                 continue
             if t.external_id and (t.external_id in excl_ext or f"{t.source}:{t.external_id}" in excl_ext):
                 continue
-            if banned and artist_key(t.artist or "") in banned:
+            akey = artist_key(t.artist or "")
+            if banned and akey in banned:
+                continue
+            if akey and artist_counts.get(akey, 0) >= cap:
                 continue
             seen_track_ids.add(t.id)
-            result.append(t)
-            result_sims[ikey] = sim
-            if len(result) >= limit:
-                break
+            if akey:
+                artist_counts[akey] = artist_counts.get(akey, 0) + 1
+            if familiar and akey and akey not in familiar:
+                novel_items.append((t, ikey, sim))
+            else:
+                familiar_items.append((t, ikey, sim))
+
+        if familiar and novel_items:
+            novel_quota = min(len(novel_items), max(1, int(round(limit * min_novel_share))))
+            chosen = novel_items[:novel_quota]
+            rem = limit - len(chosen)
+            if rem > 0:
+                chosen.extend(familiar_items[:rem])
+            rem = limit - len(chosen)
+            if rem > 0:
+                chosen.extend(novel_items[novel_quota : novel_quota + rem])
+        else:
+            chosen = (novel_items + familiar_items)[:limit]
+
+        result = [t for t, _ikey, _sim in chosen]
+        result_sims = {ikey: sim for _t, ikey, sim in chosen}
         return result, result_sims
 
 
