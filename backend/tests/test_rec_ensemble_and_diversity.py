@@ -366,6 +366,9 @@ def test_real_ensemble_models_single_pipeline_batch_inference():
     assert redis.pipeline_calls == 1  # Все 150 кандидатов забраны ОДНИМ Redis pipeline
     assert len(res.scores) == 150
     assert all(0.0 <= s <= 1.0 for s in res.scores)
+    # Защита от регрессии: CatBoost не должен возвращать константу из-за несовпадения имён фич
+    assert len({round(x, 4) for x in res.cb_scores}) > 5
+    assert len({round(x, 4) for x in res.nn_scores}) > 5
     assert all(c == 0 for c in res.ua_prev_cnt)
     assert all(c == 0 for c in res.item_prev_cnt)
 

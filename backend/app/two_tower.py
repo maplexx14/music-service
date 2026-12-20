@@ -138,6 +138,10 @@ class TwoTowerService:
         self.item_sess: Any = None
         self.ready: bool = False
         self._load_error: Optional[str] = None
+        self._mem_lock = threading.Lock()
+        self._mem_keys: list[str] = []
+        self._mem_mat: Optional[np.ndarray] = None
+        self._mem_loaded_at: float = 0.0
 
     def load_and_warmup(self) -> bool:
         started = time.perf_counter()
@@ -369,20 +373,42 @@ class TwoTowerService:
             ).all()
             return [(str(ikey), float(sim)) for ikey, sim in rows]
 
-        # SQLite fallback для юнит-тестов (косинусное сходство в numpy)
-        rows = db.execute(select(track_embeddings.c.item_key, track_embeddings.c.emb)).all()
-        if not rows:
-            return []
-        keys: list[str] = []
-        vecs: list[np.ndarray] = []
-        for ikey, raw_emb in rows:
-            arr = parse_pgvector(raw_emb)
-            if arr is not None and arr.shape == u_vec.shape:
-                keys.append(str(ikey))
-                vecs.append(arr)
-        if not vecs:
-            return []
-        mat = np.vstack(vecs)
+        # Fallback для postgres:15-alpine (emb TEXT) и SQLite-тестов:
+        # кэшируем матрицу векторов в памяти (TTL 10 мин) -> косинусный top-K за <2 мс.
+        now_m = time.monotonic()
+        with self._mem_lock:
+            cache_valid = (
+                self._mem_mat is not None
+                and len(self._mem_keys) > 0
+                and (now_m - self._mem_loaded_at) < 600.0
+                and db.get_bind().dialect.name == "postgresql"
+            )
+            if cache_valid:
+                keys = self._mem_keys
+                mat = self._mem_mat
+            else:
+                keys = []
+                mat = None
+
+        if mat is None:
+            rows = db.execute(select(track_embeddings.c.item_key, track_embeddings.c.emb)).all()
+            if not rows:
+                return []
+            vecs: list[np.ndarray] = []
+            for ikey, raw_emb in rows:
+                arr = parse_pgvector(raw_emb)
+                if arr is not None and arr.shape == u_vec.shape:
+                    keys.append(str(ikey))
+                    vecs.append(arr)
+            if not vecs:
+                return []
+            mat = np.vstack(vecs)
+            if db.get_bind().dialect.name == "postgresql":
+                with self._mem_lock:
+                    self._mem_keys = keys
+                    self._mem_mat = mat
+                    self._mem_loaded_at = now_m
+
         sims = mat @ u_vec
         k = min(int(limit), len(keys))
         top_idx = np.argpartition(sims, -k)[-k:]

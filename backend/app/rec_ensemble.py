@@ -124,8 +124,17 @@ class RecEnsembleRanker:
 
             cb = CatBoostClassifier()
             cb.load_model(str(cb_path))
-            if cb.feature_names_:
-                self.cb_feature_names = tuple(cb.feature_names_)
+            raw_cb_names = [str(n) for n in (cb.feature_names_ or [])]
+            if raw_cb_names and not all(n.isdigit() for n in raw_cb_names):
+                self.cb_feature_names = tuple(raw_cb_names)
+            elif "tt_score" in self.cont_cols:
+                self.cb_feature_names = (
+                    tuple(CATBOOST_FEATURE_NAMES[:33])
+                    + ("tt_score",)
+                    + tuple(CATBOOST_FEATURE_NAMES[33:])
+                )
+            else:
+                self.cb_feature_names = CATBOOST_FEATURE_NAMES
             cb_cats = list(cb.get_cat_feature_indices())
             if cb_cats:
                 self.cb_cat_indices = cb_cats

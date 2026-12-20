@@ -253,14 +253,24 @@ raise SystemExit(0 if n == 0 else 1)
   compose exec -T backend python -m scripts.backfill_rec_stats || echo "WARNING: backfill_rec_stats failed" >&2
 fi
 
-if compose exec -T backend python -c "
+if ! compose exec -T backend python -c "
 from sqlalchemy import text
 from app.database import SessionLocal
 with SessionLocal() as db:
     n = db.execute(text('SELECT count(*) FROM track_embeddings')).scalar() or 0
-raise SystemExit(0 if n == 0 else 1)
+raise SystemExit(0 if n > 0 else 1)
 " 2>/dev/null; then
-  echo "track_embeddings пуста — включаю pgvector HNSW и заливаю Two-Tower векторы…"
+  echo "track_embeddings пуста или несовместима (после смены образа Postgres) — пересоздаю и заливаю Two-Tower векторы…"
+  compose exec -T postgres sh -c '
+    psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -c "
+      DROP TABLE IF EXISTS track_embeddings;
+      CREATE TABLE track_embeddings (
+        item_key TEXT PRIMARY KEY,
+        emb TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+    "
+  ' || echo "WARNING: recreate track_embeddings failed" >&2
   compose exec -T backend python -m scripts.load_two_tower_embeddings || echo "WARNING: load_two_tower_embeddings failed" >&2
 fi
 
