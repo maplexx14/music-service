@@ -464,6 +464,18 @@ function UserCard({ user, nowPlaying, activity }) {
         heardAt > Date.parse(user.last_track.played_at ?? '')))
   const lastTrack = heardIsNewer ? null : user.last_track
   const lastHeard = heardIsNewer ? user.last_heard : null
+  const recBucket = user.rec_v2_bucket
+  const recBadgeLabel =
+    recBucket === 'treatment' ? 'A/B: THUNDER'
+      : recBucket === 'control' ? 'A/B: CONTROL'
+        : recBucket === 'forced_active' ? 'THUNDER (forced)'
+          : recBucket === 'global_active' ? 'THUNDER'
+            : recBucket === 'global_shadow' ? 'SHADOW'
+              : null
+  const recBadgeTone =
+    recBucket === 'treatment' || recBucket === 'forced_active' || recBucket === 'global_active'
+      ? 'is-thunder'
+      : 'is-control'
 
   return (
     <div className={`admin-user${expanded ? ' is-expanded' : ''}`}>
@@ -476,6 +488,11 @@ function UserCard({ user, nowPlaying, activity }) {
         <span className="admin-user-name">
           {user.is_online && <span className="admin-user-online-dot" role="img" aria-label="онлайн" />}
           <strong>{user.username}</strong>
+          {recBadgeLabel && (
+            <span className={`admin-user-ab-badge ${recBadgeTone}`} title={`Режим: ${user.rec_v2_mode || '—'} · бакет: ${recBucket}`}>
+              {recBadgeLabel}
+            </span>
+          )}
         </span>
         <span className="admin-user-seen">
           {userStatus(user, activity, nowPlaying)}
@@ -500,6 +517,7 @@ function UserCard({ user, nowPlaying, activity }) {
       {expanded && (
         <div className="admin-user-preferences">
           <span>Почта: {user.email}</span>
+          {recBucket && <span>Группа рекомендаций: {recBucket} ({user.rec_v2_mode})</span>}
           <span>Регистрация: {formatLastSeen(user.created_at)}</span>
           {user.last_user_agent && <span className="admin-user-ua">{user.last_user_agent}</span>}
           <span>Жанры: {(user.preferred_genres || []).join(', ') || 'не указаны'}</span>

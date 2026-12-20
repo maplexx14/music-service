@@ -620,10 +620,15 @@ def _admin_users_page(
     # Для всех, а не только без засчитанных: вернувшийся юзер мог включить
     # трек и уйти до порога, и карточка показала бы вчерашний засчитанный.
     last_heard = _admin_last_heard([user.id for user in users])
+    from app.rec_rollout import rec_v2_assignment_for_user
+
     profiles = []
     for user in users:
         profile = _admin_profile(db, user, online_ids, with_taste, last_tracks.get(user.id))
         profile["last_heard"] = last_heard.get(user.id)
+        rec_mode, rec_bucket = rec_v2_assignment_for_user(user.id, user.username)
+        profile["rec_v2_mode"] = rec_mode
+        profile["rec_v2_bucket"] = rec_bucket
         profiles.append(profile)
     return total, profiles
 
