@@ -107,6 +107,12 @@ class FakeRedis:
     def lrange(self, name: str, start: int, end: int):
         return self.lists.get(name, [])[start : end + 1]
 
+    def lrem(self, name: str, count: int, value: str):
+        if name in self.lists:
+            val = str(value)
+            self.lists[name] = [x for x in self.lists[name] if x != val]
+        return 1
+
     def expire(self, name: str, ttl: int):
         return True
 
@@ -150,6 +156,10 @@ class _FakePipeline:
 
     def ltrim(self, name: str, start: int, end: int):
         self.ops.append(("ltrim", (name, start, end), {}))
+        return self
+
+    def lrem(self, name: str, count: int, value: str):
+        self.ops.append(("lrem", (name, count, value), {}))
         return self
 
     def expire(self, name: str, ttl: int):

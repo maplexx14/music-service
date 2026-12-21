@@ -421,7 +421,8 @@ def record_feedback_event(
             wpipe.ltrim(rkey, 0, RECENT_POS_MAXLEN - 1)
             wpipe.expire(rkey, USER_PROFILE_TTL)
             # Позитив по треку снимает его из списка недавних скипов текущей сессии
-            wpipe.lrem(recent_neg_redis_key(user_id), 0, item_key)
+            if hasattr(wpipe, "lrem"):
+                wpipe.lrem(recent_neg_redis_key(user_id), 0, item_key)
         elif new_label == "bad":
             nkey = recent_neg_redis_key(user_id)
             wpipe.lpush(nkey, item_key)

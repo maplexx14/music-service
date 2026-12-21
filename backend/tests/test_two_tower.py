@@ -173,16 +173,16 @@ def test_multi_interest_separates_polar_genres():
     assert len(one_cluster) == 1
 
 
-def test_cold_start_and_session_negative_penalty(sqlite_db, tmp_path):
+def test_cold_start_and_session_negative_penalty(sqlite_db):
     from app.models import User
     from app.two_tower import TwoTowerService, upsert_item_vector
 
-    svc = TwoTowerService(models_dir=MODELS_DIR)
-    svc.load()
-    if not svc.ready:
+    models_dir = Path(__file__).resolve().parents[1] / "models"
+    svc = TwoTowerService(models_dir=models_dir, threads=2)
+    if not svc.load_and_warmup():
         pytest.skip("Two-Tower ONNX models not present")
 
-    cold_uid = str(uuid.uuid4())
+    cold_uid = new_uuid()
     user = User(
         id=cold_uid,
         username=f"cold_{cold_uid[:8]}",
