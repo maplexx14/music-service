@@ -516,6 +516,36 @@ class TwoTowerService:
         out = self.item_sess.run(None, feed)[0]
         return np.asarray(out[0], dtype=np.float32)
 
+    def _fetch_recent_negative_matrix(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        redis_client=None,
+        limit: int = 8,
+    ) -> Optional[np.ndarray]:
+        """Возвращает матрицу (M, D) L2-нормированных векторов недавно скипнутых треков в сессии."""
+        from app.rec_stats import get_recent_negative_items
+
+        neg_keys = get_recent_negative_items(user_id, limit=limit, client=redis_client)
+        if not neg_keys:
+            return None
+        rows = db.execute(
+            select(track_embeddings.c.item_key, track_embeddings.c.emb).where(
+                track_embeddings.c.item_key.in_(neg_keys)
+            )
+        ).all()
+        vecs = []
+        for _ik, raw in rows:
+            arr = parse_pgvector(raw)
+            if arr is not None and arr.shape == (self.emb_dim,):
+                norm = float(np.linalg.norm(arr))
+                if norm > 1e-6:
+                    vecs.append((arr / norm).astype(np.float32))
+        if not vecs:
+            return None
+        return np.vstack(vecs)
+
     def score_candidates_tt(
         self,
         db: Session,
@@ -525,8 +555,9 @@ class TwoTowerService:
         redis_client=None,
         dynamic_weight: float = 0.70,
         max_clusters: int = 3,
+        neg_penalty: float = 0.25,
     ) -> dict[str, float]:
-        """Считает косинусную близость ``tt_score`` (38-й признак ансамбля) как максимум по кластерам интересов."""
+        """Считает ``tt_score`` (38-й признак DER): max по кластерам интересов минус штраф за близость к недавним скипам."""
         if not self.ready or not item_keys:
             return {}
         interests = self.encode_user_multi_interest(
@@ -540,6 +571,11 @@ class TwoTowerService:
             return {}
         u_mat = np.vstack([v for v, _w in interests])  # (K, D)
         emb_dim = int(u_mat.shape[1])
+        neg_mat = (
+            self._fetch_recent_negative_matrix(db, user_id, redis_client=redis_client)
+            if neg_penalty > 0.0
+            else None
+        )
         unique_keys = list(dict.fromkeys(k for k in item_keys if k and k != "unknown"))
         if not unique_keys:
             return {}
@@ -552,7 +588,11 @@ class TwoTowerService:
         for ik, raw in rows:
             arr = parse_pgvector(raw)
             if arr is not None and arr.shape == (emb_dim,):
-                out[str(ik)] = float(np.max(u_mat @ arr))
+                sim = float(np.max(u_mat @ arr))
+                if neg_mat is not None:
+                    neg_sim = max(0.0, float(np.max(neg_mat @ arr)))
+                    sim -= float(neg_penalty) * neg_sim
+                out[str(ik)] = sim
         return out
 
     def retrieve_top_k_keys(
@@ -637,6 +677,11 @@ class TwoTowerService:
 
         u_mat = np.vstack([v for v, _w in interests])  # (K, D)
         all_sims = mat @ u_mat.T  # (N, K)
+        # Отталкиваем кандидатов, слишком похожих на недавно скипнутые в этой сессии треки
+        neg_mat = self._fetch_recent_negative_matrix(db, user_id)
+        if neg_mat is not None:
+            neg_pen = 0.25 * np.maximum(0.0, (mat @ neg_mat.T).max(axis=1))
+            all_sims = all_sims - neg_pen[:, None]
         if k_clusters == 1:
             sims = all_sims[:, 0]
             k = min(lim, len(keys))

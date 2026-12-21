@@ -5276,14 +5276,33 @@ async def _compute_flow(
     ens = get_ensemble()
     if ens is not None and ranked_candidates and rec_v2_mode in ("active", "shadow"):
         stage_started = loop.time()
-        # В батч ансамбля (200) долю новых артистов задаёт ползунок открытий (explore_ratio),
-        # чтобы _rank_pool не вытеснил их за пределы топ-200 до скоринга ансамблем.
+        # В батч DER (200) долю новых артистов задаёт ползунок открытий (explore_ratio),
+        # а среди знакомых ограничиваем favorite/local (≤40% батча), чтобы свежие radio/THUN не вытеснялись.
         if len(ranked_candidates) > 200:
             novel_batch_quota = min(200, max(0, round(200 * float(explore_ratio))))
             novel_pool = [c for c in ranked_candidates if _is_novel(c)]
             fam_pool = [c for c in ranked_candidates if not _is_novel(c)]
             take_novel = novel_pool[:novel_batch_quota]
-            take_fam = fam_pool[: 200 - len(take_novel)]
+            fam_slots = 200 - len(take_novel)
+            # Среди знакомых сначала даём место radio / two_tower / liked, ограничивая favorite+local до 80
+            fresh_fam = [
+                c
+                for c in fam_pool
+                if origin_by_identity.get(_item_identity(c), "") not in ("favorite", "local")
+            ]
+            stale_fam = [
+                c
+                for c in fam_pool
+                if origin_by_identity.get(_item_identity(c), "") in ("favorite", "local")
+            ]
+            max_stale_fam = min(80, fam_slots)
+            take_stale = stale_fam[:max_stale_fam]
+            take_fresh = fresh_fam[: max(0, fam_slots - len(take_stale))]
+            take_fam = take_fresh + take_stale
+            if len(take_fam) < fam_slots:
+                rem = fam_slots - len(take_fam)
+                taken_ids = {id(c) for c in take_fam}
+                take_fam.extend([c for c in fam_pool if id(c) not in taken_ids][:rem])
             if len(take_novel) + len(take_fam) < 200:
                 take_novel = novel_pool[: 200 - len(take_fam)]
             batch_cands = take_fam + take_novel
@@ -5375,7 +5394,13 @@ async def _compute_flow(
     def _effective_rank_score(candidate) -> float:
         ident = _item_identity(candidate)
         if rec_v2_mode == "active" and ident in ensemble_scores_by_identity:
-            return ensemble_scores_by_identity[ident]
+            base = ensemble_scores_by_identity[ident]
+            # Мягкий штраф за «усталость» многократно показанных favorite/local треков
+            origin = origin_by_identity.get(ident, "")
+            item_cnt = item_prev_cnt_by_identity.get(ident, 0)
+            if origin in ("favorite", "local") and item_cnt >= 3:
+                base -= min(0.18, 0.03 * (item_cnt - 2))
+            return base
         return _flow_score(candidate)
 
     # ─── Этап 2: Diversity Reranker (только в active-режиме; в shadow выдача не меняется) ───

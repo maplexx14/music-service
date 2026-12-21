@@ -49,6 +49,9 @@ ITEM_STATS_KEY = "rec:item_stats"
 USER_KEY_FMT = "rec:user:{}"
 RECENT_POS_KEY_FMT = "rec:user:recent_pos:{}"
 RECENT_POS_MAXLEN = 20
+RECENT_NEG_KEY_FMT = "rec:user:recent_neg:{}"
+RECENT_NEG_MAXLEN = 8
+RECENT_NEG_TTL = SESSION_TTL_SECONDS  # 2 часа: скипы влияют на текущую сессию, не банят жанр навсегда
 SESS_KEY_FMT = "rec:sess:{}"
 OUTCOME_KEY_FMT = "rec:out:{}:{}:{}"
 DIRTY_USERS_KEY = "rec:dirty:users"
@@ -80,11 +83,27 @@ def recent_pos_redis_key(user_id: str) -> str:
     return RECENT_POS_KEY_FMT.format(user_id)
 
 
+def recent_neg_redis_key(user_id: str) -> str:
+    return RECENT_NEG_KEY_FMT.format(user_id)
+
+
 def get_recent_positive_items(user_id: str, *, limit: int = RECENT_POS_MAXLEN, client=None) -> list[str]:
     """Возвращает последние ``limit`` лайкнутых/дослушанных item_key пользователя (самый свежий первым)."""
     r = client or redis_client
     try:
         raw = r.lrange(recent_pos_redis_key(user_id), 0, max(0, int(limit) - 1))
+        if not raw:
+            return []
+        return [val for val in (_decode(x) for x in raw) if val]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def get_recent_negative_items(user_id: str, *, limit: int = RECENT_NEG_MAXLEN, client=None) -> list[str]:
+    """Возвращает последние ``limit`` скипнутых/дизлайкнутых item_key в текущей сессии (TTL 2ч)."""
+    r = client or redis_client
+    try:
+        raw = r.lrange(recent_neg_redis_key(user_id), 0, max(0, int(limit) - 1))
         if not raw:
             return []
         return [val for val in (_decode(x) for x in raw) if val]
@@ -401,6 +420,13 @@ def record_feedback_event(
             wpipe.lpush(rkey, item_key)
             wpipe.ltrim(rkey, 0, RECENT_POS_MAXLEN - 1)
             wpipe.expire(rkey, USER_PROFILE_TTL)
+            # Позитив по треку снимает его из списка недавних скипов текущей сессии
+            wpipe.lrem(recent_neg_redis_key(user_id), 0, item_key)
+        elif new_label == "bad":
+            nkey = recent_neg_redis_key(user_id)
+            wpipe.lpush(nkey, item_key)
+            wpipe.ltrim(nkey, 0, RECENT_NEG_MAXLEN - 1)
+            wpipe.expire(nkey, RECENT_NEG_TTL)
         wpipe.execute()
         return True
     except Exception:  # noqa: BLE001
