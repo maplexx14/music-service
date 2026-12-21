@@ -1,7 +1,7 @@
 import { getTrackDbId } from '../utils/identifiers'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronDown, ThumbsDown, Share, Maximize2, Minimize2 } from '@/components/icons'
+import { ChevronDown, ThumbsDown, Share, Maximize2, Minimize2, Disc3 } from '@/components/icons'
 import { Download, SkipBack, SkipForward, Play, Pause, Shuffle, Repeat1, AlignLeft, ListPlus } from './icons/PlayerIcons'
 import LikeHeart from './LikeHeart'
 import OfflineDownloadButton from './OfflineDownloadButton'
@@ -14,6 +14,7 @@ import {
 import { useLyrics } from '../hooks/useLyrics'
 import { useCompactLayout } from '../hooks/useMediaQuery'
 import { useAuthStore } from '../store/authStore'
+import { useUiSettingsStore } from '../store/uiSettingsStore'
 import { useThemeColor } from '../hooks/useThemeColor'
 import { toast } from '../store/toastStore'
 import { openAddToPlaylist } from '../store/addToPlaylistStore'
@@ -30,6 +31,7 @@ import { beginCloseMorph, isCoverMorphActive, subscribeCoverMorph } from '../uti
 import { usePlaybackProgress } from '../hooks/usePlaybackProgress'
 import { holdHeavyAnimations, morphTransition } from '../services/navigation'
 import LyricsPanel from './LyricsPanel'
+const DesktopCdPlayer = lazy(() => import('./DesktopCdPlayer'))
 import ArtistLink from './ArtistLink'
 import './FullScreenPlayer.css'
 
@@ -261,6 +263,8 @@ function FullScreenPlayer() {
   const materializeTrack = usePlayerStore((s) => s.materializeTrack)
   const materializeCurrentTrack = usePlayerStore((s) => s.materializeCurrentTrack)
   const karaokeMode = usePlayerStore((s) => s.karaokeMode)
+  const fullscreenCdPlayer = useUiSettingsStore((s) => s.fullscreenCdPlayer)
+  const toggleFullscreenCdPlayer = useUiSettingsStore((s) => s.toggleFullscreenCdPlayer)
   const prevTrack = usePlayerStore((s) => s.getPrevTrack())
   const upNext = usePlayerStore((s) => s.getNextTrack(1))
   const [loadingLike, setLoadingLike] = useState(false)
@@ -834,10 +838,20 @@ function FullScreenPlayer() {
       <div className="fullscreen-body">
         <div className="fullscreen-content">
           <div
-            className={`fullscreen-art${lyricsMode ? ' compact' : ''}${artReturn ? ' was-compact' : ''}`}
-            onClick={handleArtTap}
+            className={`fullscreen-art${lyricsMode ? ' compact' : ''}${artReturn ? ' was-compact' : ''}${fullscreenCdPlayer ? ' is-cd-deck' : ''}`}
+            onClick={fullscreenCdPlayer ? undefined : handleArtTap}
           >
-            <div className="fullscreen-art-strip" ref={stripRef}>
+            {fullscreenCdPlayer ? (
+              <div className="fullscreen-art-deck">
+                <Suspense fallback={null}>
+                  <DesktopCdPlayer
+                    presentation={isMobile ? 'mobile' : 'default'}
+                    onPlay={() => togglePlayPause('fullscreen_player')}
+                    showAmbient={false}
+                  />
+                </Suspense>
+              </div>
+            ) : (<div className="fullscreen-art-strip" ref={stripRef}>
               {slides.map(({ track, slot, key }) => {
                 const thumb = resolveCoverUrl(track.cover_url, 'thumb')
                 return (
@@ -880,7 +894,7 @@ function FullScreenPlayer() {
                   />
                 )
               })}
-            </div>
+            </div>)}
             {burst > 0 && <LikeBurst key={burst} onDone={() => setBurst(0)} />}
           </div>
 
@@ -920,6 +934,11 @@ function FullScreenPlayer() {
 
       {expanded && (
         <div className="fullscreen-lyrics-bar">
+          <img
+            className="fullscreen-lyrics-bar-cover"
+            src={resolveCoverUrl(shownTrack.cover_url, 'thumb') || defaultCover}
+            alt={shownTrack.title}
+          />
           <div className="fullscreen-lyrics-bar-info">
             <div className="fullscreen-lyrics-bar-title">{shownTrack.title}</div>
             <div className="fullscreen-lyrics-bar-artist">{shownTrack.artist}</div>
@@ -996,6 +1015,16 @@ function FullScreenPlayer() {
           title={lyricsError ? 'Повторить загрузку текста' : hasLyrics || lyricsLoading ? undefined : 'Текст не найден'}
         >
           <AlignLeft size={22} />
+        </button>
+        <button
+          type="button"
+          className={`fullscreen-tool${fullscreenCdPlayer ? ' active' : ''}`}
+          onClick={toggleFullscreenCdPlayer}
+          aria-pressed={fullscreenCdPlayer}
+          aria-label={fullscreenCdPlayer ? 'Показать обложку' : 'Показать 3D-проигрыватель'}
+          title={fullscreenCdPlayer ? 'Показать обложку' : '3D-проигрыватель'}
+        >
+          <Disc3 size={22} />
         </button>
         {/* «В плейлист» — по центру панели: самое частое действие из неё. */}
         <button

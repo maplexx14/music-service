@@ -285,12 +285,12 @@
   opacity: 0;
   transform: translateY(14%);
   pointer-events: none;
-  transition: transform 720ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 480ms ease;
+  transition: transform 720ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 480ms ease, right 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .hero-deck-reveal.is-revealed {
   opacity: 1;
   transform: none;
-  transition: transform 720ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 480ms ease;
+  transition: transform 720ms cubic-bezier(0.22, 0.61, 0.36, 1), opacity 480ms ease, right 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .hero-deck-reveal.is-restored { transition: none; }
 @media (prefers-reduced-motion: reduce) {
@@ -373,6 +373,7 @@
   z-index: 2;
   display: grid;
   place-items: center;
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .wave-center {
   display: flex;
@@ -424,6 +425,89 @@
   gap: 8px;
   max-width: calc(100% - 32px);
   transform: translateX(-50%);
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flow-lyrics-toggle.is-active {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: var(--text-primary);
+}
+
+.flow-lyrics-toggle:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hero-section.has-desktop-deck.has-flow-lyrics .hero-deck-reveal {
+  right: 48%;
+}
+
+.hero-section.has-desktop-deck.has-flow-lyrics .wave-widget,
+.hero-section.has-desktop-deck.has-flow-lyrics .flow-controls {
+  left: 26%;
+}
+
+.hero-section.has-desktop-deck .hero-flow-ambient {
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1), right 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hero-section.has-desktop-deck.has-flow-lyrics .hero-flow-ambient {
+  left: calc(-24% - var(--flow-glow-inline-outset));
+  right: calc(24% - var(--flow-glow-inline-outset));
+}
+
+.hero-section.has-desktop-deck .cd-deck-queue-track:not(.is-featured) {
+  transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1), visibility 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hero-section.has-desktop-deck.has-flow-lyrics .cd-deck-queue-track:not(.is-featured) {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.hero-section.has-desktop-deck .wave-heading {
+  transition: font-size 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.hero-section.has-desktop-deck.has-flow-lyrics .wave-heading {
+  font-size: clamp(28px, 3.2vw, 46px);
+}
+
+.hero-flow-lyrics {
+  position: absolute;
+  top: 20px;
+  right: 32px;
+  bottom: 20px;
+  left: 52%;
+  z-index: 3;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  animation: hero-flow-lyrics-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes hero-flow-lyrics-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wave-widget,
+  .flow-controls {
+    transition: none;
+  }
+  .hero-flow-lyrics {
+    animation: none;
+  }
 }
 
 .flow-start-button,

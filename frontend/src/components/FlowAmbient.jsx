@@ -268,8 +268,26 @@ export default memo(function FlowAmbient({ paused, coverColor, coverColors }) {
       paint()
     }
 
-    // CdAmbient already shares a 20 Hz clock and pauses out of view.
-    const motionObserver = new MutationObserver(paint)
+    // Coalesce bursty orbit style mutations (3 orbits) and cap ambient redraws (~12 Hz).
+    let lastOrbitPaintAt = 0
+    let scheduledOrbitPaint = 0
+    const MIN_ORBIT_PAINT_MS = 80
+    const scheduleOrbitPaint = () => {
+      if (scheduledOrbitPaint) return
+      const now = performance.now()
+      const wait = Math.max(0, MIN_ORBIT_PAINT_MS - (now - lastOrbitPaintAt))
+      if (!wait) {
+        lastOrbitPaintAt = now
+        paint()
+        return
+      }
+      scheduledOrbitPaint = window.setTimeout(() => {
+        scheduledOrbitPaint = 0
+        lastOrbitPaintAt = performance.now()
+        paint()
+      }, wait)
+    }
+    const motionObserver = new MutationObserver(scheduleOrbitPaint)
     const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
     paintRef.current = paint
     measureRef.current = measure
@@ -297,6 +315,10 @@ export default memo(function FlowAmbient({ paused, coverColor, coverColors }) {
     return () => {
       unsubscribeProgress()
       stopTransition()
+      if (scheduledOrbitPaint) {
+        window.clearTimeout(scheduledOrbitPaint)
+        scheduledOrbitPaint = 0
+      }
       paintRef.current = null
       measureRef.current = null
       startTransitionRef.current = null

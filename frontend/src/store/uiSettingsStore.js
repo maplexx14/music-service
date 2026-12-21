@@ -41,6 +41,7 @@ const defaultSettings = () => ({
   autoDownload: true,
   brushIcons: false,
   vinylDisc: true,
+  fullscreenCdPlayer: false,
   cdPlayerAppearance: { ...DEFAULT_CD_APPEARANCE },
 })
 
@@ -66,6 +67,7 @@ const loadSettings = () => {
       autoDownload: typeof parsed.autoDownload === 'boolean' ? parsed.autoDownload : fallback.autoDownload,
       brushIcons: typeof parsed.brushIcons === 'boolean' ? parsed.brushIcons : fallback.brushIcons,
       vinylDisc: typeof parsed.vinylDisc === 'boolean' ? parsed.vinylDisc : fallback.vinylDisc,
+      fullscreenCdPlayer: typeof parsed.fullscreenCdPlayer === 'boolean' ? parsed.fullscreenCdPlayer : fallback.fullscreenCdPlayer,
       cdPlayerAppearance: restoreCdAppearance(parsed.cdPlayerAppearance, parsed.cdPlayerAppearanceVersion),
     }
   } catch {
@@ -113,6 +115,7 @@ const useUiSettingsStore = create((set) => ({
   toggleAutoDownload: () => set((state) => ({ autoDownload: !state.autoDownload })),
   toggleBrushIcons: () => set((state) => ({ brushIcons: !state.brushIcons })),
   toggleVinylDisc: () => set((state) => ({ vinylDisc: !state.vinylDisc })),
+  toggleFullscreenCdPlayer: () => set((state) => ({ fullscreenCdPlayer: !state.fullscreenCdPlayer })),
   setCdPlayerAppearance: (patch) => set((state) => ({
     cdPlayerAppearance: normalizeCdAppearance({ ...state.cdPlayerAppearance, ...patch }),
   })),
@@ -134,6 +137,7 @@ if (typeof window !== 'undefined') {
           autoDownload: state.autoDownload,
           brushIcons: state.brushIcons,
           vinylDisc: state.vinylDisc,
+          fullscreenCdPlayer: state.fullscreenCdPlayer,
           cdPlayerAppearance: state.cdPlayerAppearance,
           cdPlayerAppearanceVersion: 3,
         })

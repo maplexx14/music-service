@@ -5,95 +5,145 @@ import { AlignLeft } from '@/components/icons'
 import BoltLoader from './BoltLoader'
 import './LyricsPanel.css'
 
-const LINE_TRANSITION = {
-  duration: 360,
-  easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
-}
 // Сколько держим ручной выбор строки, прежде чем вернуться к воспроизведению.
 const SCROLL_HOLD_MS = 3200
 // Один шаг прокрутки на колесо: нотики мыши прилетают пачками.
-const WHEEL_STEP_MS = 220
-const TOUCH_STEP_PX = 26
+const WHEEL_STEP_MS = 120
+const TOUCH_STEP_PX = 28
+// Якорь активной строки — по середине экрана, но на одну строчку выше.
+const ACTIVE_ANCHOR_RATIO = 0.5
+const ACTIVE_MIN_ANCHOR_RATIO = 0.3
+// Каскадная задержка между строками при перелистывании (как в Apple Music).
+const STAGGER_STEP_MS = 42
+const STAGGER_MAX_STEPS = 5
+// Анимируем задержкой только видимую окрестность вокруг активной строки.
+const STAGGER_RADIUS = 6
 
-const centerOf = (props, state) => state.focus ?? props.activeIndex
+const focusOf = (props, state) => state.focus ?? props.activeIndex
 
 class SyncedLyrics extends PureComponent {
   containerRef = createRef()
-  animations = []
-  state = { focus: null }
+  trackRef = createRef()
+  lineRefs = new Map()
+  state = { focus: null, ready: false }
   holdTimer = 0
   lastWheelAt = 0
   touchY = null
+  resizeObserver = null
+  rafId = 0
 
-  // Снимок до изменения DOM сохраняет промежуточные позиции при перемотке.
-  getSnapshotBeforeUpdate(previous, previousState) {
-    const { lines } = this.props
-    const container = this.containerRef.current
-    if (previous.lines !== lines || centerOf(previous, previousState) === centerOf(this.props, this.state) ||
-        !container?.getClientRects().length) return null
-    return new Map(Array.from(container.children, (element) => {
-      const style = getComputedStyle(element)
-      return [element.dataset.lineIndex, {
-        rect: element.getBoundingClientRect(),
-        opacity: style.opacity,
-        visible: style.visibility === 'visible',
-      }]
-    }))
+  setLineRef = (index, element) => {
+    if (element) {
+      this.lineRefs.set(index, element)
+    } else {
+      this.lineRefs.delete(index)
+    }
   }
 
-  cancelAnimations = () => {
-    this.animations.forEach((animation) => animation.cancel())
-    this.animations = []
-  }
-
-  componentDidUpdate(previous, previousState, snapshot) {
-    const { lines } = this.props
-    const changed = previous.lines !== lines ||
-      centerOf(previous, previousState) !== centerOf(this.props, this.state)
-    if (!changed) return
-    this.cancelAnimations()
+  positionTrack = (instant = false, prevFocus = null) => {
     const container = this.containerRef.current
-    if (
-      !snapshot ||
-      !container.animate ||
-      document.documentElement.classList.contains('lite-mode') ||
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    ) return
+    const track = this.trackRef.current
+    if (!container || !track) return
 
-    const direction = centerOf(this.props, this.state) > centerOf(previous, previousState) ? 1 : -1
-    const gap = parseFloat(getComputedStyle(container).rowGap) || 0
-    // Сначала измеряем все строки, затем запускаем только transform/opacity.
-    const positions = Array.from(container.children, (element) => {
-      const style = getComputedStyle(element)
-      return {
-        element,
-        rect: element.getBoundingClientRect(),
-        before: snapshot.get(element.dataset.lineIndex),
-        transform: style.transform,
-        visible: style.visibility === 'visible',
+    const { lines } = this.props
+    if (!lines.length) return
+
+    const focus = Math.max(0, Math.min(lines.length - 1, focusOf(this.props, this.state)))
+    const activeEl = this.lineRefs.get(focus)
+    if (!activeEl) return
+
+    const viewportH = container.clientHeight
+    if (!viewportH) return
+
+    const isCompactMobile =
+      window.matchMedia('(max-width: 768px)').matches &&
+      !container.closest('.fullscreen-player.lyrics-expanded')
+    let anchorY = viewportH * ACTIVE_ANCHOR_RATIO
+    if (!isCompactMobile) {
+      const lineStyle = getComputedStyle(activeEl)
+      const trackStyle = getComputedStyle(track)
+      const oneLineHeight = parseFloat(lineStyle.lineHeight) || activeEl.offsetHeight
+      const rowGap = parseFloat(trackStyle.rowGap) || 0
+      anchorY = Math.max(
+        viewportH * ACTIVE_MIN_ANCHOR_RATIO,
+        anchorY - (oneLineHeight + rowGap)
+      )
+    }
+    anchorY = Math.round(anchorY)
+    const activeCenter = activeEl.offsetTop + activeEl.offsetHeight / 2
+    const offsetY = Math.round(anchorY - activeCenter)
+
+    const isJump = prevFocus === null || Math.abs(focus - prevFocus) > 2
+    const direction = prevFocus !== null && focus < prevFocus ? -1 : 1
+    const origin = prevFocus ?? focus
+
+    this.lineRefs.forEach((el, index) => {
+      if (instant) {
+        el.style.transitionProperty = 'none'
+        el.style.transitionDelay = '0ms'
+      } else {
+        el.style.transitionProperty = ''
+        const distance = Math.abs(index - focus)
+        if (!isJump && distance <= STAGGER_RADIUS) {
+          const rawStep = direction >= 0 ? index - origin : origin - index
+          const clampedStep = Math.max(0, Math.min(STAGGER_MAX_STEPS, rawStep))
+          el.style.transitionDelay = `${clampedStep * STAGGER_STEP_MS}ms`
+        } else {
+          el.style.transitionDelay = '0ms'
+        }
       }
-    }).filter(({ visible }) => visible)
-    this.animations = positions.map(({ element, rect, before: snapshotLine, transform }) => {
-      const before = snapshotLine?.visible ? snapshotLine : null
-      const x = before ? before.rect.left + before.rect.width / 2 - rect.left - rect.width / 2 : 0
-      const y = before
-        ? before.rect.top + before.rect.height / 2 - rect.top - rect.height / 2
-        : direction * (snapshotLine ? 12 : rect.height + gap)
-      const scale = before && rect.width ? before.rect.width / rect.width : 1
-      return element.animate([
-        { transform: `translate(${x}px, ${y}px) scale(${scale}) ${transform}`, opacity: before?.opacity ?? 0 },
-        { transform, opacity: 1 },
-      ], LINE_TRANSITION)
+      el.style.transform = `translate3d(0, ${offsetY}px, 0)`
     })
+
+    if (instant) {
+      // Force reflow so the next non-instant update animates smoothly.
+      void track.offsetHeight
+      this.lineRefs.forEach((el) => {
+        el.style.transitionProperty = ''
+      })
+    }
+  }
+
+  componentDidMount() {
+    this.positionTrack(true)
+    this.rafId = requestAnimationFrame(() => {
+      this.positionTrack(true)
+      this.setState({ ready: true })
+    })
+    if (typeof ResizeObserver !== 'undefined' && this.containerRef.current) {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.positionTrack(true)
+      })
+      this.resizeObserver.observe(this.containerRef.current)
+    }
+  }
+
+  componentDidUpdate(previous, previousState) {
+    const linesChanged = previous.lines !== this.props.lines
+    const prevFocus = focusOf(previous, previousState)
+    const nextFocus = focusOf(this.props, this.state)
+    if (linesChanged) {
+      if (this.state.focus !== null) {
+        this.setState({ focus: null })
+      }
+      this.positionTrack(true)
+      return
+    }
+    if (prevFocus !== nextFocus) {
+      this.positionTrack(false, prevFocus)
+    }
   }
 
   componentWillUnmount() {
-    this.cancelAnimations()
+    cancelAnimationFrame(this.rafId)
     clearTimeout(this.holdTimer)
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect()
+      this.resizeObserver = null
+    }
   }
 
-  // Ручная прокрутка двигает окно из трёх строк. Раскладка остаётся прежней,
-  // меняется только участок текста, а через паузу возвращается автоподстройка.
+  // Ручная прокрутка двигает ленту по строкам; через паузу возвращается автоподстройка.
   scrollBy = (step) => {
     const { lines, activeIndex } = this.props
     if (!lines.length || !step) return
@@ -137,32 +187,48 @@ class SyncedLyrics extends PureComponent {
 
   render() {
     const { lines } = this.props
-    const center = centerOf(this.props, this.state)
-    const firstVisibleIndex = Math.max(0, center - 1)
+    const { ready } = this.state
+    const focus = Math.max(0, Math.min(lines.length - 1, focusOf(this.props, this.state)))
+
     return (
       <div
-        className="lyrics-synced"
+        className={`lyrics-synced${ready ? ' is-ready' : ''}`}
         ref={this.containerRef}
         onWheel={this.onWheel}
         onTouchStart={this.onTouchStart}
         onTouchMove={this.onTouchMove}
         onTouchEnd={this.onTouchEnd}
       >
-        {lines.slice(firstVisibleIndex, center + 2).map((line, offset) => {
-          const index = firstVisibleIndex + offset
-          return (
-            <div
-              key={`${index}-${line.time}`}
-              data-line-index={index}
-              className={`lyrics-line ${index === center ? 'active' : ''} ${index < center ? 'sung' : ''}`}
-              onClick={() => this.select(line)}
-              role="button"
-              tabIndex={0}
-            >
-              {line.text}
-            </div>
-          )
-        })}
+        <div className="lyrics-track" ref={this.trackRef}>
+          {lines.map((line, index) => {
+            const distance = Math.abs(index - focus)
+            const distClass =
+              distance === 0 ? 'active' :
+              distance === 1 ? 'dist-1' :
+              distance === 2 ? 'dist-2' :
+              'dist-far'
+            const stateClass = index < focus ? 'sung' : index > focus ? 'upcoming' : ''
+            return (
+              <div
+                key={`${index}-${line.time}`}
+                ref={(el) => this.setLineRef(index, el)}
+                data-line-index={index}
+                className={`lyrics-line ${distClass}${stateClass ? ` ${stateClass}` : ''}`}
+                onClick={() => this.select(line)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    this.select(line)
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+              >
+                {line.text}
+              </div>
+            )
+          })}
+        </div>
       </div>
     )
   }

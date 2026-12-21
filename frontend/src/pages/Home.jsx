@@ -1,6 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Play, Pause, Flow, Loader2, Home as HomeIcon, History, Settings } from '@/components/icons'
+import { Play, Pause, Flow, Loader2, Home as HomeIcon, History, Settings, AlignLeft } from '@/components/icons'
 import {
   recordRecommendationImpression,
   usePlayerStore,
@@ -21,12 +21,14 @@ import { usePullToRefresh } from '../hooks/usePullToRefresh'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { useScreen } from '../hooks/useScreen'
 import { usePowerSave } from '../hooks/usePowerSave'
+import { useLyrics } from '../hooks/useLyrics'
 import Spinner from '../components/Spinner'
 import BoltLoader from '../components/BoltLoader'
 import ArtistLink from '../components/ArtistLink'
 import Carousel from '../components/Carousel'
 import FlowDiscArc from '../components/FlowDiscArc'
 import DesktopCdPlayer from '../components/DesktopCdPlayer'
+import LyricsPanel from '../components/LyricsPanel'
 import FlowAmbient from '../components/FlowAmbient'
 import FlowHeading from '../components/FlowHeading'
 import HeroHearts from '../components/HeroHearts'
@@ -241,6 +243,7 @@ function Home({ guest = false } = {}) {
   // Текущий трек нужен главной только ради цвета фона под его обложку. Берём
   // лишь обложку и id: подписка на весь объект перерисовывала главную и
   // тогда, когда трек тот же, а объект новый (материализация трека и т.п.).
+  const currentTrack = usePlayerStore((s) => s.currentTrack)
   const currentCoverUrl = usePlayerStore((s) => s.currentTrack?.cover_url)
   const currentTrackId = usePlayerStore((s) => s.currentTrack?.id)
   const hasCurrentTrack = usePlayerStore((s) => !!s.currentTrack)
@@ -248,6 +251,7 @@ function Home({ guest = false } = {}) {
   const powerSave = usePowerSave()
   const mobileViewport = useMediaQuery(MOBILE_HERO_QUERY)
   const [narrowHero, setNarrowHero] = useState(false)
+  const [flowLyricsOpen, setFlowLyricsOpen] = useState(false)
   const heroRef = useRef(null)
   const mobileHero = mobileViewport || narrowHero
   const { active: screenActive, scrollerRef } = useScreen()
@@ -269,6 +273,17 @@ function Home({ guest = false } = {}) {
   }, [cdDisc, mobileHero, screenActive, deckWarm, showHeroPlayer])
   const renderDeck = showHeroPlayer || (deckWarm && !mobileHero)
   const showCdPlayer = cdDisc && showHeroPlayer
+  const { syncedLines, plainText, loading: lyricsLoading, error: lyricsError } = useLyrics(
+    !guest && !mobileHero && showCdPlayer ? currentTrack : null
+  )
+  const hasLyrics = syncedLines.length > 0 || plainText.length > 0
+  const flowLyricsUnavailable = !hasLyrics && !lyricsLoading && !lyricsError
+
+  useEffect(() => {
+    if (flowLyricsUnavailable && flowLyricsOpen) {
+      setFlowLyricsOpen(false)
+    }
+  }, [flowLyricsUnavailable, flowLyricsOpen])
   const mobileDeck = mobileHero && showCdPlayer
   const staticMobileBackdrop = mobileHero && ((!playerRevealed && !isPlaying) || (isIOS && isStandalone))
   // Обложку разбираем и в облегчённом режиме: там фон — сердца (HeroHearts),
@@ -607,7 +622,7 @@ function Home({ guest = false } = {}) {
         </div>
         <div
           ref={heroRef}
-          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
+          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${flowLyricsOpen && !mobileHero && showCdPlayer && hasCurrentTrack ? ' has-flow-lyrics' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
           style={showFlowGlow ? undefined : {
             '--hero-c1': heroColors[0],
             '--hero-c2': heroColors[1],
@@ -738,7 +753,26 @@ function Home({ guest = false } = {}) {
             ) : (
               flowStartControl
             )}
+            {!mobileHero && showCdPlayer && (
+              <button
+                type="button"
+                className={`wave-settings-link flow-lyrics-toggle${flowLyricsOpen ? ' is-active' : ''}`}
+                onClick={() => setFlowLyricsOpen((v) => !v)}
+                disabled={flowLyricsUnavailable}
+                aria-pressed={flowLyricsOpen}
+                aria-label={flowLyricsOpen ? 'Скрыть текст' : 'Показать текст'}
+                title={lyricsError ? 'Повторить загрузку текста' : flowLyricsUnavailable ? 'Текст не найден' : undefined}
+              >
+                <AlignLeft size={18} strokeWidth={2.25} aria-hidden="true" />
+                <span>{flowLyricsOpen ? 'Скрыть текст' : 'Текст'}</span>
+              </button>
+            )}
           </div>}
+          {flowLyricsOpen && !mobileHero && showCdPlayer && hasCurrentTrack && (
+            <div className="hero-flow-lyrics">
+              <LyricsPanel />
+            </div>
+          )}
         </div>
 
         <div className="home-tabs" role="tablist" data-active={activeTab}>
