@@ -373,6 +373,51 @@ class TwoTowerService:
         out = self.user_sess.run(None, {"user_idx": np.array([uidx], dtype=np.int64)})[0]
         return np.asarray(out[0], dtype=np.float32)
 
+    def _encode_cold_start_preferences(
+        self,
+        db: Session,
+        user_id: str,
+        *,
+        max_clusters: int = 3,
+    ) -> list[tuple[np.ndarray, float]]:
+        """Холодный старт THUN: строит векторы интересов из онбординга (preferred_artists / preferred_genres)."""
+        if not self.ready:
+            return []
+        try:
+            from app.models import User
+
+            user = db.get(User, user_id)
+        except Exception:  # noqa: BLE001
+            return []
+        if user is None:
+            return []
+
+        pref_artists = [str(a).strip() for a in (getattr(user, "preferred_artists", None) or []) if str(a).strip()][:10]
+        pref_genres = [str(g).strip() for g in (getattr(user, "preferred_genres", None) or []) if str(g).strip()][:6]
+        if not pref_artists and not pref_genres:
+            return []
+
+        default_genre = pref_genres[0] if pref_genres else None
+        vecs: list[np.ndarray] = []
+        weights: list[float] = []
+        for art in pref_artists:
+            v = self.encode_item(artist=art, genre=default_genre, duration=200.0)
+            if v is not None and float(np.linalg.norm(v)) > 1e-6:
+                vecs.append(v)
+                weights.append(1.0)
+        for gen in pref_genres:
+            v = self.encode_item(artist=None, genre=gen, duration=200.0)
+            if v is not None and float(np.linalg.norm(v)) > 1e-6:
+                vecs.append(v)
+                weights.append(0.75)
+        if not vecs:
+            return []
+        return _cluster_interest_vectors(
+            np.vstack(vecs),
+            np.asarray(weights, dtype=np.float32),
+            max_clusters=max_clusters,
+        )
+
     def encode_user_multi_interest(
         self,
         db: Session,
@@ -387,6 +432,8 @@ class TwoTowerService:
         Не усредняет полярные жанры (например, классику и рок) в один «средний» вектор:
         выделяет отдельные кластеры из последних позитивов и мягко подмешивает
         статичный вектор с учётом ``dynamic_weight`` (ползунок «Опора на недавнее»).
+        Для холодных пользователей (<5 позитивов и без статичного профиля) строит
+        стартовые векторы из онбординга (preferred_artists / preferred_genres).
         """
         from app.rec_stats import get_recent_positive_items
 
@@ -395,6 +442,7 @@ class TwoTowerService:
             user_id, limit=self.dynamic_window, client=redis_client
         )
         clusters: list[tuple[np.ndarray, float]] = []
+        pos_count = 0
         if recent_keys:
             rows = db.execute(
                 select(track_embeddings.c.item_key, track_embeddings.c.emb).where(
@@ -415,6 +463,7 @@ class TwoTowerService:
                     vecs.append(v)
                     weights.append(w)
                     w *= self.dynamic_decay
+            pos_count = len(vecs)
             if vecs:
                 clusters = _cluster_interest_vectors(
                     np.vstack(vecs),
@@ -435,10 +484,17 @@ class TwoTowerService:
             if blended_clusters:
                 return blended_clusters
         if clusters:
+            if static_vec is None and pos_count < 5:
+                cold = self._encode_cold_start_preferences(db, user_id, max_clusters=max_clusters)
+                if cold:
+                    # До 5 позитивов мягко дополняем стартовым профилем онбординга
+                    merged = [(v, cw * 0.65) for v, cw in clusters] + [(v, cw * 0.35) for v, cw in cold]
+                    merged.sort(key=lambda pair: pair[1], reverse=True)
+                    return merged[:max_clusters]
             return clusters
         if static_vec is not None:
             return [(static_vec, 1.0)]
-        return []
+        return self._encode_cold_start_preferences(db, user_id, max_clusters=max_clusters)
 
     def encode_user_dynamic(
         self,

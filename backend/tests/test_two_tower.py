@@ -173,3 +173,46 @@ def test_multi_interest_separates_polar_genres():
     assert len(one_cluster) == 1
 
 
+def test_cold_start_and_session_negative_penalty(sqlite_db, tmp_path):
+    from app.models import User
+    from app.two_tower import TwoTowerService, upsert_item_vector
+
+    svc = TwoTowerService(models_dir=MODELS_DIR)
+    svc.load()
+    if not svc.ready:
+        pytest.skip("Two-Tower ONNX models not present")
+
+    cold_uid = str(uuid.uuid4())
+    user = User(
+        id=cold_uid,
+        username=f"cold_{cold_uid[:8]}",
+        email=f"cold_{cold_uid[:8]}@example.com",
+        hashed_password="x",
+        preferred_artists=["Metallica", "Linkin Park"],
+        preferred_genres=["rock"],
+    )
+    sqlite_db.add(user)
+    sqlite_db.commit()
+
+    class _FakeRedis:
+        def __init__(self):
+            self.lists = {}
+
+        def lrange(self, key, start, end):
+            return self.lists.get(key, [])[start : end + 1]
+
+    r = _FakeRedis()
+    interests = svc.encode_user_multi_interest(sqlite_db, cold_uid, redis_client=r)
+    assert len(interests) >= 1
+    assert interests[0][0].shape == (64,)
+
+    # Проверяем, что недавний скип в сессии снижает tt_score похожего трека
+    v_skip = interests[0][0].copy()
+    upsert_item_vector(sqlite_db, "ytmusic:neg_test_1", v_skip, commit=True)
+    before = svc.score_candidates_tt(sqlite_db, cold_uid, ["ytmusic:neg_test_1"], redis_client=r)["ytmusic:neg_test_1"]
+    r.lists[f"rec:user:recent_neg:{cold_uid}"] = ["ytmusic:neg_test_1"]
+    after = svc.score_candidates_tt(sqlite_db, cold_uid, ["ytmusic:neg_test_1"], redis_client=r)["ytmusic:neg_test_1"]
+    assert after < before - 0.15
+
+
+

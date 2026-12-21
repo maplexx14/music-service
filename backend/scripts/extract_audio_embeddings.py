@@ -202,9 +202,51 @@ def extract_clap_files(audio_dir: Path, out_npz: Path, model_name: str = "laion/
     return {"total_saved": len(keys), "with_audio": len(keys)}
 
 
+def extract_from_db(out_npz: Path) -> dict[str, int]:
+    """Строит ``models/audio_embeddings.npz`` напрямую из Postgres (без CSV-экспорта)."""
+    from app.database import SessionLocal
+    from app.models import Track
+
+    item_keys: list[str] = []
+    vectors: list[np.ndarray] = []
+    with_audio = 0
+
+    with SessionLocal() as db:
+        rows = db.query(
+            Track.id,
+            Track.source,
+            Track.external_id,
+            Track.artist,
+            Track.title,
+            Track.duration,
+            Track.acoustic_features,
+        ).filter(Track.acoustic_features.isnot(None)).all()
+
+    for tid, src, ext, artist, title, dur, af in rows:
+        ikey = canonical_item_key(
+            track_id=str(tid) if tid else None,
+            source=src,
+            external_id=ext,
+            artist=artist,
+            title=title,
+        )
+        if ikey == "unknown":
+            continue
+        vec = acoustic_features_to_vec16(af, duration=float(dur or 0.0))
+        if float(np.linalg.norm(vec)) > 0.0:
+            with_audio += 1
+            item_keys.append(ikey)
+            vectors.append(vec)
+
+    out_npz.parent.mkdir(parents=True, exist_ok=True)
+    mat = np.vstack(vectors).astype(np.float32) if vectors else np.zeros((0, AUDIO_EMB_DIM), dtype=np.float32)
+    np.savez_compressed(str(out_npz), item_keys=np.array(item_keys, dtype=object), audio_embs=mat)
+    return {"total_saved": len(item_keys), "with_audio": with_audio}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Extract audio embeddings for Stage 4 ItemTower")
-    parser.add_argument("--backend", choices=("acoustic", "clap"), default="acoustic")
+    parser.add_argument("--backend", choices=("acoustic", "clap", "db"), default="acoustic")
     parser.add_argument("--exports-dir", type=Path, default=BACKEND_DIR.parent.parent / "exports")
     parser.add_argument("--audio-dir", type=Path, default=BACKEND_DIR / "music_files")
     parser.add_argument("--out", type=Path, default=BACKEND_DIR / "models" / "audio_embeddings.npz")
@@ -213,6 +255,8 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.backend == "clap":
         stats = extract_clap_files(args.audio_dir, args.out)
+    elif args.backend == "db":
+        stats = extract_from_db(args.out)
     else:
         stats = extract_from_exports(args.exports_dir, args.out)
     print(f"Audio embeddings saved to {args.out}: {stats}")

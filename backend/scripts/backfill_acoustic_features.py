@@ -15,6 +15,7 @@ import argparse
 from app.acoustic_features import ANALYZER_VERSION, analyze_track
 from app.database import SessionLocal
 from app.models import Track
+from app.two_tower import init_two_tower, upsert_track_embedding
 
 
 def main() -> None:
@@ -24,8 +25,10 @@ def main() -> None:
     parser.add_argument("--commit-every", type=int, default=25)
     args = parser.parse_args()
 
+    tt_svc = init_two_tower()
     db = SessionLocal()
     analyzed = 0
+    reindexed = 0
     skipped = 0
     failed = 0
     try:
@@ -34,7 +37,7 @@ def main() -> None:
         # cursor before SQLAlchemy can fetch the next page. Keyset pagination
         # gives every committed batch its own ordinary SELECT instead.
         batch_size = max(1, args.commit_every)
-        last_id = 0
+        last_id = ""
         while args.limit <= 0 or analyzed + failed < args.limit:
             remaining = (
                 batch_size
@@ -55,9 +58,11 @@ def main() -> None:
                 break
 
             for track in batch:
-                last_id = track.id
+                last_id = str(track.id)
                 if analyze_track(track):
                     analyzed += 1
+                    if tt_svc is not None and upsert_track_embedding(db, track, service=tt_svc, commit=False):
+                        reindexed += 1
                 else:
                     failed += 1
             db.commit()
@@ -67,7 +72,7 @@ def main() -> None:
     finally:
         db.close()
     print(
-        f"acoustic backfill: analyzed={analyzed} failed={failed} "
+        f"acoustic backfill: analyzed={analyzed} reindexed={reindexed} failed={failed} "
         f"interrupted={skipped} version={ANALYZER_VERSION}"
     )
 
