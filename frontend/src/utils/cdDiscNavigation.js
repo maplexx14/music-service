@@ -23,7 +23,11 @@ export function createCdDiscNavigation({ initial, move, apply, expedite = () => 
     const position = shuffled ? desired.shuffledOrder.indexOf(index) : index
     const target = shuffled ? desired.currentShuffleIndex : desired.currentIndex
     const direction = position >= 0 ? Math.sign(target - position) || 1 : 1
-    const step = position >= 0 ? queueStep({ ...desired, currentIndex: index, currentShuffleIndex: position }, direction) : null
+    const distance = position >= 0 && target >= 0 ? Math.abs(target - position) : 0
+    // Adjacent skips reuse the neighboring queue disc; distant jumps go straight to target.
+    const step = position >= 0 && distance === 1
+      ? queueStep({ ...desired, currentIndex: index, currentShuffleIndex: position }, direction)
+      : null
     const next = step ? { ...desired, currentIndex: step.index, currentShuffleIndex: step.shuffleIndex,
       currentTrack: queue[step.index] } : desired
     const previous = index >= 0 ? { ...desired, currentIndex: index, currentShuffleIndex: position,

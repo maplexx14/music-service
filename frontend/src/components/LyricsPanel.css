@@ -75,8 +75,16 @@
   color: rgba(255, 255, 255, 0.4);
 }
 
+.lyrics-empty-note {
+  font-size: 64px;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.32);
+  user-select: none;
+}
+
 .lyrics-empty-text {
   font-size: var(--text-sm);
+  color: rgba(255, 255, 255, 0.24);
 }
 
 .lyrics-retry {
@@ -152,6 +160,11 @@
 .lyrics-synced .lyrics-line.dist-2 {
   opacity: 0.26;
   filter: blur(2.4px);
+}
+
+.lyrics-synced .lyrics-line.dist-3 {
+  opacity: 0.14;
+  filter: blur(3.6px);
 }
 
 .lyrics-synced .lyrics-line.dist-far {

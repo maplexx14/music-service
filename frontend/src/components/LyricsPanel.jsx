@@ -1,7 +1,6 @@
 import { createRef, PureComponent } from 'react'
 import { usePlayerStore } from '../store/playerStore'
 import { useLyrics, useActiveLyricIndex } from '../hooks/useLyrics'
-import { AlignLeft } from '@/components/icons'
 import BoltLoader from './BoltLoader'
 import './LyricsPanel.css'
 
@@ -197,6 +196,7 @@ class SyncedLyrics extends PureComponent {
               distance === 0 ? 'active' :
               distance === 1 ? 'dist-1' :
               distance === 2 ? 'dist-2' :
+              distance <= 4 ? 'dist-3' :
               'dist-far'
             const stateClass = index < focus ? 'sung' : index > focus ? 'upcoming' : ''
             return (
@@ -254,7 +254,7 @@ function LyricsPanel({ isolateTouches = false }) {
     return (
       <div className="lyrics-panel">
         <div className="lyrics-empty">
-          <AlignLeft size={32} strokeWidth={1.5} />
+          <div className="lyrics-empty-note" aria-hidden="true">♪</div>
           <div className="lyrics-empty-text">{error ? 'Не удалось загрузить текст' : 'Текст не найден'}</div>
           {error && <button type="button" className="lyrics-retry" onClick={retry}>Повторить</button>}
         </div>

@@ -265,6 +265,7 @@ function FullScreenPlayer() {
   const karaokeMode = usePlayerStore((s) => s.karaokeMode)
   const fullscreenCdPlayer = useUiSettingsStore((s) => s.fullscreenCdPlayer)
   const toggleFullscreenCdPlayer = useUiSettingsStore((s) => s.toggleFullscreenCdPlayer)
+  const showFullscreenCdPlayer = fullscreenCdPlayer && !isMobile
   const prevTrack = usePlayerStore((s) => s.getPrevTrack())
   const upNext = usePlayerStore((s) => s.getNextTrack(1))
   const [loadingLike, setLoadingLike] = useState(false)
@@ -838,14 +839,14 @@ function FullScreenPlayer() {
       <div className="fullscreen-body">
         <div className="fullscreen-content">
           <div
-            className={`fullscreen-art${lyricsMode ? ' compact' : ''}${artReturn ? ' was-compact' : ''}${fullscreenCdPlayer ? ' is-cd-deck' : ''}`}
-            onClick={fullscreenCdPlayer ? undefined : handleArtTap}
+            className={`fullscreen-art${lyricsMode ? ' compact' : ''}${artReturn ? ' was-compact' : ''}${showFullscreenCdPlayer ? ' is-cd-deck' : ''}`}
+            onClick={showFullscreenCdPlayer ? undefined : handleArtTap}
           >
-            {fullscreenCdPlayer ? (
+            {showFullscreenCdPlayer ? (
               <div className="fullscreen-art-deck">
                 <Suspense fallback={null}>
                   <DesktopCdPlayer
-                    presentation={isMobile ? 'mobile' : 'default'}
+                    presentation="default"
                     onPlay={() => togglePlayPause('fullscreen_player')}
                     showAmbient={false}
                   />
@@ -1016,16 +1017,18 @@ function FullScreenPlayer() {
         >
           <AlignLeft size={22} />
         </button>
-        <button
-          type="button"
-          className={`fullscreen-tool${fullscreenCdPlayer ? ' active' : ''}`}
-          onClick={toggleFullscreenCdPlayer}
-          aria-pressed={fullscreenCdPlayer}
-          aria-label={fullscreenCdPlayer ? 'Показать обложку' : 'Показать 3D-проигрыватель'}
-          title={fullscreenCdPlayer ? 'Показать обложку' : '3D-проигрыватель'}
-        >
-          <Disc3 size={22} />
-        </button>
+        {!isMobile && (
+          <button
+            type="button"
+            className={`fullscreen-tool${fullscreenCdPlayer ? ' active' : ''}`}
+            onClick={toggleFullscreenCdPlayer}
+            aria-pressed={fullscreenCdPlayer}
+            aria-label={fullscreenCdPlayer ? 'Показать обложку' : 'Показать 3D-проигрыватель'}
+            title={fullscreenCdPlayer ? 'Показать обложку' : '3D-проигрыватель'}
+          >
+            <Disc3 size={22} />
+          </button>
+        )}
         {/* «В плейлист» — по центру панели: самое частое действие из неё. */}
         <button
           type="button"

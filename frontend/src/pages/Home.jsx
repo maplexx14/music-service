@@ -273,17 +273,9 @@ function Home({ guest = false } = {}) {
   }, [cdDisc, mobileHero, screenActive, deckWarm, showHeroPlayer])
   const renderDeck = showHeroPlayer || (deckWarm && !mobileHero)
   const showCdPlayer = cdDisc && showHeroPlayer
-  const { syncedLines, plainText, loading: lyricsLoading, error: lyricsError } = useLyrics(
+  const { error: lyricsError } = useLyrics(
     !guest && !mobileHero && showCdPlayer ? currentTrack : null
   )
-  const hasLyrics = syncedLines.length > 0 || plainText.length > 0
-  const flowLyricsUnavailable = !hasLyrics && !lyricsLoading && !lyricsError
-
-  useEffect(() => {
-    if (flowLyricsUnavailable && flowLyricsOpen) {
-      setFlowLyricsOpen(false)
-    }
-  }, [flowLyricsUnavailable, flowLyricsOpen])
   const mobileDeck = mobileHero && showCdPlayer
   const staticMobileBackdrop = mobileHero && ((!playerRevealed && !isPlaying) || (isIOS && isStandalone))
   // Обложку разбираем и в облегчённом режиме: там фон — сердца (HeroHearts),
@@ -758,10 +750,9 @@ function Home({ guest = false } = {}) {
                 type="button"
                 className={`wave-settings-link flow-lyrics-toggle${flowLyricsOpen ? ' is-active' : ''}`}
                 onClick={() => setFlowLyricsOpen((v) => !v)}
-                disabled={flowLyricsUnavailable}
                 aria-pressed={flowLyricsOpen}
                 aria-label={flowLyricsOpen ? 'Скрыть текст' : 'Показать текст'}
-                title={lyricsError ? 'Повторить загрузку текста' : flowLyricsUnavailable ? 'Текст не найден' : undefined}
+                title={lyricsError ? 'Повторить загрузку текста' : undefined}
               >
                 <AlignLeft size={18} strokeWidth={2.25} aria-hidden="true" />
                 <span>{flowLyricsOpen ? 'Скрыть текст' : 'Текст'}</span>
