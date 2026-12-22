@@ -33,7 +33,7 @@ test('metadata and playback updates for the same desired disc do not accelerate 
   assert.equal(env.navigation.isBusy(), false)
 })
 
-test('rapid skips keep the moving belt intact and advance its real visible neighbors toward the latest track', () => {
+test('rapid skips keep the moving belt intact and jump straight to the latest distant track', () => {
   const env = environment()
   env.navigation.request(env.state(1))
   env.navigation.request(env.state(2))
@@ -46,9 +46,7 @@ test('rapid skips keep the moving belt intact and advance its real visible neigh
   env.tick()
   env.moves[1].done()
   env.tick()
-  env.moves[2].done()
-  env.tick()
-  assert.deepEqual(env.moves.map(({ from, to }) => [from, to]), [['a', 'b'], ['b', 'c'], ['c', 'd']])
+  assert.deepEqual(env.moves.map(({ from, to }) => [from, to]), [['a', 'b'], ['b', 'd']])
   assert.equal(env.applied.at(-1), 'd')
   assert.equal(env.navigation.isBusy(), false)
 })
@@ -67,11 +65,15 @@ test('a quick reversal uses the disc that actually arrived instead of the audio 
   assert.equal(env.navigation.isBusy(), false)
 })
 
-test('catching up follows the shuffled order of the visible queue', () => {
+test('adjacent skip follows shuffled order and distant jump goes straight to target', () => {
   const env = environment([2, 0, 3, 1])
+  env.navigation.request(env.state(1))
+  env.moves[0].done()
+  env.tick()
   env.navigation.request(env.state(3))
-  for (let index = 0; index < 3; index++) { env.moves[index].done(); env.tick() }
-  assert.deepEqual(env.moves.map(({ from, to }) => [from, to]), [['c', 'a'], ['a', 'd'], ['d', 'b']])
+  env.moves[1].done()
+  env.tick()
+  assert.deepEqual(env.moves.map(({ direction, from, to }) => [direction, from, to]), [[1, 'c', 'a'], [1, 'a', 'b']])
   assert.equal(env.applied.at(-1), 'b')
 })
 
