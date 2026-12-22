@@ -10,9 +10,9 @@ const SCROLL_HOLD_MS = 3200
 // Один шаг прокрутки на колесо: нотики мыши прилетают пачками.
 const WHEEL_STEP_MS = 120
 const TOUCH_STEP_PX = 28
-// Якорь активной строки — по середине экрана, но на одну строчку выше.
-const ACTIVE_ANCHOR_RATIO = 0.5
-const ACTIVE_MIN_ANCHOR_RATIO = 0.3
+// Якорь активной строки — чуть выше середины экрана (на компактном мобильном — по центру).
+const ACTIVE_ANCHOR_RATIO = 0.45
+const ACTIVE_MOBILE_ANCHOR_RATIO = 0.5
 // Каскадная задержка между строками при перелистывании (как в Apple Music).
 const STAGGER_STEP_MS = 42
 const STAGGER_MAX_STEPS = 5
@@ -58,18 +58,9 @@ class SyncedLyrics extends PureComponent {
     const isCompactMobile =
       window.matchMedia('(max-width: 768px)').matches &&
       !container.closest('.fullscreen-player.lyrics-expanded')
-    let anchorY = viewportH * ACTIVE_ANCHOR_RATIO
-    if (!isCompactMobile) {
-      const lineStyle = getComputedStyle(activeEl)
-      const trackStyle = getComputedStyle(track)
-      const oneLineHeight = parseFloat(lineStyle.lineHeight) || activeEl.offsetHeight
-      const rowGap = parseFloat(trackStyle.rowGap) || 0
-      anchorY = Math.max(
-        viewportH * ACTIVE_MIN_ANCHOR_RATIO,
-        anchorY - (oneLineHeight + rowGap)
-      )
-    }
-    anchorY = Math.round(anchorY)
+    const anchorY = Math.round(
+      viewportH * (isCompactMobile ? ACTIVE_MOBILE_ANCHOR_RATIO : ACTIVE_ANCHOR_RATIO)
+    )
     const activeCenter = activeEl.offsetTop + activeEl.offsetHeight / 2
     const offsetY = Math.round(anchorY - activeCenter)
 

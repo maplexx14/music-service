@@ -2,21 +2,20 @@ import { memo, useEffect, useRef } from 'react'
 import ambientMask from '../assets/cd-ambient-rays.png'
 import { heavyAnimationsHeld, onHeavyAnimationsHold } from '../services/navigation'
 
-// Share a 20 Hz clock: compositor animations of these oversized translucent
-// layers otherwise make the GPU blend them at the monitor's full refresh rate.
+// Share one rAF clock across orbits so rotation stays synced to display refresh.
 const orbitSubscribers = new Set()
-let orbitTimer = null
+let orbitRaf = 0
 function subscribeOrbit(callback) {
   orbitSubscribers.add(callback)
-  const tick = () => {
-    const at = performance.now()
+  const tick = (at) => {
+    orbitRaf = 0
     for (const subscriber of orbitSubscribers) subscriber(at)
-    orbitTimer = orbitSubscribers.size ? setTimeout(tick, 50) : null
+    if (orbitSubscribers.size) orbitRaf = requestAnimationFrame(tick)
   }
-  if (orbitTimer === null) orbitTimer = setTimeout(tick, 50)
+  if (!orbitRaf) orbitRaf = requestAnimationFrame(tick)
   return () => {
     orbitSubscribers.delete(callback)
-    if (!orbitSubscribers.size) { clearTimeout(orbitTimer); orbitTimer = null }
+    if (!orbitSubscribers.size && orbitRaf) { cancelAnimationFrame(orbitRaf); orbitRaf = 0 }
   }
 }
 
@@ -90,7 +89,7 @@ export default memo(function CdAmbient({ paused, blur = 0 }) {
       else if (!unsubscribe) {
         previous = performance.now()
         unsubscribe = subscribeOrbit(at => {
-          orbitElapsedRef.current = (orbitElapsedRef.current + at - previous) % duration
+          orbitElapsedRef.current = (orbitElapsedRef.current + Math.max(0, at - previous)) % duration
           previous = at
           paintOrbit()
         })
