@@ -772,6 +772,8 @@ class TwoTowerService:
         max_per_artist: int = 3,
         min_novel_share: float = 0.5,
         dynamic_weight: float = 0.70,
+        min_sim: float = 0.35,
+        filter_poor_items: bool = True,
     ) -> tuple[list[Track], dict[str, float]]:
         """Достаёт до ``limit`` треков-кандидатов из ``pgvector`` и резолвит их в ``Track``."""
         novel_share = min(1.0, max(0.0, float(min_novel_share)))
@@ -780,10 +782,38 @@ class TwoTowerService:
         if not top_pairs:
             return [], {}
 
+        # Отсеиваем низкое сходство и треки с плохим глобальным pos_rate (cnt >= 3, rate < 0.25)
+        poor_keys: set[str] = set()
+        if filter_poor_items and db.get_bind().dialect.name == "postgresql":
+            try:
+                from app.cache import redis_client
+                from app.rec_features import parse_counter_pair
+                from app.rec_stats import ITEM_STATS_KEY
+
+                cand_keys = [ikey for ikey, _s in top_pairs]
+                raw_stats = redis_client.hmget(ITEM_STATS_KEY, cand_keys)
+                for ikey, raw_val in zip(cand_keys, raw_stats or ()):
+                    if not raw_val:
+                        continue
+                    cnt, pos = parse_counter_pair(raw_val)
+                    if cnt >= 3 and (pos / float(cnt)) < 0.25:
+                        poor_keys.add(ikey)
+            except Exception:  # noqa: BLE001
+                pass
+
+        filtered_pairs = [
+            (ikey, sim)
+            for ikey, sim in top_pairs
+            if ikey not in poor_keys and (min_sim <= 0.0 or sim >= min_sim)
+        ]
+        # Мягкий фолбэк: если строгий порог отрезал почти всё (например, в тестах), ослабляем min_sim
+        if len(filtered_pairs) < min(limit, len(top_pairs)):
+            filtered_pairs = [(ikey, sim) for ikey, sim in top_pairs if ikey not in poor_keys] or top_pairs
+
         local_ids: list[str] = []
         ext_pairs: list[tuple[str, str]] = []
         sim_by_key: dict[str, float] = {}
-        for ikey, sim in top_pairs:
+        for ikey, sim in filtered_pairs:
             sim_by_key[ikey] = sim
             if ikey.startswith("local:"):
                 local_ids.append(ikey[6:])
@@ -824,7 +854,7 @@ class TwoTowerService:
         familiar_items: list[tuple[Track, str, float]] = []
         artist_counts: dict[str, int] = {}
         seen_track_ids: set[str] = set()
-        for ikey, sim in top_pairs:
+        for ikey, sim in filtered_pairs:
             t = by_key.get(ikey)
             if t is None or t.id in seen_track_ids or t.id in excl_ids:
                 continue

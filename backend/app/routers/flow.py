@@ -5089,8 +5089,10 @@ async def _compute_flow(
         artist, _title = _item_artist_title(candidate)
         return _artist_affinity(artist, familiar_artists) is None
 
-    # ─── Этап 3: Two-Tower отбор кандидатов (UserTower ONNX <1мс -> топ-100 pgvector) ───
+    # ─── Этап 3: THUN (Two-Tower) отбор кандидатов ───
     # Лимиты управляются ползунками «Настроить поток»: explore_ratio, variety, recent.
+    # Потолок 20..45 кандидатов держит долю THUN в коридоре ~20–30%, не вытесняя radio/favorite/liked.
+    tt_limit = min(45, max(20, round(60 * float(explore_ratio))))
     tt_min_novel_share = min(0.95, max(0.0, float(explore_ratio)))
     tt_max_per_artist = max(1, round(5 - 4 * tuning.variety))
     tt_dynamic_weight = round(0.15 + 0.80 * tuning.recent, 3)
@@ -5104,7 +5106,7 @@ async def _compute_flow(
                 tt_svc.retrieve_candidate_tracks,
                 db,
                 user_id,
-                limit=100,
+                limit=tt_limit,
                 exclude_ids=excl_ids,
                 exclude_external_ids=excl_videos,
                 banned_artists=profile["banned_artists"],
@@ -5334,6 +5336,14 @@ async def _compute_flow(
                     except Exception:  # noqa: BLE001
                         pass
                     logger.warning("flow two_tower score_candidates failed user=%s", user_id, exc_info=True)
+        # Нейтральная импутация tt_score для свежих треков (radio/explore), которых ещё нет в track_embeddings:
+        # без этого DER видел 0.85 у two_tower против 0.0 у radio и искусственно вытеснял radio.
+        observed_tt = sorted(tt_score_by_identity.values())
+        if observed_tt:
+            med_tt = observed_tt[len(observed_tt) // 2]
+            neutral_tt_score = min(0.55, max(0.25, float(med_tt)))
+        else:
+            neutral_tt_score = 0.40
         batch_inputs = []
         for cand in batch_cands:
             c_artist, c_title = _item_artist_title(cand)
@@ -5352,7 +5362,7 @@ async def _compute_flow(
                     "genre": c_genre,
                     "duration": c_dur or 0,
                     "features": _score_features(cand),
-                    "tt_score": tt_score_by_identity.get(_item_identity(cand), 0.0),
+                    "tt_score": tt_score_by_identity.get(_item_identity(cand), neutral_tt_score),
                 }
             )
         ens_hour = float(hour if hour is not None else ranking_now.hour)
@@ -5385,6 +5395,29 @@ async def _compute_flow(
                     "item_prev_cnt": int(it_c),
                 }
             if rec_v2_mode == "active":
+                # Гибридный ранкинг: 0.55 * rank(DER) + 0.45 * rank(_flow_score).
+                # Сохраняет доменные сигналы (язык/алфавит, Last.fm proximity, акустика, хитовость),
+                # усиливая их ансамблем DER вместо полной замены.
+                n_b = len(batch_cands)
+                if n_b > 1:
+                    der_order = sorted(
+                        range(n_b),
+                        key=lambda i: ensemble_scores_by_identity.get(_item_identity(batch_cands[i]), 0.0),
+                    )
+                    flow_order = sorted(
+                        range(n_b),
+                        key=lambda i: _flow_score(batch_cands[i]),
+                    )
+                    r_der = [0.0] * n_b
+                    r_flow = [0.0] * n_b
+                    denom = float(n_b - 1)
+                    for pos_i, idx in enumerate(der_order):
+                        r_der[idx] = pos_i / denom
+                    for pos_i, idx in enumerate(flow_order):
+                        r_flow[idx] = pos_i / denom
+                    for idx, cand in enumerate(batch_cands):
+                        ident = _item_identity(cand)
+                        ensemble_scores_by_identity[ident] = 0.55 * r_der[idx] + 0.45 * r_flow[idx]
                 batch_cands.sort(
                     key=lambda cand: -ensemble_scores_by_identity.get(_item_identity(cand), 0.0)
                 )
@@ -5398,8 +5431,8 @@ async def _compute_flow(
             # Мягкий штраф за «усталость» многократно показанных favorite/local треков
             origin = origin_by_identity.get(ident, "")
             item_cnt = item_prev_cnt_by_identity.get(ident, 0)
-            if origin in ("favorite", "local") and item_cnt >= 3:
-                base -= min(0.18, 0.03 * (item_cnt - 2))
+            if origin in ("favorite", "local") and item_cnt >= 4:
+                base -= min(0.12, 0.03 * (item_cnt - 3))
             return base
         return _flow_score(candidate)
 
