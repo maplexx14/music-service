@@ -518,32 +518,32 @@ async def _resolve_cached(
     )
 
 
+class _NoProgressiveStream(RuntimeError):
+    """У трека нет прогрессивного MP3-потока (не DRM — пробуем HLS напрямую)."""
+
+
 async def _resolve_and_cache(
     track_id: str, permalink: str, key: str
 ) -> tuple[str, str, Optional[int], bool]:
     try:
         url, ext, total = await audio_call(_resolve_blocking, permalink)
     except Exception as ytdlp_exc:  # noqa: BLE001
-        # yt-dlp получает метаданные по permalink. SoundCloud иногда отвечает
-        # на этот запрос 404, хотя трек с тем же числовым id воспроизводится в
-        # веб-плеере. В таком случае API v2 и его transcodings — независимый
-        # и более устойчивый способ получить аудио.
         try:
             url, ext, total = await _resolve_via_api(track_id)
             logger.info("SoundCloud API fallback resolved track %s after yt-dlp failure", track_id)
         except Exception as api_exc:  # noqa: BLE001
-            # Не превращаем ошибку метаданных yt-dlp в «трек удалён»: это как
-            # раз тот ложный 404, который наблюдался у существующих треков.
-            # Подтверждённый TrackUnavailable возможен только от API fallback.
             if isinstance(api_exc, TrackUnavailable):
                 raise api_exc from ytdlp_exc
-            logger.warning(
-                "SoundCloud resolve failed for %s; yt-dlp: %s; API fallback: %s",
-                track_id,
-                ytdlp_exc,
-                api_exc,
-                exc_info=True,
-            )
+            if isinstance(api_exc, _NoProgressiveStream):
+                logger.info("SoundCloud track %s has no progressive stream — handing off to HLS", track_id)
+            else:
+                logger.warning(
+                    "SoundCloud resolve failed for %s; yt-dlp: %s; API fallback: %s",
+                    track_id,
+                    ytdlp_exc,
+                    api_exc,
+                    exc_info=True,
+                )
             await set_cache_async(key, {"transient": True}, expire=_TRANSIENT_TTL)
             raise TransientResolveError(track_id) from api_exc
 
@@ -791,7 +791,7 @@ async def _resolve_via_api(track_id: str) -> tuple[str, str, Optional[int]]:
     if not progressive:
         if has_drm:
             raise TrackUnavailable(track_id)
-        raise RuntimeError("SoundCloud API returned no progressive audio stream")
+        raise _NoProgressiveStream(f"SoundCloud track {track_id} has no progressive audio stream")
     progressive.sort(
         key=lambda item: (
             "mpeg" in str(item.get("format", {}).get("mime_type", "")),

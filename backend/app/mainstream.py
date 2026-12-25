@@ -55,7 +55,19 @@ _semaphores: dict[int, asyncio.Semaphore] = {}
 _inflight: dict[tuple[int, str], asyncio.Task] = {}
 
 
+# Last.fm перевёл getinfo/gettoptracks/getsimilar в Pro (403 error 33),
+# поэтому при 403/Pro-ошибке автоматически переключаемся на бесплатный Deezer API.
+_DEEZER_API = "https://api.deezer.com"
+_LFM_BLOCKED_KEY = "mainstream:lastfm_pro_blocked"
+_LFM_BLOCKED_TTL = 24 * 3600
+_DEEZER_HEADERS = {"User-Agent": "BoltMusic/1.0 (+https://boltms.ru)"}
+
+
 def available() -> bool:
+    return True
+
+
+def _lastfm_configured() -> bool:
     return bool(os.getenv("LASTFM_API_KEY"))
 
 
@@ -65,6 +77,81 @@ def _sem() -> asyncio.Semaphore:
     if semaphore is None:
         semaphore = _semaphores[loop_id] = asyncio.Semaphore(_CONCURRENCY)
     return semaphore
+
+
+async def _find_deezer_artist(client: httpx.AsyncClient, artist: str) -> Optional[dict]:
+    resp = await client.get(
+        f"{_DEEZER_API}/search/artist",
+        params={"q": artist, "limit": 5},
+        headers=_DEEZER_HEADERS,
+    )
+    resp.raise_for_status()
+    items = (resp.json() or {}).get("data") or []
+    if not items:
+        return None
+    target = artist_key(artist)
+    for item in items:
+        if artist_key(str(item.get("name") or "")) == target:
+            return item
+    return items[0]
+
+
+async def _fetch_deezer_hits(artist: str) -> Optional[dict]:
+    key = _CACHE_KEY.format(artist_key(artist))
+    try:
+        async with _sem():
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                found = await _find_deezer_artist(client, artist)
+                if not found or not found.get("id"):
+                    result = {"listeners": 0, "top": []}
+                    await set_cache_async(key, result, expire=_UNKNOWN_TTL)
+                    return result
+                aid = found["id"]
+                fans = int(found.get("nb_fan") or 0)
+                top_resp = await client.get(
+                    f"{_DEEZER_API}/artist/{aid}/top",
+                    params={"limit": TOP_TRACKS},
+                    headers=_DEEZER_HEADERS,
+                )
+                top_resp.raise_for_status()
+                tracks = (top_resp.json() or {}).get("data") or []
+    except Exception as exc:  # noqa: BLE001
+        logger.info("mainstream deezer lookup failed artist=%r: %s", artist, exc)
+        return None
+    # Берём title_short, чтобы не мешались хвосты "(Remastered 2021)"
+    names = [
+        str(t.get("title_short") or t.get("title") or "").strip()
+        for t in tracks[:TOP_TRACKS]
+        if (t.get("title_short") or t.get("title"))
+    ]
+    result = {"listeners": fans, "top": names, "src": "deezer"}
+    await set_cache_async(key, result, expire=_TTL if names else _UNKNOWN_TTL)
+    return result
+
+
+async def _fetch_deezer_similar(artist: str) -> list[str]:
+    key = _SIMILAR_KEY.format(artist_key(artist))
+    try:
+        async with _sem():
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                found = await _find_deezer_artist(client, artist)
+                if not found or not found.get("id"):
+                    await set_cache_async(key, [], expire=_UNKNOWN_TTL)
+                    return []
+                aid = found["id"]
+                rel_resp = await client.get(
+                    f"{_DEEZER_API}/artist/{aid}/related",
+                    params={"limit": SIMILAR_LIMIT},
+                    headers=_DEEZER_HEADERS,
+                )
+                rel_resp.raise_for_status()
+                related = (rel_resp.json() or {}).get("data") or []
+    except Exception as exc:  # noqa: BLE001
+        logger.info("mainstream deezer similar failed artist=%r: %s", artist, exc)
+        return []
+    names = [str(item.get("name") or "").strip() for item in related if item.get("name")]
+    await set_cache_async(key, names, expire=_TTL if names else _UNKNOWN_TTL)
+    return names
 
 
 async def _call(client: httpx.AsyncClient, method: str, artist: str, **params) -> dict:
@@ -84,8 +171,11 @@ async def _call(client: httpx.AsyncClient, method: str, artist: str, **params) -
 
 
 async def _fetch(artist: str) -> Optional[dict]:
-    """{"listeners", "top"} из Last.fm и в кэш; None — сеть не ответила."""
+    """{"listeners", "top"} из Last.fm (или Deezer при Pro/403) и в кэш; None — сеть не ответила."""
     key = _CACHE_KEY.format(artist_key(artist))
+    lfm_blocked = await get_cache_async(_LFM_BLOCKED_KEY)
+    if not _lastfm_configured() or lfm_blocked:
+        return await _fetch_deezer_hits(artist)
     try:
         async with _sem():
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
@@ -93,16 +183,24 @@ async def _fetch(artist: str) -> Optional[dict]:
                     _call(client, "artist.getinfo", artist),
                     _call(client, "artist.gettoptracks", artist, limit=TOP_TRACKS),
                 )
+    except httpx.HTTPStatusError as exc:
+        if exc.response is not None and exc.response.status_code == 403:
+            await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+            logger.info("mainstream last.fm returned 403 — switching to Deezer for 24h")
+            return await _fetch_deezer_hits(artist)
+        logger.info("mainstream lookup failed artist=%r: %s", artist, exc)
+        return await _fetch_deezer_hits(artist)
     except Exception as exc:  # noqa: BLE001 — внешний сервис не должен ронять волну
         logger.info("mainstream lookup failed artist=%r: %s", artist, exc)
-        return None
+        return await _fetch_deezer_hits(artist)
     errors = {payload.get("error") for payload in (info, top) if "error" in payload}
     if errors:
+        if 33 in errors:
+            await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+            return await _fetch_deezer_hits(artist)
         if errors != {_NOT_FOUND}:
-            # Лимит частоты, временный сбой, плохой ключ — это не ответ про
-            # артиста, кэшировать нельзя.
             logger.info("mainstream lookup error artist=%r: %s", artist, sorted(errors))
-            return None
+            return await _fetch_deezer_hits(artist)
         result = {"listeners": 0, "top": []}
         await set_cache_async(key, result, expire=_UNKNOWN_TTL)
         return result
@@ -169,30 +267,40 @@ async def artist_hits(
 
 
 async def similar_artists(artist: str) -> list[str]:
-    """Соседи артиста по Last.fm (artist.getSimilar), самые похожие первыми.
+    """Соседи артиста по Last.fm (или Deezer при Pro/403), самые похожие первыми.
 
-    Кэш на ``_TTL``: граф похожести меняется медленно. Ошибка или нет ключа —
-    пустой список без кэша.
+    Кэш на ``_TTL``: граф похожести меняется медленно.
     """
     key = _SIMILAR_KEY.format(artist_key(artist))
     cached = await get_cache_async(key)
     if isinstance(cached, list):
         return cached
-    if not available():
-        return []
+    lfm_blocked = await get_cache_async(_LFM_BLOCKED_KEY)
+    if not _lastfm_configured() or lfm_blocked:
+        return await _fetch_deezer_similar(artist)
     try:
         async with _sem():
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
                 payload = await _call(
                     client, "artist.getsimilar", artist, limit=SIMILAR_LIMIT
                 )
+    except httpx.HTTPStatusError as exc:
+        if exc.response is not None and exc.response.status_code == 403:
+            await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+            return await _fetch_deezer_similar(artist)
+        logger.info("mainstream similar failed artist=%r: %s", artist, exc)
+        return await _fetch_deezer_similar(artist)
     except Exception as exc:  # noqa: BLE001 — внешний сервис не должен ронять волну
         logger.info("mainstream similar failed artist=%r: %s", artist, exc)
-        return []
+        return await _fetch_deezer_similar(artist)
     if "error" in payload:
+        if payload.get("error") == 33:
+            await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+            return await _fetch_deezer_similar(artist)
         if payload.get("error") == _NOT_FOUND:
             await set_cache_async(key, [], expire=_UNKNOWN_TTL)
-        return []
+            return []
+        return await _fetch_deezer_similar(artist)
     found = (payload.get("similarartists") or {}).get("artist") or []
     if isinstance(found, dict):
         found = [found]

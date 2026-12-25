@@ -121,7 +121,22 @@ from app.rec_rollout import (
     RETRIEVER_VERSION,
     rec_v2_assignment_for_user,
 )
-from app.rec_stats import record_impression_session
+from app.rec_stats import (
+    consume_rescue_anchor,
+    get_fast_skip_artists,
+    has_rescue_anchor,
+    record_impression_session,
+)
+
+# Версии треков с повышенным скип-рейтом в потоке (live/slowed/reverb/karaoke)
+_JUNK_VERSION_RE = re.compile(
+    r"\b(?:acoustic\s+live|live\s+version|live\s+at|slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_junk_version(title: str) -> bool:
+    return bool(title and _JUNK_VERSION_RE.search(title))
 from app.two_tower import get_two_tower
 from app.recommendation_scoring import (
     ALGORITHM_VERSION,
@@ -3768,6 +3783,9 @@ async def _take_ready_portion(
     queued = {f"local:{item_id}" for item_id in excl_local} | excl_external
     # Метку ставят скип/дизлайк после коммита (recommendation_cache.
     # mark_negative_signal). Нет её или она старше порции — в БД идти незачем.
+    if has_rescue_anchor(user_id):
+        return None, "rescue"
+    fskip_artists = get_fast_skip_artists(user_id)
     if isinstance(negative_at, (int, float)) and negative_at >= created:
         protected = {
             artist_key(name)
@@ -3780,6 +3798,8 @@ async def _take_ready_portion(
         )
     else:
         negatives, bad_artists = set(), set()
+    if fskip_artists:
+        bad_artists = set(bad_artists) | set(fskip_artists)
     # stream_url собраны под адрес, с которым считалась порция; отдаём под тот,
     # с которого пришёл этот запрос (другой домен, туннель, нет меты у воркера).
     built_for = str(payload.get("base_url") or "")
@@ -4343,6 +4363,8 @@ async def _compute_flow(
             now=ranking_now,
         )
         score = score_track(item, **score_inputs)
+        if _is_junk_version(title) and _item_identity(item) not in liked_identities:
+            score -= 0.85
         is_novel_artist = _artist_affinity(artist, profile.get("artist_weight") or {}) is None
         # Keep the score itself continuous. A higher discovery target is
         # enforced after ranking, so relevance still decides which new tracks
@@ -5049,7 +5071,9 @@ async def _compute_flow(
         # (origin favorite) сверх 18 лайков, итого 53% волны из коллекции.
         liked_identities.add(_item_identity(t))
         origin_by_identity.setdefault(_item_identity(t), "favorite")
+    fskip_artists = get_fast_skip_artists(user_id)
     local_candidates: List[Track] = []
+    local_skipped_junk = 0
     for t in local:
         effective_artist, effective_title = effective_track_artist_title(t)
         key = _norm_key(effective_artist, effective_title)
@@ -5057,12 +5081,23 @@ async def _compute_flow(
             continue
         if t.external_id and t.external_id in excl_videos:
             continue
-        if profile["banned_artists"] and artist_key(effective_artist) in profile["banned_artists"]:
+        akey = artist_key(effective_artist)
+        if profile["banned_artists"] and akey in profile["banned_artists"]:
+            continue
+        if fskip_artists and akey in fskip_artists:
+            continue
+        # Чистка origin=local (61.5% скипов): убираем live/slowed/karaoke версии
+        # и треки с нулевой популярностью у полузнакомых артистов (aff < 0.8).
+        aff = _artist_affinity(effective_artist, profile.get("artist_weight") or {}) or 0.0
+        if _is_junk_version(effective_title) or ((getattr(t, "play_count", 0) or 0) <= 0 and aff < 0.8):
+            local_skipped_junk += 1
             continue
         seen_keys.add(key)
         excl_ids.add(t.id)
         local_candidates.append(t)
         origin_by_identity.setdefault(_item_identity(t), "local")
+    if local_skipped_junk:
+        logger.debug("flow filtered %d noisy local candidates user=%s", local_skipped_junk, user_id)
 
     def _candidate_payload(candidate) -> dict:
         if isinstance(candidate, dict):
@@ -5529,6 +5564,18 @@ async def _compute_flow(
         _item_identity(candidate): _flow_score(candidate)
         for candidate in selected_candidates
     }
+    # «Спасательный якорь» после 3 быстрых скипов подряд: ставим в начало 1–2 надёжных
+    # трека из favorite/liked (без кулдауна), чтобы остановить спираль скипов.
+    if consume_rescue_anchor(user_id):
+        anchor_items = [
+            item
+            for item in mix
+            if origin_by_identity.get(_item_identity(item)) in ("favorite", "liked")
+            and artist_key(_item_artist_title(item)[0]) not in fskip_artists
+        ][:2]
+        if anchor_items:
+            anchor_ids = {_item_identity(item) for item in anchor_items}
+            mix = anchor_items + [item for item in mix if _item_identity(item) not in anchor_ids]
 
     n_explore = sum(
         1

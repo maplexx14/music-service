@@ -52,6 +52,12 @@ RECENT_POS_MAXLEN = 20
 RECENT_NEG_KEY_FMT = "rec:user:recent_neg:{}"
 RECENT_NEG_MAXLEN = 8
 RECENT_NEG_TTL = SESSION_TTL_SECONDS  # 2 часа: скипы влияют на текущую сессию, не банят жанр навсегда
+FAST_SKIP_ARTISTS_KEY_FMT = "rec:user:fskip_artists:{}"
+CONSEC_FSKIP_KEY_FMT = "rec:user:consec_fskip:{}"
+RESCUE_ANCHOR_KEY_FMT = "rec:user:rescue_anchor:{}"
+CONSEC_FSKIP_TTL = 1800  # 30 минут
+RESCUE_ANCHOR_TTL = 900  # 15 минут
+RESCUE_ANCHOR_THRESHOLD = 3
 SESS_KEY_FMT = "rec:sess:{}"
 OUTCOME_KEY_FMT = "rec:out:{}:{}:{}"
 DIRTY_USERS_KEY = "rec:dirty:users"
@@ -109,6 +115,40 @@ def get_recent_negative_items(user_id: str, *, limit: int = RECENT_NEG_MAXLEN, c
         return [val for val in (_decode(x) for x in raw) if val]
     except Exception:  # noqa: BLE001
         return []
+
+
+def get_fast_skip_artists(user_id: str, *, client=None) -> set[str]:
+    """Артисты на 2-часовом сессионном кулдауне после быстрого скипа (<15%) или дизлайка."""
+    r = client or redis_client
+    try:
+        raw = r.smembers(FAST_SKIP_ARTISTS_KEY_FMT.format(user_id))
+        if not raw:
+            return set()
+        return {val for val in (_decode(x) for x in raw) if val}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def has_rescue_anchor(user_id: str, *, client=None) -> bool:
+    r = client or redis_client
+    try:
+        return bool(r.get(RESCUE_ANCHOR_KEY_FMT.format(user_id)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def consume_rescue_anchor(user_id: str, *, client=None) -> bool:
+    """Атомарно читает и сбрасывает флаг «спасательного якоря» после 3 быстрых скипов подряд."""
+    r = client or redis_client
+    key = RESCUE_ANCHOR_KEY_FMT.format(user_id)
+    try:
+        if not r.get(key):
+            return False
+        if hasattr(r, "delete"):
+            r.delete(key)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def session_redis_key(sess_key: str) -> str:
@@ -423,12 +463,44 @@ def record_feedback_event(
             # Позитив по треку снимает его из списка недавних скипов текущей сессии
             if hasattr(wpipe, "lrem"):
                 wpipe.lrem(recent_neg_redis_key(user_id), 0, item_key)
+            if hasattr(wpipe, "srem"):
+                akey = canonical_artist_key(art)
+                if akey and akey != "unknown":
+                    wpipe.srem(FAST_SKIP_ARTISTS_KEY_FMT.format(user_id), akey)
+            if hasattr(wpipe, "delete"):
+                wpipe.delete(CONSEC_FSKIP_KEY_FMT.format(user_id))
         elif new_label == "bad":
             nkey = recent_neg_redis_key(user_id)
             wpipe.lpush(nkey, item_key)
             wpipe.ltrim(nkey, 0, RECENT_NEG_MAXLEN - 1)
             wpipe.expire(nkey, RECENT_NEG_TTL)
+            is_fast_skip = event_type == "dislike" or (
+                event_type == "skip" and (value is None or float(value) < 0.15)
+            )
+            if is_fast_skip:
+                akey = canonical_artist_key(art)
+                if akey and akey != "unknown":
+                    fkey = FAST_SKIP_ARTISTS_KEY_FMT.format(user_id)
+                    wpipe.sadd(fkey, akey)
+                    wpipe.expire(fkey, RECENT_NEG_TTL)
         wpipe.execute()
+
+        # Отдельно обновляем счётчик подряд идущих быстрых скипов для «спасательного якоря»
+        if new_label == "bad" and (
+            event_type == "dislike"
+            or (event_type == "skip" and (value is None or float(value) < 0.15))
+        ):
+            if hasattr(r, "incr"):
+                try:
+                    ckey = CONSEC_FSKIP_KEY_FMT.format(user_id)
+                    streak = int(r.incr(ckey) or 0)
+                    r.expire(ckey, CONSEC_FSKIP_TTL)
+                    if streak >= RESCUE_ANCHOR_THRESHOLD:
+                        r.set(RESCUE_ANCHOR_KEY_FMT.format(user_id), "1", ex=RESCUE_ANCHOR_TTL)
+                        if hasattr(r, "delete"):
+                            r.delete(ckey)
+                except Exception:  # noqa: BLE001
+                    pass
         return True
     except Exception:  # noqa: BLE001
         logger.warning("rec_stats feedback update failed user=%s item=%s", user_id, item_key, exc_info=True)

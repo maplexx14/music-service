@@ -85,6 +85,35 @@ class FakeRedis:
             s.add(str(v))
         return len(values)
 
+    def srem(self, name: str, *values):
+        s = self.sets.get(name)
+        if not s:
+            return 0
+        removed = 0
+        for v in values:
+            sv = str(v)
+            if sv in s:
+                s.remove(sv)
+                removed += 1
+        return removed
+
+    def smembers(self, name: str):
+        return set(self.sets.get(name, set()))
+
+    def delete(self, *names):
+        for n in names:
+            self.kv.pop(n, None)
+            self.sets.pop(n, None)
+            self.lists.pop(n, None)
+        return len(names)
+
+    def incr(self, name: str, amount: int = 1):
+        entry = self.kv.get(name)
+        cur = int(entry[0]) if entry is not None else 0
+        new_val = cur + amount
+        self.kv[name] = (str(new_val), entry[1] if entry is not None else None)
+        return new_val
+
     def spop(self, name: str, count: int = 1):
         s = self.sets.get(name)
         if not s:
@@ -160,6 +189,14 @@ class _FakePipeline:
 
     def lrem(self, name: str, count: int, value: str):
         self.ops.append(("lrem", (name, count, value), {}))
+        return self
+
+    def srem(self, name: str, *values):
+        self.ops.append(("srem", (name, *values), {}))
+        return self
+
+    def delete(self, *names):
+        self.ops.append(("delete", names, {}))
         return self
 
     def expire(self, name: str, ttl: int):
