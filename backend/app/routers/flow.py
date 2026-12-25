@@ -4365,6 +4365,14 @@ async def _compute_flow(
         score = score_track(item, **score_inputs)
         if _is_junk_version(title) and _item_identity(item) not in liked_identities:
             score -= 0.85
+        elif (
+            origin_by_identity.get(_item_identity(item)) == "local"
+            and local_popularity <= 0.0
+            and service_popularity <= 0.0
+            and (_artist_affinity(artist, profile.get("artist_weight") or {}) or 0.0) < 0.8
+        ):
+            # Мягкий штраф за нулевую популярность у полузнакомых локальных артистов
+            score -= 0.25
         is_novel_artist = _artist_affinity(artist, profile.get("artist_weight") or {}) is None
         # Keep the score itself continuous. A higher discovery target is
         # enforced after ranking, so relevance still decides which new tracks
@@ -5086,10 +5094,9 @@ async def _compute_flow(
             continue
         if fskip_artists and akey in fskip_artists:
             continue
-        # Чистка origin=local (61.5% скипов): убираем live/slowed/karaoke версии
-        # и треки с нулевой популярностью у полузнакомых артистов (aff < 0.8).
-        aff = _artist_affinity(effective_artist, profile.get("artist_weight") or {}) or 0.0
-        if _is_junk_version(effective_title) or ((getattr(t, "play_count", 0) or 0) <= 0 and aff < 0.8):
+        # Чистка origin=local (61.5% скипов): убираем live/slowed/karaoke версии;
+        # треки с нулевой популярностью мягко штрафуются в _flow_score вместо жёсткого отсечения.
+        if _is_junk_version(effective_title):
             local_skipped_junk += 1
             continue
         seen_keys.add(key)

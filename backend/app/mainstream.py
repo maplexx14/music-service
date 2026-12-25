@@ -64,7 +64,10 @@ _DEEZER_HEADERS = {"User-Agent": "BoltMusic/1.0 (+https://boltms.ru)"}
 
 
 def available() -> bool:
-    return True
+    return bool(
+        os.getenv("LASTFM_API_KEY")
+        or os.getenv("DEEZER_MAINSTREAM_ENABLED", "").lower() in ("1", "true", "yes")
+    )
 
 
 def _lastfm_configured() -> bool:
@@ -189,18 +192,20 @@ async def _fetch(artist: str) -> Optional[dict]:
             logger.info("mainstream last.fm returned 403 — switching to Deezer for 24h")
             return await _fetch_deezer_hits(artist)
         logger.info("mainstream lookup failed artist=%r: %s", artist, exc)
-        return await _fetch_deezer_hits(artist)
+        return None
     except Exception as exc:  # noqa: BLE001 — внешний сервис не должен ронять волну
         logger.info("mainstream lookup failed artist=%r: %s", artist, exc)
-        return await _fetch_deezer_hits(artist)
+        return None
     errors = {payload.get("error") for payload in (info, top) if "error" in payload}
     if errors:
         if 33 in errors:
             await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
             return await _fetch_deezer_hits(artist)
         if errors != {_NOT_FOUND}:
+            # Лимит частоты, временный сбой, плохой ключ — это не ответ про
+            # артиста, кэшировать и подменять нельзя.
             logger.info("mainstream lookup error artist=%r: %s", artist, sorted(errors))
-            return await _fetch_deezer_hits(artist)
+            return None
         result = {"listeners": 0, "top": []}
         await set_cache_async(key, result, expire=_UNKNOWN_TTL)
         return result
@@ -289,18 +294,17 @@ async def similar_artists(artist: str) -> list[str]:
             await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
             return await _fetch_deezer_similar(artist)
         logger.info("mainstream similar failed artist=%r: %s", artist, exc)
-        return await _fetch_deezer_similar(artist)
+        return []
     except Exception as exc:  # noqa: BLE001 — внешний сервис не должен ронять волну
         logger.info("mainstream similar failed artist=%r: %s", artist, exc)
-        return await _fetch_deezer_similar(artist)
+        return []
     if "error" in payload:
         if payload.get("error") == 33:
             await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
             return await _fetch_deezer_similar(artist)
         if payload.get("error") == _NOT_FOUND:
             await set_cache_async(key, [], expire=_UNKNOWN_TTL)
-            return []
-        return await _fetch_deezer_similar(artist)
+        return []
     found = (payload.get("similarartists") or {}).get("artist") or []
     if isinstance(found, dict):
         found = [found]
