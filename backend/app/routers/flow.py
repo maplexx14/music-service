@@ -4466,8 +4466,11 @@ async def _compute_flow(
             elif h_flag is True:
                 fans = fame_by_artist.get(artist_key(artist))
                 if fans is not None and fans > 0:
-                    # Непрерывная шкала по log10(fans): 30k -> +0.02, 200k -> +0.18, 1M -> +0.32, 10M -> +0.48
-                    fame_bonus = max(-0.08, min(0.50, (math.log10(float(fans)) - 4.45) * 0.20))
+                    # Нормализация Deezer по языку: на Deezer RU-артисты имеют в ~9× меньше фанов,
+                    # чем глобальные (Электрофорез 12k, Anacondaz 45k, Oxxxymiron 249k).
+                    is_cyr = script_of(artist, title) == "cyr"
+                    offset = 3.55 if is_cyr else 4.45
+                    fame_bonus = max(-0.08, min(0.50, (math.log10(float(fans)) - offset) * 0.20))
                     hits_term += (0.04 + fame_bonus) * hf_excess
                 else:
                     hits_term += 0.14 * hf_excess

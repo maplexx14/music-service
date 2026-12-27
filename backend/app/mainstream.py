@@ -35,6 +35,9 @@ logger = logging.getLogger(__name__)
 
 MIN_ARTIST_LISTENERS = 50_000
 MIN_DEEZER_FANS = 25_000
+# На Deezer доля русскоязычной аудитории в ~8–10× ниже, чем на Яндекс Музыке / VK:
+# «Электрофорез» (12k), «Neverlove» (3.9k), «Любэ» (31k), «Anacondaz» (45k).
+MIN_DEEZER_FANS_CYR = 3_000
 TOP_TRACKS = 10
 HIT_TOP_TRACKS = 3
 _API_URL = "https://ws.audioscrobbler.com/2.0/"
@@ -372,17 +375,37 @@ async def cached_similar_artists(artist: str) -> list[str]:
     return cached if isinstance(cached, list) else []
 
 
-def is_famous(info: Optional[dict]) -> bool:
+def _has_cyrillic(text: str) -> bool:
+    return any("\u0400" <= ch <= "\u04ff" for ch in (text or ""))
+
+
+def _deezer_threshold(info: Optional[dict], artist_name: str = "") -> int:
+    if _has_cyrillic(artist_name) or _has_cyrillic((info or {}).get("name") or ""):
+        return MIN_DEEZER_FANS_CYR
+    return MIN_DEEZER_FANS
+
+
+def is_famous(info: Optional[dict], artist_name: str = "") -> bool:
     if not info:
         return False
-    threshold = MIN_DEEZER_FANS if info.get("src") == "deezer" else MIN_ARTIST_LISTENERS
+    threshold = (
+        _deezer_threshold(info, artist_name)
+        if info.get("src") == "deezer"
+        else MIN_ARTIST_LISTENERS
+    )
     return int(info.get("listeners") or 0) >= threshold
 
 
-def is_hit(info: Optional[dict], title_key: str, norm_title, top: int = HIT_TOP_TRACKS) -> bool:
+def is_hit(
+    info: Optional[dict],
+    title_key: str,
+    norm_title,
+    top: int = HIT_TOP_TRACKS,
+    artist_name: str = "",
+) -> bool:
     """Трек — хит известного артиста, из первых ``top`` его топа? ``norm_title``
     нормализует название из топа так же, как ``title_key`` у кандидата."""
-    if not is_famous(info):
+    if not is_famous(info, artist_name=artist_name):
         return False
     if not title_key:
         return False
@@ -425,18 +448,24 @@ def gate(
         if exempt(item):
             kept.append(item)
             continue
-        info = infos.get(artist_of(item))
-        hit = is_hit(info, title_of(item), norm_title)
+        akey = artist_of(item)
+        info = infos.get(akey)
+        hit = is_hit(info, title_of(item), norm_title, artist_name=akey)
         hit_by_item[id(item)] = hit
         (kept if hit else reserve).append(item)
 
     def _fame(item):
-        info = infos.get(artist_of(item))
-        thresh = MIN_DEEZER_FANS if (info or {}).get("src") == "deezer" else MIN_ARTIST_LISTENERS
+        akey = artist_of(item)
+        info = infos.get(akey)
+        thresh = (
+            _deezer_threshold(info, akey)
+            if (info or {}).get("src") == "deezer"
+            else MIN_ARTIST_LISTENERS
+        )
         norm_listeners = float((info or {}).get("listeners") or 0) / float(max(1, thresh))
         return (
-            is_hit(info, title_of(item), norm_title, top=TOP_TRACKS),
-            is_famous(info),
+            is_hit(info, title_of(item), norm_title, top=TOP_TRACKS, artist_name=akey),
+            is_famous(info, artist_name=akey),
             norm_listeners,
             popularity(item) or 0,
         )
@@ -467,7 +496,10 @@ def gate(
         # 2) только если not strict_hits — fallback при таймауте провайдера (infos is None).
         # Подтверждённые не-известные (info есть, not is_famous) НИКОГДА не добираются.
         tiers = (
-            [lambda inf, it: is_hit(inf, title_of(it), norm_title, top=TOP_TRACKS), lambda inf, _it: is_famous(inf)]
+            [
+                lambda inf, it: is_hit(inf, title_of(it), norm_title, top=TOP_TRACKS, artist_name=artist_of(it)),
+                lambda inf, it: is_famous(inf, artist_name=artist_of(it)),
+            ]
             + ([] if strict_hits else [lambda inf, _it: inf is None])
         )
         taken_ids: set[int] = set()
