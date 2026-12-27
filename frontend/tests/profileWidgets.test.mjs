@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  computeListenerLevel,
+  formatCompactListeningStat,
   formatListeningTime,
   formatMemberSince,
+  getMemberDaysCount,
   normalizeProfileWidgets,
 } from '../src/utils/profileWidgets.js'
 
@@ -45,4 +48,33 @@ test('formatMemberSince formats date and tenure in Russian', () => {
     { value: '1 января 2024', detail: '2 года с нами' },
   )
   assert.deepEqual(formatMemberSince('invalid'), { value: '—', detail: '' })
+})
+
+test('computeListenerLevel computes level, title, progress, and max level from listening seconds', () => {
+  const zero = computeListenerLevel(0)
+  assert.equal(zero.level, 1)
+  assert.equal(zero.label, 'Новичок 1-го уровня')
+  assert.equal(zero.progress, 0)
+  assert.equal(zero.nextThreshold, 1)
+  assert.equal(zero.isMax, false)
+
+  const mid = computeListenerLevel(4.5 * 3600)
+  assert.equal(mid.level, 3)
+  assert.equal(mid.progress, 0.5)
+  assert.equal(mid.remainingHours, 1.5)
+
+  const max = computeListenerLevel(700 * 3600)
+  assert.equal(max.level, 12)
+  assert.equal(max.progress, 1)
+  assert.equal(max.isMax, true)
+  assert.equal(max.remainingHours, 0)
+})
+
+test('formatCompactListeningStat and getMemberDaysCount return concise values', () => {
+  assert.deepEqual(formatCompactListeningStat(0), { value: '0', label: 'Минут' })
+  assert.deepEqual(formatCompactListeningStat(1800), { value: '30', label: 'Минут' })
+  assert.deepEqual(formatCompactListeningStat(3600 * 14.8), { value: '14', label: 'Часов' })
+  assert.equal(getMemberDaysCount('2026-12-10T08:00:00Z', new Date('2026-12-13T10:00:00Z')), 3)
+  assert.equal(getMemberDaysCount('2026-12-13T08:00:00Z', new Date('2026-12-13T10:00:00Z')), 1)
+  assert.equal(getMemberDaysCount('bad-date'), 0)
 })

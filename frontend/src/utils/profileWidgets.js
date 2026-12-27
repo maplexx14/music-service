@@ -97,3 +97,64 @@ export function formatMemberSince(isoString, now = new Date()) {
   }
   return { value, detail: `${days} ${plural(days, 'день', 'дня', 'дней')} с нами` }
 }
+
+const LEVEL_THRESHOLDS_HOURS = [0, 1, 3, 6, 12, 24, 48, 96, 160, 250, 400, 600]
+
+const LEVEL_TITLES = [
+  'Новичок',
+  'Слушатель',
+  'Искатель',
+  'Ценитель',
+  'Меломан',
+  'Коллекционер',
+  'Знаток',
+  'Эстет',
+  'Аудиофил',
+  'Гуру звука',
+  'Легенда',
+  'Хранитель ритма',
+]
+
+export function computeListenerLevel(seconds) {
+  const safeSeconds = Math.max(0, Number(seconds) || 0)
+  const hours = safeSeconds / 3600
+  let index = 0
+  for (let i = 0; i < LEVEL_THRESHOLDS_HOURS.length; i += 1) {
+    if (hours >= LEVEL_THRESHOLDS_HOURS[i]) index = i
+  }
+  const level = index + 1
+  const currentMin = LEVEL_THRESHOLDS_HOURS[index]
+  const nextThreshold = LEVEL_THRESHOLDS_HOURS[index + 1] ?? null
+  const progress = nextThreshold === null
+    ? 1
+    : Math.max(0, Math.min(1, (hours - currentMin) / (nextThreshold - currentMin)))
+  const remainingHours = nextThreshold === null ? 0 : Math.max(0, nextThreshold - hours)
+  const title = LEVEL_TITLES[index] || 'Меломан'
+  return {
+    level,
+    title,
+    label: `${title} ${level}-го уровня`,
+    progress,
+    hours,
+    nextThreshold,
+    remainingHours,
+    isMax: nextThreshold === null,
+  }
+}
+
+export function formatCompactListeningStat(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0))
+  if (total < 3600) {
+    return { value: String(Math.floor(total / 60)), label: 'Минут' }
+  }
+  const hours = Math.floor(total / 3600)
+  return { value: String(hours), label: 'Часов' }
+}
+
+export function getMemberDaysCount(isoString, now = new Date()) {
+  if (!isoString) return 0
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) return 0
+  const diffMs = Math.max(0, now.getTime() - date.getTime())
+  return Math.max(1, Math.floor(diffMs / 86_400_000))
+}

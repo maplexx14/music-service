@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Calendar, Camera, Clock, Pencil } from 'lucide-react'
+import { Calendar, Camera, Clock, Pencil, Pin } from 'lucide-react'
 import {
   Check,
   ChevronLeft,
@@ -10,6 +10,7 @@ import {
   EyeOff,
   Heart,
   Mic2,
+  MoreHorizontal,
   Music,
   Plus,
   Share,
@@ -22,6 +23,7 @@ import PageLoadError from '../components/PageLoadError'
 import PlaylistCover from '../components/PlaylistCover'
 import TasteAvatar from '../components/TasteAvatar'
 import api from '../services/api'
+import { canGoBack } from '../services/navigation'
 import { toast } from '../store/toastStore'
 import { useAuthStore } from '../store/authStore'
 import defaultCover from '../assets/default-cover.webp'
@@ -29,8 +31,10 @@ import { handleCoverError, resolveCoverUrl } from '../utils/media'
 import { plural } from '../utils/format'
 import {
   PROFILE_WIDGET_CATALOG,
+  formatCompactListeningStat,
   formatListeningTime,
   formatMemberSince,
+  getMemberDaysCount,
   normalizeProfileWidgets,
 } from '../utils/profileWidgets'
 import './Profile.css'
@@ -42,6 +46,38 @@ const WIDGET_ICONS = {
   favorite_track: Music,
   favorite_artist: Mic2,
   favorite_genre: Disc3,
+}
+
+const LIKED_PREVIEW_LIMIT = 8
+
+function buildBadgePills(profile, widgetsData) {
+  const pills = []
+  const seen = new Set()
+  const add = (label, icon = null) => {
+    const text = String(label || '').trim()
+    if (!text) return
+    const key = text.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    pills.push({ text, icon })
+  }
+
+  if (widgetsData.favorite_genre?.label) {
+    add(widgetsData.favorite_genre.label)
+  }
+  if (Array.isArray(profile.preferred_genres)) {
+    for (const genre of profile.preferred_genres) {
+      if (pills.length >= 2) break
+      add(genre)
+    }
+  }
+  if (pills.length < 2 && widgetsData.favorite_artist?.name) {
+    add(widgetsData.favorite_artist.name)
+  }
+  if (pills.length < 2) {
+    add('бета', 'sparkles')
+  }
+  return pills.slice(0, 3)
 }
 
 function Profile() {
@@ -63,14 +99,26 @@ function Profile() {
   const [managingPlaylists, setManagingPlaylists] = useState(false)
   const [playlistBusyIds, setPlaylistBusyIds] = useState(() => new Set())
   const [widgetPickerOpen, setWidgetPickerOpen] = useState(false)
+  const [widgetsExpanded, setWidgetsExpanded] = useState(false)
   const [widgetsSaving, setWidgetsSaving] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [showAllLiked, setShowAllLiked] = useState(false)
+  const [carouselState, setCarouselState] = useState({ canPrev: false, canNext: false })
+
   const avatarInputRef = useRef(null)
   const bannerInputRef = useRef(null)
+  const menuWrapRef = useRef(null)
+  const carouselRef = useRef(null)
+
   const saveProfile = useAuthStore((state) => state.saveProfile)
   const uploadProfileImage = useAuthStore((state) => state.uploadProfileImage)
 
   useEffect(() => {
     setManagingPlaylists(false)
+    setMenuOpen(false)
+    setWidgetPickerOpen(false)
+    setWidgetsExpanded(false)
+    setShowAllLiked(false)
   }, [username])
 
   useEffect(() => {
@@ -96,6 +144,52 @@ function Profile() {
     }
   }, [username, retry])
 
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    const handlePointerDown = (event) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(event.target)) {
+        setMenuOpen(false)
+      }
+    }
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [menuOpen])
+
+  const playlistCountForCarousel = profile
+    ? ((profile.is_owner && (managingPlaylists || editing)
+      ? (profile.owner_playlists || profile.playlists || [])
+      : (profile.playlists || [])).length)
+    : 0
+
+  useEffect(() => {
+    const el = carouselRef.current
+    if (!el) return undefined
+    const update = () => {
+      const maxScroll = el.scrollWidth - el.clientWidth
+      setCarouselState({
+        canPrev: el.scrollLeft > 4,
+        canNext: maxScroll - el.scrollLeft > 4,
+      })
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    ro?.observe(el)
+    return () => {
+      el.removeEventListener('scroll', update)
+      ro?.disconnect()
+    }
+  }, [playlistCountForCarousel, loading])
+
   const bannerUrl = resolveCoverUrl(profile?.banner_url, true)
   const avatarUrl = resolveCoverUrl(profile?.avatar_url, true)
 
@@ -112,7 +206,7 @@ function Profile() {
   }
 
   const displayName = profile.full_name || profile.username
-  const showPlaylists = editing ? showPlaylistsDraft : profile.profile_show_playlists !== false
+  const showPlaylistsSection = profile.profile_show_playlists !== false || Boolean(profile.is_owner && editing)
   const playlistEditMode = Boolean(profile.is_owner && (managingPlaylists || editing))
   const displayedPlaylists = playlistEditMode
     ? (profile.owner_playlists || profile.playlists || [])
@@ -120,6 +214,39 @@ function Profile() {
   const activeWidgets = normalizeProfileWidgets(profile.profile_widgets)
   const widgetsData = profile.widgets_data || {}
   const showWidgetControls = Boolean(profile.is_owner && (widgetPickerOpen || editing))
+  const showLikesStat = profile.profile_show_likes !== false || profile.is_owner
+  const likedTracksList = (profile.profile_show_likes !== false && Array.isArray(profile.liked_tracks))
+    ? profile.liked_tracks
+    : []
+  const visibleLikedTracks = showAllLiked ? likedTracksList : likedTracksList.slice(0, LIKED_PREVIEW_LIMIT)
+
+  const listeningFormatted = formatListeningTime(widgetsData.listening_time_seconds)
+  const compactListening = formatCompactListeningStat(widgetsData.listening_time_seconds)
+  const memberDays = getMemberDaysCount(widgetsData.member_since || profile.created_at)
+  const playlistsStatCount = profile.stats?.public_playlists ?? (profile.playlists?.length || 0)
+  const likesStatCount = widgetsData.liked_tracks_count ?? profile.stats?.liked_tracks ?? 0
+  const badgePills = buildBadgePills(profile, widgetsData)
+  const favoriteTrack = widgetsData.favorite_track
+  const favoriteArtist = widgetsData.favorite_artist
+  const favoriteTrackFullCover = favoriteTrack ? (resolveCoverUrl(favoriteTrack.cover_url) || defaultCover) : null
+  const favoriteArtistCover = favoriteArtist?.name ? resolveCoverUrl(favoriteArtist.cover_url) : null
+  const showFavoriteArtist = !favoriteTrack && Boolean(favoriteArtist?.name)
+  const featuredBg = showFavoriteArtist ? favoriteArtistCover : favoriteTrackFullCover
+
+  const handleBack = () => {
+    if (canGoBack()) navigate(-1)
+    else navigate('/')
+  }
+
+  const scrollCarousel = (direction) => {
+    const el = carouselRef.current
+    if (!el) return
+    const step = Math.max(220, el.clientWidth * 0.72)
+    el.scrollBy({
+      left: direction * step,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  }
 
   const persistWidgets = async (nextWidgets) => {
     if (!profile.is_owner || widgetsSaving) return
@@ -144,6 +271,16 @@ function Profile() {
 
   const removeWidget = (widgetId) => {
     persistWidgets(activeWidgets.filter((id) => id !== widgetId))
+  }
+
+  const moveWidget = (widgetId, delta) => {
+    const index = activeWidgets.indexOf(widgetId)
+    const target = index + delta
+    if (index < 0 || target < 0 || target >= activeWidgets.length) return
+    const nextWidgets = [...activeWidgets]
+    const [item] = nextWidgets.splice(index, 1)
+    nextWidgets.splice(target, 0, item)
+    persistWidgets(nextWidgets)
   }
 
   const togglePlaylistVisibility = async (playlist) => {
@@ -199,19 +336,9 @@ function Profile() {
     }
   }
 
-  const moveWidget = (widgetId, delta) => {
-    const index = activeWidgets.indexOf(widgetId)
-    const target = index + delta
-    if (index < 0 || target < 0 || target >= activeWidgets.length) return
-    const nextWidgets = [...activeWidgets]
-    const [item] = nextWidgets.splice(index, 1)
-    nextWidgets.splice(target, 0, item)
-    persistWidgets(nextWidgets)
-  }
-
   const renderWidgetBody = (widgetId, controlsNode) => {
     if (widgetId === 'listening_time') {
-      const { value, detail } = formatListeningTime(widgetsData.listening_time_seconds)
+      const { value, detail } = listeningFormatted
       return (
         <>
           <span className="profile-widget-watermark" aria-hidden="true">
@@ -379,7 +506,9 @@ function Profile() {
     }
     return null
   }
+
   const copyLink = async () => {
+    setMenuOpen(false)
     try {
       await navigator.clipboard.writeText(window.location.href)
       toast.success('Ссылка скопирована')
@@ -390,6 +519,7 @@ function Profile() {
 
   const startEditing = () => {
     if (!profile.is_owner) return
+    setMenuOpen(false)
     setFullNameDraft(profile.full_name || '')
     setTagDraft(profile.username || '')
     setBioDraft(profile.bio || '')
@@ -408,8 +538,15 @@ function Profile() {
   }
 
   const openBannerPicker = () => {
-    if (!editing || bannerBusy) return
+    if (!profile.is_owner || bannerBusy) return
+    setMenuOpen(false)
     bannerInputRef.current?.click()
+  }
+
+  const openWidgetManager = () => {
+    setMenuOpen(false)
+    setWidgetsExpanded(true)
+    setWidgetPickerOpen((open) => !open)
   }
 
   const handleImageUpload = async (kind, file) => {
@@ -479,36 +616,102 @@ function Profile() {
     }
   }
 
+  const canRenderWidgetsTray = activeWidgets.length > 0 || (profile.is_owner && (widgetPickerOpen || editing))
+
   return (
-    <div className="page-container profile-page">
-      <article className={`tg-profile-card${bannerUrl ? ' has-cover' : ''}`}>
+    <div className={`page-container profile-page${bannerUrl ? ' has-cover' : ''}`}>
+      <section className="profile-hero">
         <div
-          className="tg-profile-cover"
+          className="profile-hero-backdrop"
           style={bannerUrl ? { backgroundImage: `url(${bannerUrl})` } : undefined}
+          aria-hidden="true"
         >
-          <div className="tg-profile-cover-shade" />
-          <div className="tg-profile-cover-actions">
-            {profile.is_owner && editing ? (
-              <button type="button" className="tg-profile-cover-action" onClick={openBannerPicker} disabled={bannerBusy}>
-                <Camera size={16} aria-hidden="true" />
-                {bannerBusy ? 'Загрузка...' : 'Обложка'}
-              </button>
-            ) : profile.is_owner ? (
+          <div className="profile-hero-shade" />
+        </div>
+
+        <div className="profile-hero-inner">
+          <header className="profile-topbar">
+            <div className="profile-topbar-left">
               <button
                 type="button"
-                className="tg-profile-cover-circle"
-                onClick={startEditing}
-                aria-label="Редактировать профиль"
+                className="profile-glass-circle profile-topbar-back"
+                onClick={handleBack}
+                aria-label="Назад"
               >
-                <Pencil size={16} aria-hidden="true" />
+                <ChevronLeft size={20} aria-hidden="true" />
               </button>
-            ) : (
-              <button type="button" className="tg-profile-cover-action" onClick={copyLink}>
-                <Share size={15} aria-hidden="true" />
-                Поделиться
-              </button>
-            )}
-          </div>
+            </div>
+
+            <div className="profile-topbar-title">
+              {editing ? 'Редактирование' : profile.username}
+            </div>
+
+            <div className="profile-topbar-right" ref={menuWrapRef}>
+              {profile.is_owner && editing ? (
+                <button
+                  type="button"
+                  className="profile-cover-action"
+                  onClick={openBannerPicker}
+                  disabled={bannerBusy}
+                >
+                  <Camera size={15} aria-hidden="true" />
+                  <span>{bannerBusy ? 'Загрузка...' : 'Обложка'}</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="profile-glass-circle"
+                    onClick={() => setMenuOpen((open) => !open)}
+                    aria-label="Действия профиля"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                  >
+                    <MoreHorizontal size={20} aria-hidden="true" />
+                  </button>
+                  {menuOpen && (
+                    <div className="profile-menu" role="menu">
+                      {profile.is_owner && (
+                        <>
+                          <button type="button" role="menuitem" onClick={startEditing}>
+                            <Pencil size={15} aria-hidden="true" />
+                            <span>Редактировать профиль</span>
+                          </button>
+                          <button type="button" role="menuitem" onClick={openBannerPicker}>
+                            <Camera size={15} aria-hidden="true" />
+                            <span>Сменить обложку</span>
+                          </button>
+                          <button type="button" role="menuitem" onClick={openWidgetManager}>
+                            <SlidersHorizontal size={15} aria-hidden="true" />
+                            <span>{widgetPickerOpen ? 'Скрыть выбор виджетов' : 'Настроить виджеты'}</span>
+                          </button>
+                          {profile.owner_playlists?.length > 0 && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setMenuOpen(false)
+                                setManagingPlaylists((open) => !open)
+                              }}
+                            >
+                              {managingPlaylists ? <Check size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+                              <span>{managingPlaylists ? 'Готово с видимостью' : 'Видимость плейлистов'}</span>
+                            </button>
+                          )}
+                          <div className="profile-menu-divider" role="separator" />
+                        </>
+                      )}
+                      <button type="button" role="menuitem" onClick={copyLink}>
+                        <Share size={15} aria-hidden="true" />
+                        <span>Поделиться ссылкой</span>
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </header>
+
           {profile.is_owner && (
             <input
               ref={bannerInputRef}
@@ -518,33 +721,36 @@ function Profile() {
               onChange={handleBannerChange}
             />
           )}
-        </div>
 
-        <div className="tg-profile-body">
-          <div className="tg-profile-identity">
-            <div
-              className={`tg-profile-avatar-ring${profile.is_owner && editing ? ' tg-profile-avatar-ring--editable' : ''}`}
-              role={profile.is_owner && editing ? 'button' : undefined}
-              tabIndex={profile.is_owner && editing ? 0 : undefined}
-              aria-label={profile.is_owner && editing ? 'Сменить аватар' : undefined}
-              onClick={profile.is_owner && editing ? openAvatarPicker : undefined}
-              onKeyDown={profile.is_owner && editing ? (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault()
-                  openAvatarPicker()
-                }
-              } : undefined}
-            >
-              <div className="tg-profile-avatar">
-                {avatarUrl ? <img src={avatarUrl} alt="" onError={handleCoverError} /> : <TasteAvatar user={profile} />}
+          <div className="profile-identity">
+            <div className="profile-avatar-stage">
+              <div
+                className={`profile-avatar-frame${profile.is_owner && editing ? ' is-editable' : ''}`}
+                role={profile.is_owner && editing ? 'button' : undefined}
+                tabIndex={profile.is_owner && editing ? 0 : undefined}
+                aria-label={profile.is_owner && editing ? 'Сменить аватар' : undefined}
+                onClick={profile.is_owner && editing ? openAvatarPicker : undefined}
+                onKeyDown={profile.is_owner && editing ? (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    openAvatarPicker()
+                  }
+                } : undefined}
+              >
+                {avatarUrl ? (
+                  <img src={avatarUrl} alt="" className="profile-avatar-img" onError={handleCoverError} />
+                ) : (
+                  <TasteAvatar user={profile} />
+                )}
+                {profile.is_owner && editing && (
+                  <span className="profile-avatar-edit" aria-hidden="true">
+                    <Camera size={20} />
+                    {avatarBusy ? 'Загрузка...' : 'Сменить'}
+                  </span>
+                )}
               </div>
-              {profile.is_owner && editing && (
-                <span className="tg-profile-avatar-edit" aria-hidden="true">
-                  <Camera size={20} />
-                  {avatarBusy ? 'Загрузка...' : 'Сменить'}
-                </span>
-              )}
             </div>
+
             {profile.is_owner && (
               <input
                 ref={avatarInputRef}
@@ -555,24 +761,18 @@ function Profile() {
               />
             )}
 
-            <div className="tg-profile-names">
-              <div className="tg-profile-name-row">
-                {profile.is_owner && editing ? (
+            <div className="profile-name-block">
+              {profile.is_owner && editing ? (
+                <div className="profile-edit-names">
                   <input
-                    className="tg-profile-name-input"
+                    className="profile-name-input"
                     value={fullNameDraft}
                     onChange={(event) => setFullNameDraft(event.target.value)}
                     maxLength={80}
                     placeholder={profile.username}
                     aria-label="Отображаемое имя"
                   />
-                ) : (
-                  <h1>{displayName}</h1>
-                )}
-              </div>
-              <div className="tg-profile-handle-row">
-                {profile.is_owner && editing ? (
-                  <label className="tg-profile-handle-input">
+                  <label className="profile-handle-input">
                     <span aria-hidden="true">@</span>
                     <input
                       value={tagDraft}
@@ -585,235 +785,410 @@ function Profile() {
                       aria-label="Тег профиля"
                     />
                   </label>
-                ) : (
-                  <span className="tg-profile-handle">@{profile.username}</span>
-                )}
-                <span className="tg-profile-beta"><Sparkles size={12} aria-hidden="true" />бета</span>
-              </div>
+                </div>
+              ) : (
+                <h1>{displayName}</h1>
+              )}
             </div>
+
+            {!editing && badgePills.length > 0 && (
+              <div className="profile-badges" aria-label="Метки профиля">
+                {badgePills.map((pill) => (
+                  <span key={pill.text} className="profile-badge-pill">
+                    {pill.icon === 'sparkles' && <Sparkles size={12} aria-hidden="true" />}
+                    {pill.text}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {profile.is_owner && editing ? (
+              <div className="profile-bio-editor">
+                <textarea
+                  className="profile-bio-input"
+                  value={bioDraft}
+                  onChange={(event) => setBioDraft(event.target.value)}
+                  maxLength={280}
+                  rows={3}
+                  placeholder="Добавьте пару слов о себе"
+                  aria-label="Описание профиля"
+                />
+                <span>{bioDraft.length}/280</span>
+              </div>
+            ) : profile.bio ? (
+              <p className="profile-bio">{profile.bio}</p>
+            ) : null}
+
+            {profile.is_owner && editing && (
+              <div className="profile-edit-bar">
+                <button
+                  type="button"
+                  className="profile-privacy-toggle"
+                  onClick={() => setShowPlaylistsDraft((value) => !value)}
+                  aria-pressed={showPlaylistsDraft}
+                >
+                  {showPlaylistsDraft ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+                  {showPlaylistsDraft ? 'Плейлисты видны всем' : 'Плейлисты скрыты'}
+                </button>
+                <div className="profile-edit-actions">
+                  <button type="button" className="btn btn--primary" onClick={handleSave} disabled={saving}>
+                    {saving ? 'Сохранение...' : 'Сохранить'}
+                  </button>
+                  <button type="button" className="btn btn--secondary" onClick={stopEditing} disabled={saving}>
+                    Отмена
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <dl className="profile-stats">
+              <div className="profile-stat">
+                <dt>Плейлистов</dt>
+                <dd>{playlistsStatCount}</dd>
+              </div>
+              {showLikesStat ? (
+                <div className="profile-stat">
+                  <dt>Любимых</dt>
+                  <dd>{likesStatCount}</dd>
+                </div>
+              ) : (
+                <div className="profile-stat">
+                  <dt>Дней с нами</dt>
+                  <dd>{memberDays}</dd>
+                </div>
+              )}
+              <div className="profile-stat">
+                <dt>{compactListening.label}</dt>
+                <dd>{compactListening.value}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      </section>
+
+      <div className="profile-layout">
+        <aside className="profile-rail">
+          <div className={`profile-featured-card${featuredBg ? ' has-bg' : ''}`}>
+            {featuredBg && (
+              <div className="profile-featured-bg" aria-hidden="true">
+                <img src={featuredBg} alt="" loading="lazy" onError={handleCoverError} />
+              </div>
+            )}
+
+            <div className="profile-featured-head">
+              <span className="profile-featured-kicker">
+                {showFavoriteArtist ? 'Любимый артист' : 'Любимый трек'}
+              </span>
+            </div>
+
+            {showFavoriteArtist ? (
+              <div className="profile-featured-stack">
+                <div className="profile-widget-featured-copy">
+                  <Link to={`/artists/${encodeURIComponent(favoriteArtist.name)}`} className="profile-widget-link">
+                    {favoriteArtist.name}
+                  </Link>
+                </div>
+                <div className="profile-widget-footer-media">
+                  {favoriteArtistCover ? (
+                    <img
+                      src={favoriteArtistCover}
+                      alt=""
+                      className="profile-widget-cover is-round"
+                      loading="lazy"
+                      onError={handleCoverError}
+                    />
+                  ) : (
+                    <span className="profile-widget-cover-fallback" aria-hidden="true">
+                      <Mic2 size={15} />
+                    </span>
+                  )}
+                  {favoriteArtist.play_count > 0 && (
+                    <span className="profile-widget-footer-meta">
+                      {favoriteArtist.play_count} {plural(favoriteArtist.play_count, 'прослушивание', 'прослушивания', 'прослушиваний')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : favoriteTrack ? (
+              <div className="profile-featured-stack">
+                <div className="profile-widget-featured-copy">
+                  <Link to={`/track/${favoriteTrack.id}`} className="profile-widget-link">
+                    {favoriteTrack.title}
+                  </Link>
+                  <span className="profile-widget-artist">{favoriteTrack.artist}</span>
+                </div>
+                <div className="profile-widget-footer-media">
+                  <img
+                    src={favoriteTrackFullCover}
+                    alt=""
+                    className="profile-widget-cover"
+                    loading="lazy"
+                    onError={handleCoverError}
+                  />
+                  {favoriteTrack.play_count > 0 && (
+                    <span className="profile-widget-footer-meta">
+                      {favoriteTrack.play_count} {plural(favoriteTrack.play_count, 'раз', 'раза', 'раз')}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="profile-featured-empty">Пока нет данных</div>
+            )}
           </div>
 
-          {profile.is_owner && editing ? (
-            <div className="tg-profile-bio-editor">
-              <textarea
-                className="tg-profile-bio-input"
-                value={bioDraft}
-                onChange={(event) => setBioDraft(event.target.value)}
-                maxLength={280}
-                rows={3}
-                placeholder="Добавьте пару слов о себе"
-                aria-label="Описание профиля"
-              />
-              <span>{bioDraft.length}/280</span>
-            </div>
-          ) : (
-            <div className="tg-profile-bio">
-              {profile.bio || (profile.is_owner
-                ? <button type="button" className="tg-profile-bio-add" onClick={startEditing}>Добавьте пару слов о себе</button>
-                : 'Без описания')}
-            </div>
-          )}
+          {canRenderWidgetsTray && (
+            <div className={`profile-widgets-panel${widgetsExpanded || widgetPickerOpen || editing ? ' is-open' : ''}`}>
+              <div className="profile-widgets-panel-inner">
+                {activeWidgets.length > 0 && (
+                  <div className="profile-widgets-grid">
+                    {activeWidgets.map((widgetId, index) => {
+                      const meta = PROFILE_WIDGET_CATALOG.find((item) => item.id === widgetId)
+                      if (!meta) return null
+                      const hasArtworkBg = (
+                        (widgetId === 'favorite_track' && Boolean(widgetsData.favorite_track)) ||
+                        (widgetId === 'favorite_artist' && Boolean(widgetsData.favorite_artist?.name && resolveCoverUrl(widgetsData.favorite_artist.cover_url)))
+                      )
+                      const controlsNode = showWidgetControls ? (
+                        <div className="profile-widget-controls">
+                          <button
+                            type="button"
+                            onClick={() => moveWidget(widgetId, -1)}
+                            disabled={widgetsSaving || index === 0}
+                            aria-label={`Сдвинуть «${meta.label}» левее`}
+                          >
+                            <ChevronLeft size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveWidget(widgetId, 1)}
+                            disabled={widgetsSaving || index === activeWidgets.length - 1}
+                            aria-label={`Сдвинуть «${meta.label}» правее`}
+                          >
+                            <ChevronRight size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeWidget(widgetId)}
+                            disabled={widgetsSaving}
+                            aria-label={`Убрать виджет «${meta.label}»`}
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ) : null
+                      return (
+                        <div
+                          key={widgetId}
+                          className={`profile-widget-cell profile-widget-cell--${widgetId}${hasArtworkBg ? ' has-artwork-bg' : ''}${showWidgetControls ? ' is-editing' : ''}`}
+                        >
+                          {renderWidgetBody(widgetId, controlsNode)}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
 
-          {profile.is_owner && editing && (
-            <div className="tg-profile-edit-bar">
-              <button
-                type="button"
-                className="tg-profile-privacy tg-profile-privacy--editable"
-                onClick={() => setShowPlaylistsDraft((value) => !value)}
-                aria-pressed={showPlaylistsDraft}
-              >
-                {showPlaylistsDraft ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
-                {showPlaylistsDraft ? 'Плейлисты видны всем' : 'Плейлисты скрыты'}
-              </button>
-              <div className="tg-profile-actions">
-                <button type="button" className="btn btn--primary" onClick={handleSave} disabled={saving}>
-                  {saving ? 'Сохранение...' : 'Сохранить'}
-                </button>
-                <button type="button" className="btn btn--secondary" onClick={stopEditing} disabled={saving}>
-                  Отмена
-                </button>
-              </div>
-            </div>
-          )}
-
-          {(activeWidgets.length > 0 || showPlaylists) && (
-            <div className="tg-profile-tray">
-              <div className="tg-profile-tray-grid">
-                {activeWidgets.length > 0 ? activeWidgets.map((widgetId, index) => {
-                  const meta = PROFILE_WIDGET_CATALOG.find((item) => item.id === widgetId)
-                  if (!meta) return null
-                  const hasArtworkBg = (
-                    (widgetId === 'favorite_track' && Boolean(widgetsData.favorite_track)) ||
-                    (widgetId === 'favorite_artist' && Boolean(widgetsData.favorite_artist?.name && resolveCoverUrl(widgetsData.favorite_artist.cover_url)))
-                  )
-                  const controlsNode = showWidgetControls ? (
-                    <div className="profile-widget-controls">
-                      <button
-                        type="button"
-                        onClick={() => moveWidget(widgetId, -1)}
-                        disabled={widgetsSaving || index === 0}
-                        aria-label={`Сдвинуть «${meta.label}» левее`}
-                      >
-                        <ChevronLeft size={13} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => moveWidget(widgetId, 1)}
-                        disabled={widgetsSaving || index === activeWidgets.length - 1}
-                        aria-label={`Сдвинуть «${meta.label}» правее`}
-                      >
-                        <ChevronRight size={13} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeWidget(widgetId)}
-                        disabled={widgetsSaving}
-                        aria-label={`Убрать виджет «${meta.label}»`}
-                      >
-                        <X size={13} aria-hidden="true" />
+                {profile.is_owner && widgetPickerOpen && (
+                  <div className="profile-widget-picker">
+                    <div className="profile-widget-picker-head">
+                      <span>Виджеты профиля</span>
+                      <button type="button" onClick={() => setWidgetPickerOpen(false)}>
+                        Готово
                       </button>
                     </div>
-                  ) : null
-                  return (
-                    <div
-                      key={widgetId}
-                      className={`profile-widget-cell profile-widget-cell--${widgetId}${hasArtworkBg ? ' has-artwork-bg' : ''}${showWidgetControls ? ' is-editing' : ''}`}
-                    >
-                      {renderWidgetBody(widgetId, controlsNode)}
+                    <div className="profile-widget-picker-grid">
+                      {PROFILE_WIDGET_CATALOG.map((item) => {
+                        const Icon = WIDGET_ICONS[item.id]
+                        const active = activeWidgets.includes(item.id)
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`profile-widget-option${active ? ' is-active' : ''}`}
+                            onClick={() => toggleWidget(item.id)}
+                            disabled={widgetsSaving}
+                            aria-pressed={active}
+                          >
+                            <span className="profile-widget-option-icon" aria-hidden="true">
+                              <Icon size={16} />
+                            </span>
+                            <span className="profile-widget-option-copy">
+                              <strong>{item.label}</strong>
+                              <span>{item.description}</span>
+                            </span>
+                            <span className="profile-widget-option-state" aria-hidden="true">
+                              {active ? <Check size={15} /> : <Plus size={15} />}
+                            </span>
+                          </button>
+                        )
+                      })}
                     </div>
-                  )
-                }) : (
-                  <div className="profile-widget-cell profile-widget-cell--playlists">
-                    <span className="profile-widget-watermark" aria-hidden="true">
-                      <Music size={84} strokeWidth={1.35} />
-                    </span>
-                    <div className="profile-widget-head">
-                      <span className="profile-widget-kicker">Плейлисты</span>
-                    </div>
-                    <strong className="profile-widget-value">{profile.stats?.public_playlists || 0}</strong>
-                    <span className="profile-widget-sub">
-                      {plural(profile.stats?.public_playlists || 0, 'публичный плейлист', 'публичных плейлиста', 'публичных плейлистов')}
-                    </span>
                   </div>
                 )}
               </div>
             </div>
           )}
 
-          {profile.is_owner && widgetPickerOpen && (
-            <div className="profile-widget-picker">
-              <div className="profile-widget-picker-grid">
-                {PROFILE_WIDGET_CATALOG.map((item) => {
-                  const Icon = WIDGET_ICONS[item.id]
-                  const active = activeWidgets.includes(item.id)
+          {profile.is_owner && !editing && (
+            <div className="profile-rail-quick-actions">
+              <button
+                type="button"
+                className="profile-quick-btn"
+                onClick={startEditing}
+              >
+                <Pencil size={14} aria-hidden="true" />
+                <span>Редактировать</span>
+              </button>
+              <button
+                type="button"
+                className={`profile-quick-btn${widgetPickerOpen ? ' is-active' : ''}`}
+                onClick={openWidgetManager}
+                aria-expanded={widgetPickerOpen}
+              >
+                <SlidersHorizontal size={14} aria-hidden="true" />
+                <span>{widgetPickerOpen ? 'Готово' : 'Виджеты'}</span>
+              </button>
+              <button
+                type="button"
+                className="profile-quick-btn"
+                onClick={copyLink}
+              >
+                <Share size={14} aria-hidden="true" />
+                <span>Поделиться</span>
+              </button>
+            </div>
+          )}
+        </aside>
+
+        <div className="profile-main">
+          {showPlaylistsSection && (
+            <section className="profile-section profile-moments-section">
+              <div className="profile-section-head">
+                <div className="profile-section-title">
+                  <Pin size={15} className="profile-section-pin" aria-hidden="true" />
+                  <h2>Плейлисты</h2>
+                  <span className="profile-section-count">{displayedPlaylists.length}</span>
+                </div>
+                {profile.is_owner && !editing && profile.owner_playlists?.length > 0 && (
+                  <button
+                    type="button"
+                    className={`profile-playlists-manage-btn${managingPlaylists ? ' is-active' : ''}`}
+                    onClick={() => setManagingPlaylists((open) => !open)}
+                    aria-expanded={managingPlaylists}
+                  >
+                    {managingPlaylists ? 'Готово' : (
+                      <>
+                        <Eye size={14} aria-hidden="true" />
+                        Видимость
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+
+              {displayedPlaylists.length > 0 ? (
+                <div className="profile-moments-wrap">
+                  <button
+                    type="button"
+                    className="profile-carousel-arrow is-prev"
+                    onClick={() => scrollCarousel(-1)}
+                    disabled={!carouselState.canPrev}
+                    aria-label="Предыдущие плейлисты"
+                  >
+                    <ChevronLeft size={18} aria-hidden="true" />
+                  </button>
+
+                  <div className="profile-moments-strip" ref={carouselRef}>
+                    {displayedPlaylists.map((playlist) => {
+                      const hidden = !playlist.is_public
+                      const busy = playlistBusyIds.has(playlist.id)
+                      return (
+                        <div key={playlist.id} className="profile-moment-item">
+                          <Link
+                            to={playlist.page_url || `/playlists/${playlist.id}`}
+                            className={`profile-moment-card${playlistEditMode && hidden ? ' is-hidden' : ''}`}
+                          >
+                            <PlaylistCover playlist={playlist} className="profile-moment-cover" />
+                            <div className="profile-moment-scrim" aria-hidden="true" />
+                            <div className="profile-moment-meta">
+                              <strong>{playlist.name}</strong>
+                              <span>
+                                {playlistEditMode && hidden ? 'Скрыт · ' : ''}
+                                {playlist.track_count || 0} {plural(playlist.track_count || 0, 'трек', 'трека', 'треков')}
+                              </span>
+                            </div>
+                          </Link>
+                          {playlistEditMode && (
+                            <button
+                              type="button"
+                              className={`profile-moment-visibility${hidden ? ' is-hidden' : ''}`}
+                              onClick={() => togglePlaylistVisibility(playlist)}
+                              disabled={busy}
+                              aria-label={hidden ? `Показать «${playlist.name}» в профиле` : `Скрыть «${playlist.name}» из профиля`}
+                              aria-pressed={!hidden}
+                            >
+                              {hidden ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                            </button>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="profile-carousel-arrow is-next"
+                    onClick={() => scrollCarousel(1)}
+                    disabled={!carouselState.canNext}
+                    aria-label="Следующие плейлисты"
+                  >
+                    <ChevronRight size={18} aria-hidden="true" />
+                  </button>
+                </div>
+              ) : (
+                <p className="profile-empty">Пока нет публичных плейлистов</p>
+              )}
+            </section>
+          )}
+
+          {likedTracksList.length > 0 && (
+            <section className="profile-section profile-liked-section">
+              <div className="profile-section-head">
+                <div className="profile-section-title">
+                  <Heart size={15} className="profile-section-pin" aria-hidden="true" />
+                  <h2>Любимые треки</h2>
+                  <span className="profile-section-count">{likesStatCount}</span>
+                </div>
+                {likedTracksList.length > LIKED_PREVIEW_LIMIT && (
+                  <button
+                    type="button"
+                    className="profile-playlists-manage-btn"
+                    onClick={() => setShowAllLiked((open) => !open)}
+                  >
+                    {showAllLiked ? 'Свернуть' : 'Показать все'}
+                  </button>
+                )}
+              </div>
+
+              <div className="profile-liked-grid">
+                {visibleLikedTracks.map((track) => {
+                  const cover = resolveCoverUrl(track.cover_url, 'thumb') || defaultCover
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`profile-widget-option${active ? ' is-active' : ''}`}
-                      onClick={() => toggleWidget(item.id)}
-                      disabled={widgetsSaving}
-                      aria-pressed={active}
-                    >
-                      <span className="profile-widget-option-icon" aria-hidden="true">
-                        <Icon size={16} />
-                      </span>
-                      <span className="profile-widget-option-copy">
-                        <strong>{item.label}</strong>
-                        <span>{item.description}</span>
-                      </span>
-                      <span className="profile-widget-option-state" aria-hidden="true">
-                        {active ? <Check size={15} /> : <Plus size={15} />}
-                      </span>
-                    </button>
+                    <Link key={track.id} to={`/track/${track.id}`} className="profile-liked-row">
+                      <img src={cover} alt="" loading="lazy" onError={handleCoverError} />
+                      <div className="profile-liked-copy">
+                        <strong>{track.title}</strong>
+                        <span>{track.artist}</span>
+                      </div>
+                    </Link>
                   )
                 })}
               </div>
-            </div>
+            </section>
           )}
         </div>
-
-        {profile.is_owner && !editing && (
-          <div className="tg-profile-footer">
-            <button
-              type="button"
-              className="tg-profile-footer-btn"
-              onClick={() => setWidgetPickerOpen((open) => !open)}
-              aria-expanded={widgetPickerOpen}
-            >
-              <SlidersHorizontal size={15} aria-hidden="true" />
-              <span>{widgetPickerOpen ? 'Готово' : 'Виджеты'}</span>
-            </button>
-            <button type="button" className="tg-profile-footer-btn" onClick={copyLink}>
-              <Share size={15} aria-hidden="true" />
-              <span>Поделиться</span>
-            </button>
-          </div>
-        )}
-      </article>
-
-      {(profile.profile_show_playlists !== false || (profile.is_owner && editing)) && (
-      <section className="user-profile-section user-profile-playlists-section">
-        <div className="user-profile-section-head user-profile-playlists-head">
-          <div className="user-profile-playlists-title">
-            <h2>Плейлисты</h2>
-            <span>{displayedPlaylists.length}</span>
-          </div>
-          {profile.is_owner && !editing && (profile.owner_playlists?.length > 0) && (
-            <button
-              type="button"
-              className={`profile-playlists-manage-btn${managingPlaylists ? ' is-active' : ''}`}
-              onClick={() => setManagingPlaylists((open) => !open)}
-              aria-expanded={managingPlaylists}
-            >
-              {managingPlaylists ? 'Готово' : (
-                <>
-                  <Eye size={14} aria-hidden="true" />
-                  Видимость
-                </>
-              )}
-            </button>
-          )}
-        </div>
-        {displayedPlaylists.length > 0 ? (
-          <div className="user-profile-playlists">
-            {displayedPlaylists.map((playlist) => {
-              const hidden = !playlist.is_public
-              const busy = playlistBusyIds.has(playlist.id)
-              return (
-                <div key={playlist.id} className="user-profile-playlist-item">
-                  <Link
-                    to={playlist.page_url || `/playlists/${playlist.id}`}
-                    className={`user-profile-playlist${playlistEditMode && hidden ? ' is-hidden' : ''}`}
-                  >
-                    <PlaylistCover playlist={playlist} className="user-profile-playlist-cover" />
-                    <strong>{playlist.name}</strong>
-                    <span>
-                      {playlistEditMode && hidden ? 'Скрыт · ' : ''}
-                      {playlist.track_count || 0} {plural(playlist.track_count || 0, 'трек', 'трека', 'треков')}
-                    </span>
-                  </Link>
-                  {playlistEditMode && (
-                    <button
-                      type="button"
-                      className={`user-profile-playlist-visibility${hidden ? ' is-hidden' : ''}`}
-                      onClick={() => togglePlaylistVisibility(playlist)}
-                      disabled={busy}
-                      aria-label={hidden ? `Показать «${playlist.name}» в профиле` : `Скрыть «${playlist.name}» из профиля`}
-                      aria-pressed={!hidden}
-                    >
-                      {hidden ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
-                    </button>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        ) : (
-          <p className="user-profile-empty">Пока нет публичных плейлистов</p>
-        )}
-      </section>
-      )}
+      </div>
     </div>
   )
 }
