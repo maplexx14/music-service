@@ -37,7 +37,11 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_AUDIO_NPZ = Path(__file__).resolve().parents[1] / "models" / "audio_embeddings_128d.npz"
 _JUNK_VERSION_RE = re.compile(
-    r"\b(?:acoustic\s+live|live\s+version|live\s+at|slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental)\b",
+    r"(?:\b(?:acoustic\s+live|live\s+version|live\s+at|live\s+from|dublin\s+live|"
+    r"slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental|"
+    r"orchestral\s+version|stripped\s+back|piano\s+version|guitar\s+version|"
+    r"music\s+box|lullaby\s+version|tribute\s+to|cover\s+by|original\s+by|"
+    r"the\s+voice|mashup|parody|кавер|перепевка)\b|\(\s*live\s*\)|\[\s*live\s*\])",
     re.IGNORECASE,
 )
 

@@ -130,15 +130,26 @@ from app.rec_stats import (
     record_impression_session,
 )
 
-# Версии треков с повышенным скип-рейтом в потоке (live/slowed/reverb/karaoke)
+# Версии треков с повышенным скип-рейтом в потоке (live/каверы/TV-клипы/slowed/reverb/karaoke)
 _JUNK_VERSION_RE = re.compile(
-    r"\b(?:acoustic\s+live|live\s+version|live\s+at|slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental)\b",
+    r"(?:\b(?:acoustic\s+live|live\s+version|live\s+at|live\s+from|dublin\s+live|"
+    r"slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental|"
+    r"orchestral\s+version|stripped\s+back|piano\s+version|guitar\s+version|"
+    r"music\s+box|lullaby\s+version|tribute\s+to|cover\s+by|original\s+by|"
+    r"the\s+voice|mashup|parody|кавер|перепевка)\b|\(\s*live\s*\)|\[\s*live\s*\])",
     re.IGNORECASE,
 )
 
 
 def _is_junk_version(title: str) -> bool:
     return bool(title and _JUNK_VERSION_RE.search(title))
+
+
+def _core_song_title(title: str) -> str:
+    """Нормализованное ядро названия песни для защиты от перепевок одного и того же трека."""
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]|\{[^}]*\}", " ", str(title or ""))
+    t = re.sub(r"[^a-zа-яё0-9]+", " ", t.lower()).strip()
+    return t
 from app.two_tower import get_two_tower
 from app.recommendation_scoring import (
     ALGORITHM_VERSION,
@@ -2298,9 +2309,15 @@ def _normalize_watch_item(item: dict) -> Optional[ExternalTrackResponse]:
     video_id = item.get("videoId")
     if not video_id:
         return None
+    # Отсеиваем пользовательские перезаливы / каверы / TV-ролики (UGC) из радио YT Music:
+    # студийные треки приходят с MUSIC_VIDEO_TYPE_ATV / OMV (или без videoType в тестах).
+    if item.get("videoType") == "MUSIC_VIDEO_TYPE_UGC":
+        return None
     title = clean_title(item.get("title") or "Unknown")
     artists = item.get("artists") or []
     artist = ", ".join(a.get("name", "") for a in artists if a.get("name")).strip() or "Unknown Artist"
+    if _is_junk_version(title) or _is_junk_version(artist):
+        return None
     album = None
     alb = item.get("album")
     if isinstance(alb, dict):
@@ -4417,11 +4434,17 @@ async def _compute_flow(
             else language_term_by_script.get(script_of(artist, title), 0.0)
         )
         # Ползунок «Хиты или редкое»: поправка к весу популярности в score
-        # (на середине ноль). Отдельным слагаемым, а не правкой score_track —
-        # остальные выдачи ползунок не трогает.
+        # (на середине ноль). При «Только хиты» (hits_factor > 1) дополнительно
+        # штрафуем новых кандидатов с hit=False и бустим подтверждённые хиты (hit=True).
         hits_term = (
             (tuning.hits_factor - 1.0) * POPULARITY_WEIGHT * score_inputs["popularity"]
         )
+        if is_novel_artist and tuning.hits_factor > 1.05:
+            h_flag = hit_by_identity.get(identity)
+            if h_flag is False:
+                hits_term -= 0.55 * (tuning.hits_factor - 1.0)
+            elif h_flag is True:
+                hits_term += 0.18 * (tuning.hits_factor - 1.0)
         score += discovery_term + repeat_term + origin_term + language_term + hits_term
         score_by_item[score_key] = score
         # Компоненты считаются только для отданных позиций (см. телеметрию
@@ -5615,6 +5638,25 @@ async def _compute_flow(
             artist_of=lambda item: _item_artist_title(item)[0],
             repeat_penalties=(0.0, 0.18, 0.48, 1.0, 1.7, 2.6),
         )
+
+    # Защита от перепевок одной и той же песни от разных артистов/каналов в одном батче:
+    # оставляем только самую высокооценённую версию каждого названия (длиной >= 6 символов).
+    seen_song_titles: set[str] = set()
+    deduped_ranked = []
+    for cand in ranked_candidates:
+        _c_art, _c_tit = _item_artist_title(cand)
+        core_t = _core_song_title(_c_tit)
+        if len(core_t) >= 6:
+            if core_t in seen_song_titles or any(
+                prev in core_t or core_t in prev
+                for prev in seen_song_titles
+                if len(prev) >= 12
+            ):
+                continue
+            seen_song_titles.add(core_t)
+        deduped_ranked.append(cand)
+    if len(deduped_ranked) >= min(len(ranked_candidates), limit):
+        ranked_candidates = deduped_ranked
 
     # Какому источнику достаётся место — решает его приём у юзера (сэмпл
     # Томпсона, discovery_feedback.thompson_source_order), а не общий рейтинг:
