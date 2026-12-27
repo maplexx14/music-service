@@ -510,17 +510,20 @@ def main() -> None:
         for m in m_tr:
             u_counts[m["user_id"]] += 1
 
-        def _row_weight(m: dict[str, Any]) -> float:
-            u_w = 1.0 / math.sqrt(max(10, u_counts[m["user_id"]]))
-            return float(m["weight"]) * u_w
+        def _user_weight(uid: str) -> float:
+            return 1.0 / math.sqrt(max(10, u_counts[uid]))
 
-        # PairLogitPairwise требует отсортированных group_id
+        def _row_weight(m: dict[str, Any]) -> float:
+            return float(m["weight"]) * _user_weight(m["user_id"])
+
+        # YetiRank требует отсортированных group_id и использует group_weight (балансировка юзеров)
         tr_order = sorted(range(len(m_tr)), key=lambda i: m_tr[i]["group_id"])
         va_order = sorted(range(len(m_va)), key=lambda i: m_va[i]["group_id"])
 
         X_tr_s = [X_tr[i] for i in tr_order]
         y_tr_rel = [m_tr[i]["rel"] for i in tr_order]
         g_tr = [m_tr[i]["group_id"] for i in tr_order]
+        gw_tr = [_user_weight(m_tr[i]["user_id"]) for i in tr_order]
         b_tr = [m_tr[i]["flow_z"] for i in tr_order]
         w_tr = [_row_weight(m_tr[i]) for i in tr_order]
 
@@ -534,8 +537,8 @@ def main() -> None:
             X_tr_s,
             label=y_tr_rel,
             group_id=g_tr,
+            group_weight=gw_tr,
             baseline=b_tr,
-            weight=w_tr,
             feature_names=DER_V2_FEATURES,
             cat_features=DER_V2_CAT_FEATURES,
         )
@@ -549,16 +552,15 @@ def main() -> None:
         )
 
         ranker = CatBoostRanker(
-            loss_function="PairLogitPairwise",
+            loss_function="YetiRank",
             iterations=400,
             learning_rate=0.05,
             depth=4,
             l2_leaf_reg=20.0,
             min_data_in_leaf=40,
-            subsample=0.7,
-            rsm=0.7,
             random_strength=2.0,
             random_seed=42,
+            thread_count=2,
             verbose=100,
         )
         ranker.fit(tr_pool, eval_set=va_pool, early_stopping_rounds=50)
