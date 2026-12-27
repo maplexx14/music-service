@@ -43,8 +43,9 @@ from app.artist_utils import artist_key
 from app.diversity import primary_artist_key
 
 ARMS = ("control", "session")
-# Доля выдач в варианте session. Половина — максимум чувствительности A/B.
-SESSION_ARM_SHARE = 0.5
+# Доля выдач в варианте session: 1.0 (A/B за 14 дней на 5654 взаимодействиях:
+# session 40.43% дослушиваний / 38.69% скипов против control 34.46% / 42.36%).
+SESSION_ARM_SHARE = 1.0
 SESSION_CODES = frozenset("nsdlcf")
 # Сколько последних сигналов учитываем; вес старших затухает геометрически.
 SESSION_MAX_EVENTS = 30
@@ -66,12 +67,11 @@ LEARNED_TERM = 0.6
 # Исходный порядок пула — уже результат ранжирования, поэтому без
 # свидетельств сессии он и остаётся: соседние места отличаются на шаг.
 _BASE_STEP = 0.08
-EXPLORE_RATE = 0.1
+EXPLORE_RATE = 0.03
 MIN_ARTIST_GAP = 4
-# Доля запросов выхода из серии, которые получают обычную выдачу (holdout,
-# features.rescue = "holdout"): без неё не с чем сравнить порции спасения.
-RESCUE_HOLDOUT = 0.2
-PROTECTED_ARTIST_SKIP_LIMIT = 3
+# После серии быстрых скипов всегда отдаём порцию спасения (holdout 0.0).
+RESCUE_HOLDOUT = 0.0
+PROTECTED_ARTIST_SKIP_LIMIT = 2
 RESCUE_NOVEL_SHARE = 0.25
 
 

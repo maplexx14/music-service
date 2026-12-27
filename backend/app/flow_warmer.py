@@ -339,6 +339,9 @@ async def _ranker_loop() -> None:
 
 
 async def _two_tower_retrain_loop() -> None:
+    # Отключено по умолчанию: legacy v2 train_two_tower перезаписывал модели v3.
+    if os.getenv("ENABLE_LEGACY_TWO_TOWER_RETRAIN", "").lower() not in ("1", "true", "yes"):
+        return
     if TWO_TOWER_RETRAIN_EVERY <= 0:
         return
     from app.two_tower import init_two_tower

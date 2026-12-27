@@ -338,6 +338,30 @@ async def _search_api(request: Request, q: str, limit: int) -> List[ExternalTrac
     return results
 
 
+async def related_soundcloud_tracks(
+    request: Request, track_id: str, limit: int = 25
+) -> List[ExternalTrackResponse]:
+    """Нативное радио SoundCloud (api-v2 /tracks/{id}/related) с фильтром полных стримов."""
+    try:
+        data = await _api_get(f"/tracks/{track_id}/related", {"limit": limit})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("SoundCloud related failed for %s: %s", track_id, exc)
+        return []
+    if not isinstance(data, dict):
+        return []
+    results: List[ExternalTrackResponse] = []
+    for idx, item in enumerate(data.get("collection") or []):
+        if not _is_full_stream(item):
+            continue
+        track = _normalize_api(request, item)
+        if track:
+            track.provider_rank = idx + 1
+            results.append(track)
+        if len(results) >= limit:
+            break
+    return results
+
+
 def _search_blocking(q: str, limit: int) -> list:
     # Переиспользуем YoutubeDL в рамках потока (см. ytdlp.cached_ydl) —
     # конструктор на каждый поиск заново грузил бы реестр экстракторов.

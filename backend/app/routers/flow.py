@@ -2330,11 +2330,32 @@ def _normalize_watch_item(item: dict) -> Optional[ExternalTrackResponse]:
 
 
 def _fetch_radio(seed_video_id: str) -> List[dict]:
-    """Радио YT Music от сида (блокирующая). Возвращает сырые items."""
+    """Радио YT Music от сида + «You might also like» из wp['related'] (блокирующая)."""
     if ytdlp._ytmusic is None:
         return []
     wp = ytdlp._ytmusic.get_watch_playlist(seed_video_id, radio=True, limit=_RADIO_LIMIT)
-    return wp.get("tracks") or []
+    tracks = list(wp.get("tracks") or [])
+    related_id = wp.get("related")
+    if related_id and hasattr(ytdlp._ytmusic, "get_song_related"):
+        try:
+            sections = ytdlp._ytmusic.get_song_related(related_id) or []
+            seen_vids = {str(t.get("videoId") or "") for t in tracks if t.get("videoId")}
+            for sec in sections:
+                if not isinstance(sec, dict):
+                    continue
+                contents = sec.get("contents") or []
+                if not isinstance(contents, list):
+                    continue
+                for item in contents:
+                    if not isinstance(item, dict):
+                        continue
+                    vid = str(item.get("videoId") or "")
+                    if vid and vid not in seen_vids:
+                        seen_vids.add(vid)
+                        tracks.append(item)
+        except Exception:  # noqa: BLE001 — related опционален, не ломает радио
+            pass
+    return tracks
 
 
 async def _radio_pool(seed_video_id: str) -> List[ExternalTrackResponse]:
@@ -2365,10 +2386,12 @@ async def _radio_pool_fetch(seed_video_id: str) -> List[ExternalTrackResponse]:
         return []
 
     pool = []
-    for item in raw:
+    for idx, item in enumerate(raw):
         t = _normalize_watch_item(item)
         # Сам сид тоже приходит первым треком — не отбрасываем, дедуп ниже разберётся.
         if t:
+            if idx > 0 and getattr(t, "provider_rank", None) is None:
+                t.provider_rank = idx
             pool.append(t)
 
     await set_cache_async(key, [t.model_dump() for t in pool], expire=_RADIO_TTL)
@@ -4710,6 +4733,10 @@ async def _compute_flow(
         fresh_seed_share=tuning.fresh_seeds(_FRESH_SEED_SHARE),
     )
     seeds = plan["seeds"]
+    # Живые сиды текущей сессии (continuation_seeds) ставятся первыми, чтобы радио
+    # мгновенно подстраивалось под текущее настроение, а не только под историю.
+    if continuation_seeds:
+        seeds = list(dict.fromkeys([*continuation_seeds, *seeds]))[: max(_PROFILE_SEEDS, len(seeds))]
     similar_artists = plan["similar_artists"]
 
     # Своих ytmusic-сидов может не быть вовсе — вся коллекция в SoundCloud.
@@ -5300,8 +5327,7 @@ async def _compute_flow(
     # отбор ниже), а вот на место внутри неё — да.
     for candidate in liked_candidates:
         content_bonus_by_identity.setdefault(_item_identity(candidate), 0.15)
-    for candidate in local_candidates:
-        content_bonus_by_identity.setdefault(_item_identity(candidate), 0.05)
+    # Не даём local искусственного content_bonus: у local и так высокий скип-рейт (55-61%).
     for candidate in probe_explore:
         content_bonus_by_identity.setdefault(_item_identity(candidate), _PROBE_BONUS)
     for candidate in (*favorite_collection, *favorite_explore):
@@ -5571,18 +5597,6 @@ async def _compute_flow(
         _item_identity(candidate): _flow_score(candidate)
         for candidate in selected_candidates
     }
-    # «Спасательный якорь» после 3 быстрых скипов подряд: ставим в начало 1–2 надёжных
-    # трека из favorite/liked (без кулдауна), чтобы остановить спираль скипов.
-    if consume_rescue_anchor(user_id):
-        anchor_items = [
-            item
-            for item in mix
-            if origin_by_identity.get(_item_identity(item)) in ("favorite", "liked")
-            and artist_key(_item_artist_title(item)[0]) not in fskip_artists
-        ][:2]
-        if anchor_items:
-            anchor_ids = {_item_identity(item) for item in anchor_items}
-            mix = anchor_items + [item for item in mix if _item_identity(item) not in anchor_ids]
 
     n_explore = sum(
         1
@@ -5597,9 +5611,8 @@ async def _compute_flow(
     # Понравившееся разносим ОТДЕЛЬНО и после: его отобрала квота, то есть
     # порядок общего рейтинга к нему не применим, и в mix оно лежит блоком в
     # начале — волна открывалась пачкой уже знакомого. interleave_artists
-    # раскладывает остальное, spread_into ставит лайки равными интервалами по
-    # всей порции. Именно в таком порядке: убрать лайки из готовой раскладки
-    # значило бы склеить соседей, которых лайк собой разделял.
+    # раскладывает остальное с preserve_order=True (сохраняя порядок _flow_score!),
+    # spread_into ставит лайки равными интервалами по всей порции.
     liked_items = [
         item for item in mix if _item_identity(item) in liked_identities
     ]
@@ -5609,12 +5622,14 @@ async def _compute_flow(
             lambda item: ensemble_scores_by_identity.get(_item_identity(item), 0.0),
             artist_of=lambda item: _item_artist_title(item)[0],
             is_exploration=lambda item: (
-                ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
-                or item_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
+                _is_novel(item)
+                or ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
             ),
-            min_artist_gap=max(5, tuning.artist_gap),
-            repeat_penalty=0.12,
-            exploration_every=4,
+            min_artist_gap=tuning.artist_gap,
+            repeat_penalty=round(0.12 * tuning.repeat_factor, 4),
+            exploration_every=(
+                0 if explore_ratio <= 0.01 else max(1, round(1.0 / float(explore_ratio)))
+            ),
             previous_artists=history.get("artists") or [],
         )
     else:
@@ -5625,11 +5640,25 @@ async def _compute_flow(
                 min_gap=tuning.artist_gap,
                 previous_artists=history.get("artists") or [],
                 context=ranking_context,
+                preserve_order=True,
             ),
             liked_items,
             artist_getter=lambda item: _item_artist_title(item)[0],
             min_gap=tuning.artist_gap,
         )
+
+    # «Спасательный якорь» после 3 быстрых скипов подряд: ставим в самое начало (слоты 0-1)
+    # 1–2 надёжных трека из favorite/liked ПОСЛЕ spread_into, чтобы их не разбросало обратно.
+    if consume_rescue_anchor(user_id):
+        anchor_items = [
+            item
+            for item in mix
+            if origin_by_identity.get(_item_identity(item)) in ("favorite", "liked")
+            and artist_key(_item_artist_title(item)[0]) not in fskip_artists
+        ][:2]
+        if anchor_items:
+            anchor_ids = {_item_identity(item) for item in anchor_items}
+            mix = anchor_items + [item for item in mix if _item_identity(item) not in anchor_ids]
 
     scores_by_identity: dict = {}
     features_by_identity: dict = {}

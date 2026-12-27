@@ -28,12 +28,13 @@ from typing import Iterable, Optional
 
 import httpx
 
-from app.artist_utils import artist_key
+from app.artist_utils import artist_key, same_artist
 from app.cache import get_cache_async, set_cache_async
 
 logger = logging.getLogger(__name__)
 
 MIN_ARTIST_LISTENERS = 50_000
+MIN_DEEZER_FANS = 8_000
 TOP_TRACKS = 10
 HIT_TOP_TRACKS = 3
 _API_URL = "https://ws.audioscrobbler.com/2.0/"
@@ -89,14 +90,17 @@ async def _find_deezer_artist(client: httpx.AsyncClient, artist: str) -> Optiona
         headers=_DEEZER_HEADERS,
     )
     resp.raise_for_status()
-    items = (resp.json() or {}).get("data") or []
+    payload = resp.json() or {}
+    if "error" in payload:
+        raise RuntimeError(f"deezer error: {payload['error']}")
+    items = payload.get("data") or []
     if not items:
         return None
-    target = artist_key(artist)
     for item in items:
-        if artist_key(str(item.get("name") or "")) == target:
+        cand_name = str(item.get("name") or "")
+        if cand_name and same_artist(cand_name, artist):
             return item
-    return items[0]
+    return None
 
 
 async def _fetch_deezer_hits(artist: str) -> Optional[dict]:
@@ -106,7 +110,7 @@ async def _fetch_deezer_hits(artist: str) -> Optional[dict]:
             async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
                 found = await _find_deezer_artist(client, artist)
                 if not found or not found.get("id"):
-                    result = {"listeners": 0, "top": []}
+                    result = {"listeners": 0, "top": [], "src": "deezer"}
                     await set_cache_async(key, result, expire=_UNKNOWN_TTL)
                     return result
                 aid = found["id"]
@@ -117,17 +121,32 @@ async def _fetch_deezer_hits(artist: str) -> Optional[dict]:
                     headers=_DEEZER_HEADERS,
                 )
                 top_resp.raise_for_status()
-                tracks = (top_resp.json() or {}).get("data") or []
+                top_payload = top_resp.json() or {}
+                if "error" in top_payload:
+                    raise RuntimeError(f"deezer top error: {top_payload['error']}")
+                tracks = top_payload.get("data") or []
     except Exception as exc:  # noqa: BLE001
         logger.info("mainstream deezer lookup failed artist=%r: %s", artist, exc)
         return None
-    # Берём title_short, чтобы не мешались хвосты "(Remastered 2021)"
-    names = [
-        str(t.get("title_short") or t.get("title") or "").strip()
-        for t in tracks[:TOP_TRACKS]
-        if (t.get("title_short") or t.get("title"))
-    ]
-    result = {"listeners": fans, "top": names, "src": "deezer"}
+    # Берём title_short, чтобы не мешались хвосты "(Remastered 2021)", и сохраняем rank/preview
+    names = []
+    ranks: dict[str, int] = {}
+    for t in tracks[:TOP_TRACKS]:
+        title = str(t.get("title_short") or t.get("title") or "").strip()
+        if not title:
+            continue
+        names.append(title)
+        try:
+            ranks[title.lower()] = int(t.get("rank") or 0)
+        except (TypeError, ValueError):
+            pass
+    result = {
+        "listeners": fans,
+        "top": names,
+        "ranks": ranks,
+        "deezer_id": int(aid),
+        "src": "deezer",
+    }
     await set_cache_async(key, result, expire=_TTL if names else _UNKNOWN_TTL)
     return result
 
@@ -148,7 +167,10 @@ async def _fetch_deezer_similar(artist: str) -> list[str]:
                     headers=_DEEZER_HEADERS,
                 )
                 rel_resp.raise_for_status()
-                related = (rel_resp.json() or {}).get("data") or []
+                rel_payload = rel_resp.json() or {}
+                if "error" in rel_payload:
+                    raise RuntimeError(f"deezer related error: {rel_payload['error']}")
+                related = rel_payload.get("data") or []
     except Exception as exc:  # noqa: BLE001
         logger.info("mainstream deezer similar failed artist=%r: %s", artist, exc)
         return []
@@ -320,7 +342,10 @@ async def cached_similar_artists(artist: str) -> list[str]:
 
 
 def is_famous(info: Optional[dict]) -> bool:
-    return bool(info) and int(info.get("listeners") or 0) >= MIN_ARTIST_LISTENERS
+    if not info:
+        return False
+    threshold = MIN_DEEZER_FANS if info.get("src") == "deezer" else MIN_ARTIST_LISTENERS
+    return int(info.get("listeners") or 0) >= threshold
 
 
 def is_hit(info: Optional[dict], title_key: str, norm_title, top: int = HIT_TOP_TRACKS) -> bool:

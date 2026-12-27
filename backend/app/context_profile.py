@@ -97,13 +97,32 @@ def build_context_profile(
     artist_scores: dict[str, float] = {}
     genre_scores: dict[str, float] = {}
     for event_artist, event_type, value, occurred_at, track_artist, genre in db.execute(stmt):
-        weight = _EVENT_WEIGHTS.get(str(event_type or "").lower())
+        et_norm = str(event_type or "").lower()
+        weight = _EVENT_WEIGHTS.get(et_norm)
         if weight is None:
             continue
-        try:
-            value_scale = max(0.25, min(2.0, abs(float(value)))) if value is not None else 1.0
-        except (TypeError, ValueError):
-            value_scale = 1.0
+        if et_norm == "listen" and value is not None:
+            try:
+                listen_frac = float(value)
+            except (TypeError, ValueError):
+                listen_frac = None
+            if listen_frac is not None:
+                # Фронт шлёт listen при любом уходе с трека, включая мгновенный скип:
+                # < 0.25 — негативный сигнал, 0.25..0.55 — нейтрально, >= 0.55 — позитив.
+                if listen_frac < 0.25:
+                    weight = -0.8
+                    value_scale = 1.0
+                elif listen_frac < 0.55:
+                    continue
+                else:
+                    value_scale = min(1.5, listen_frac)
+            else:
+                value_scale = 1.0
+        else:
+            try:
+                value_scale = max(0.25, min(2.0, abs(float(value)))) if value is not None else 1.0
+            except (TypeError, ValueError):
+                value_scale = 1.0
         age_days = max(0.0, (now_utc - _utc(occurred_at, now_utc)).total_seconds() / 86400.0)
         signal = weight * value_scale * math.exp(-math.log(2.0) * age_days / _HALF_LIFE_DAYS)
         key = artist_key(event_artist or track_artist)
