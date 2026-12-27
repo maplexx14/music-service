@@ -1,0 +1,61 @@
+{
+  "version": "der-v2-residual-pairwise-hazard",
+  "n_train": 14134,
+  "n_val": 3534,
+  "beta": 0.35,
+  "gamma": 1.0,
+  "features": [
+    "flow_score_z",
+    "c_affinity",
+    "c_content",
+    "c_popularity",
+    "c_freshness",
+    "c_source",
+    "c_context",
+    "c_population",
+    "c_repeat",
+    "c_origin",
+    "c_language",
+    "c_hits",
+    "proximity",
+    "duration_log",
+    "novel",
+    "hit_state",
+    "is_junk_version",
+    "fresh_cluster",
+    "origin",
+    "script",
+    "ua_prev_cnt",
+    "ua_prev_rate",
+    "ua_fast_skip_cnt",
+    "uo_prev_rate",
+    "user_script_rate",
+    "item_pop_quality_loo",
+    "audio_sim_pos_z",
+    "audio_sim_neg",
+    "audio_sim_prev_z"
+  ],
+  "cat_features": [
+    "origin",
+    "script"
+  ],
+  "baseline_metrics": {
+    "macro_user_gauc": 0.5502,
+    "non_founder_gauc": 0.5525,
+    "founder_gauc": 0.4972,
+    "ndcg_at_5": 0.6014,
+    "novel_gauc": 0.4919,
+    "hazard_at_5": 0.3261,
+    "n_eval_users": 24
+  },
+  "der_v2_metrics": {
+    "macro_user_gauc": 0.6247,
+    "non_founder_gauc": 0.6281,
+    "founder_gauc": 0.5466,
+    "ndcg_at_5": 0.6432,
+    "novel_gauc": 0.6031,
+    "hazard_at_5": 0.2972,
+    "n_eval_users": 24
+  },
+  "offline_gate_passed": true
+}

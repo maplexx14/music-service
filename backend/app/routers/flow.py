@@ -114,6 +114,8 @@ from app.diversity import (
     spread_into,
     weighted_order,
 )
+from app.audio_knn import get_audio_knn
+from app.der_v2 import get_der_v2
 from app.rec_ensemble import get_ensemble
 from app.rec_rollout import (
     PIPELINE_VERSION,
@@ -5167,8 +5169,37 @@ async def _compute_flow(
     tt_dynamic_weight = round(0.15 + 0.80 * tuning.recent, 3)
     two_tower_candidates: List[Track] = []
     tt_score_by_identity: dict[str, float] = {}
+    audio_knn_svc = get_audio_knn()
     tt_svc = get_two_tower()
-    if tt_svc is not None and rec_v2_mode == "active":
+    if audio_knn_svc is not None and rec_v2_mode == "active":
+        stage_started = loop.time()
+        ak_limit = min(25, max(15, round(30 * float(explore_ratio))))
+        try:
+            two_tower_candidates, ak_sims = await asyncio.to_thread(
+                audio_knn_svc.retrieve_clean_tracks,
+                db,
+                user_id,
+                limit=ak_limit,
+                min_cos=0.65,
+                exclude_ids=excl_ids,
+                exclude_external_ids=excl_videos,
+                banned_artists=profile["banned_artists"],
+                max_per_artist=min(2, tt_max_per_artist),
+            )
+            for t in two_tower_candidates:
+                ident = _item_identity(t)
+                origin_by_identity.setdefault(ident, "audio_knn")
+                if ident in ak_sims:
+                    tt_score_by_identity[ident] = float(ak_sims[ident])
+        except Exception:  # noqa: BLE001
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            logger.warning("flow audio_knn retrieval failed user=%s", user_id, exc_info=True)
+            two_tower_candidates = []
+        _mark_stage("audio_knn", stage_started)
+    elif tt_svc is not None and rec_v2_mode == "active":
         stage_started = loop.time()
         try:
             two_tower_candidates, tt_sims = await asyncio.to_thread(
@@ -5343,18 +5374,19 @@ async def _compute_flow(
     ensemble_meta_by_identity: dict[str, dict] = {}
     ua_prev_cnt_by_identity: dict[str, int] = {}
     item_prev_cnt_by_identity: dict[str, int] = {}
+    der_v2_svc = get_der_v2()
     ens = get_ensemble()
-    if ens is not None and ranked_candidates and rec_v2_mode in ("active", "shadow"):
+    if (der_v2_svc is not None or ens is not None) and ranked_candidates and rec_v2_mode in ("active", "shadow"):
         stage_started = loop.time()
         # В батч DER (200) долю новых артистов задаёт ползунок открытий (explore_ratio),
-        # а среди знакомых ограничиваем favorite/local (≤40% батча), чтобы свежие radio/THUN не вытеснялись.
+        # а среди знакомых ограничиваем favorite/local (≤40% батча), чтобы свежие radio/AudioKNN не вытеснялись.
         if len(ranked_candidates) > 200:
             novel_batch_quota = min(200, max(0, round(200 * float(explore_ratio))))
             novel_pool = [c for c in ranked_candidates if _is_novel(c)]
             fam_pool = [c for c in ranked_candidates if not _is_novel(c)]
             take_novel = novel_pool[:novel_batch_quota]
             fam_slots = 200 - len(take_novel)
-            # Среди знакомых сначала даём место radio / two_tower / liked, ограничивая favorite+local до 80
+            # Среди знакомых сначала даём место radio / audio_knn / two_tower / liked, ограничивая favorite+local до 80
             fresh_fam = [
                 c
                 for c in fam_pool
@@ -5381,116 +5413,169 @@ async def _compute_flow(
         else:
             batch_cands = list(ranked_candidates)
             tail_cands = []
-        # Добираем 38-й признак tt_score (косинусная близость Two-Tower) для всех кандидатов батча
-        if tt_svc is not None and batch_cands:
-            missing_tt_keys = [
-                _item_identity(c)
-                for c in batch_cands
-                if _item_identity(c) not in tt_score_by_identity
-            ]
-            if missing_tt_keys:
-                try:
-                    extra_tt = await asyncio.to_thread(
-                        tt_svc.score_candidates_tt,
-                        db,
-                        user_id,
-                        missing_tt_keys,
-                        dynamic_weight=tt_dynamic_weight,
-                    )
-                    tt_score_by_identity.update(extra_tt)
-                except Exception:  # noqa: BLE001
-                    try:
-                        db.rollback()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    logger.warning("flow two_tower score_candidates failed user=%s", user_id, exc_info=True)
-        # Нейтральная импутация tt_score для свежих треков (radio/explore), которых ещё нет в track_embeddings:
-        # без этого DER видел 0.85 у two_tower против 0.0 у radio и искусственно вытеснял radio.
-        observed_tt = sorted(tt_score_by_identity.values())
-        if observed_tt:
-            med_tt = observed_tt[len(observed_tt) // 2]
-            neutral_tt_score = min(0.55, max(0.25, float(med_tt)))
-        else:
-            neutral_tt_score = 0.40
-        batch_inputs = []
-        for cand in batch_cands:
-            c_artist, c_title = _item_artist_title(cand)
-            c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
-            c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
-            c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
-            c_genre = cand.get("genre") if isinstance(cand, dict) else getattr(cand, "genre", None)
-            c_dur = cand.get("duration") if isinstance(cand, dict) else getattr(cand, "duration", 0)
-            batch_inputs.append(
-                {
-                    "track_id": c_id if uuid_or_none(c_id) is not None else None,
-                    "source": c_src,
-                    "external_id": c_ext,
-                    "artist": c_artist,
-                    "title": c_title,
-                    "genre": c_genre,
-                    "duration": c_dur or 0,
-                    "features": _score_features(cand),
-                    "tt_score": tt_score_by_identity.get(_item_identity(cand), neutral_tt_score),
-                }
-            )
-        ens_hour = float(hour if hour is not None else ranking_now.hour)
-        ens_res = await asyncio.to_thread(
-            ens.score_candidates_batch,
-            user_id=user_id,
-            candidates=batch_inputs,
-            surface="flow",
-            hour=ens_hour,
-            db=db,
-        )
-        if ens_res is not None:
-            for cand, sc, cb_sc, nn_sc, ua_c, it_c in zip(
-                batch_cands,
-                ens_res.scores,
-                ens_res.cb_scores,
-                ens_res.nn_scores,
-                ens_res.ua_prev_cnt,
-                ens_res.item_prev_cnt,
-            ):
-                ident = _item_identity(cand)
-                ensemble_scores_by_identity[ident] = float(sc)
-                ua_prev_cnt_by_identity[ident] = int(ua_c)
-                item_prev_cnt_by_identity[ident] = int(it_c)
-                ensemble_meta_by_identity[ident] = {
-                    "ensemble": round(float(sc), 4),
-                    "cb_score": round(float(cb_sc), 4),
-                    "nn_score": round(float(nn_sc), 4),
-                    "ua_prev_cnt": int(ua_c),
-                    "item_prev_cnt": int(it_c),
-                }
-            if rec_v2_mode == "active":
-                # Гибридный ранкинг: 0.55 * rank(DER) + 0.45 * rank(_flow_score).
-                # Сохраняет доменные сигналы (язык/алфавит, Last.fm proximity, акустика, хитовость),
-                # усиливая их ансамблем DER вместо полной замены.
-                n_b = len(batch_cands)
-                if n_b > 1:
-                    der_order = sorted(
-                        range(n_b),
-                        key=lambda i: ensemble_scores_by_identity.get(_item_identity(batch_cands[i]), 0.0),
-                    )
-                    flow_order = sorted(
-                        range(n_b),
-                        key=lambda i: _flow_score(batch_cands[i]),
-                    )
-                    r_der = [0.0] * n_b
-                    r_flow = [0.0] * n_b
-                    denom = float(n_b - 1)
-                    for pos_i, idx in enumerate(der_order):
-                        r_der[idx] = pos_i / denom
-                    for pos_i, idx in enumerate(flow_order):
-                        r_flow[idx] = pos_i / denom
-                    for idx, cand in enumerate(batch_cands):
-                        ident = _item_identity(cand)
-                        ensemble_scores_by_identity[ident] = 0.55 * r_der[idx] + 0.45 * r_flow[idx]
-                batch_cands.sort(
-                    key=lambda cand: -ensemble_scores_by_identity.get(_item_identity(cand), 0.0)
+
+        if der_v2_svc is not None:
+            der_v2_inputs = []
+            der_v2_flow_scores = []
+            for cand in batch_cands:
+                c_artist, c_title = _item_artist_title(cand)
+                c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
+                c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
+                c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
+                c_dur = cand.get("duration") if isinstance(cand, dict) else getattr(cand, "duration", 0)
+                der_v2_inputs.append(
+                    {
+                        "track_id": c_id if uuid_or_none(c_id) is not None else None,
+                        "source": c_src,
+                        "external_id": c_ext,
+                        "artist": c_artist,
+                        "title": c_title,
+                        "duration": c_dur or 0,
+                        "features": _score_features(cand),
+                    }
                 )
-                ranked_candidates = batch_cands + tail_cands
-        _mark_stage("ensemble", stage_started)
+                der_v2_flow_scores.append(float(_flow_score(cand)))
+            v2_res = await asyncio.to_thread(
+                der_v2_svc.score_candidates_batch,
+                user_id=user_id,
+                candidates=der_v2_inputs,
+                flow_scores=der_v2_flow_scores,
+                audio_svc=audio_knn_svc,
+            )
+            if v2_res is not None:
+                for cand, sc, rk, hz, ua_c, it_c, ah in zip(
+                    batch_cands,
+                    v2_res.scores,
+                    v2_res.ranker_scores,
+                    v2_res.hazard_probs,
+                    v2_res.ua_prev_cnt,
+                    v2_res.item_prev_cnt,
+                    v2_res.audio_hits,
+                ):
+                    ident = _item_identity(cand)
+                    ensemble_scores_by_identity[ident] = float(sc)
+                    ua_prev_cnt_by_identity[ident] = int(ua_c)
+                    item_prev_cnt_by_identity[ident] = int(it_c)
+                    ensemble_meta_by_identity[ident] = {
+                        "der_v2": round(float(sc), 4),
+                        "ranker": round(float(rk), 4),
+                        "hazard": round(float(hz), 4),
+                        "audio_hit": bool(ah),
+                        "ua_prev_cnt": int(ua_c),
+                        "item_prev_cnt": int(it_c),
+                    }
+                if rec_v2_mode == "active":
+                    batch_cands.sort(
+                        key=lambda cand: -ensemble_scores_by_identity.get(_item_identity(cand), 0.0)
+                    )
+                    ranked_candidates = batch_cands + tail_cands
+            _mark_stage("der_v2", stage_started)
+        else:
+            # Legacy DER v1 fallback (когда модели der_v2 не загружены)
+            if tt_svc is not None and batch_cands:
+                missing_tt_keys = [
+                    _item_identity(c)
+                    for c in batch_cands
+                    if _item_identity(c) not in tt_score_by_identity
+                ]
+                if missing_tt_keys:
+                    try:
+                        extra_tt = await asyncio.to_thread(
+                            tt_svc.score_candidates_tt,
+                            db,
+                            user_id,
+                            missing_tt_keys,
+                            dynamic_weight=tt_dynamic_weight,
+                        )
+                        tt_score_by_identity.update(extra_tt)
+                    except Exception:  # noqa: BLE001
+                        try:
+                            db.rollback()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        logger.warning("flow two_tower score_candidates failed user=%s", user_id, exc_info=True)
+            observed_tt = sorted(tt_score_by_identity.values())
+            if observed_tt:
+                med_tt = observed_tt[len(observed_tt) // 2]
+                neutral_tt_score = min(0.55, max(0.25, float(med_tt)))
+            else:
+                neutral_tt_score = 0.40
+            batch_inputs = []
+            for cand in batch_cands:
+                c_artist, c_title = _item_artist_title(cand)
+                c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
+                c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
+                c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
+                c_genre = cand.get("genre") if isinstance(cand, dict) else getattr(cand, "genre", None)
+                c_dur = cand.get("duration") if isinstance(cand, dict) else getattr(cand, "duration", 0)
+                batch_inputs.append(
+                    {
+                        "track_id": c_id if uuid_or_none(c_id) is not None else None,
+                        "source": c_src,
+                        "external_id": c_ext,
+                        "artist": c_artist,
+                        "title": c_title,
+                        "genre": c_genre,
+                        "duration": c_dur or 0,
+                        "features": _score_features(cand),
+                        "tt_score": tt_score_by_identity.get(_item_identity(cand), neutral_tt_score),
+                    }
+                )
+            ens_hour = float(hour if hour is not None else ranking_now.hour)
+            ens_res = await asyncio.to_thread(
+                ens.score_candidates_batch,
+                user_id=user_id,
+                candidates=batch_inputs,
+                surface="flow",
+                hour=ens_hour,
+                db=db,
+            )
+            if ens_res is not None:
+                for cand, sc, cb_sc, nn_sc, ua_c, it_c in zip(
+                    batch_cands,
+                    ens_res.scores,
+                    ens_res.cb_scores,
+                    ens_res.nn_scores,
+                    ens_res.ua_prev_cnt,
+                    ens_res.item_prev_cnt,
+                ):
+                    ident = _item_identity(cand)
+                    ensemble_scores_by_identity[ident] = float(sc)
+                    ua_prev_cnt_by_identity[ident] = int(ua_c)
+                    item_prev_cnt_by_identity[ident] = int(it_c)
+                    ensemble_meta_by_identity[ident] = {
+                        "ensemble": round(float(sc), 4),
+                        "cb_score": round(float(cb_sc), 4),
+                        "nn_score": round(float(nn_sc), 4),
+                        "ua_prev_cnt": int(ua_c),
+                        "item_prev_cnt": int(it_c),
+                    }
+                if rec_v2_mode == "active":
+                    n_b = len(batch_cands)
+                    if n_b > 1:
+                        der_order = sorted(
+                            range(n_b),
+                            key=lambda i: ensemble_scores_by_identity.get(_item_identity(batch_cands[i]), 0.0),
+                        )
+                        flow_order = sorted(
+                            range(n_b),
+                            key=lambda i: _flow_score(batch_cands[i]),
+                        )
+                        r_der = [0.0] * n_b
+                        r_flow = [0.0] * n_b
+                        denom = float(n_b - 1)
+                        for pos_i, idx in enumerate(der_order):
+                            r_der[idx] = pos_i / denom
+                        for pos_i, idx in enumerate(flow_order):
+                            r_flow[idx] = pos_i / denom
+                        for idx, cand in enumerate(batch_cands):
+                            ident = _item_identity(cand)
+                            ensemble_scores_by_identity[ident] = 0.55 * r_der[idx] + 0.45 * r_flow[idx]
+                    batch_cands.sort(
+                        key=lambda cand: -ensemble_scores_by_identity.get(_item_identity(cand), 0.0)
+                    )
+                    ranked_candidates = batch_cands + tail_cands
+            _mark_stage("ensemble", stage_started)
 
     def _effective_rank_score(candidate) -> float:
         ident = _item_identity(candidate)

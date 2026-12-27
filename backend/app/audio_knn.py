@@ -183,6 +183,36 @@ class AudioKNNService:
                 }
         return out
 
+    def score_candidates_audio_centered(
+        self,
+        user_id: str,
+        item_keys: Sequence[str],
+        *,
+        redis_client=None,
+    ) -> dict[str, tuple[float, float, float, bool]]:
+        """Возвращает ``{item_key: (a_pos, a_neg, a_prev, has_audio)}`` с нейтральным центрированием.
+
+        Отсутствующие в 128d индексе треки получают ``(0.0, 0.0, 0.0, False)`` — совпадает с
+        обучением ``train_der_v2.py`` и исключает штраф за свежесть треков без эмбеддинга.
+        """
+        if not self.ready or not item_keys:
+            return {}
+        clusters, neg_mat, prev_vec = self._user_audio_state(user_id, redis_client=redis_client)
+        if not clusters:
+            return {}
+        u_mat = np.vstack([v for v, _w in clusters])
+        out: dict[str, tuple[float, float, float, bool]] = {}
+        for ik in dict.fromkeys(item_keys):
+            v = self.get_vector(ik)
+            if v is None:
+                out[ik] = (0.0, 0.0, 0.0, False)
+                continue
+            a_pos = float(np.max(u_mat @ v)) - 0.50
+            a_prev = (float(np.dot(prev_vec, v)) - 0.35) if prev_vec is not None else 0.0
+            a_neg = (max(0.0, float(np.max(neg_mat @ v))) - 0.45) if neg_mat is not None else 0.0
+            out[ik] = (a_pos, a_neg, a_prev, True)
+        return out
+
     def retrieve_clean_tracks(
         self,
         db: Session,

@@ -511,11 +511,15 @@ async def _slsk_harvest_loop() -> None:
 @app.on_event("startup")
 async def _start_rec_ensemble_and_flush() -> None:
     """Singleton-загрузка моделей ансамбля + warmup на старте и фоновый сброс счётчиков в Postgres."""
+    from app.audio_knn import init_audio_knn
     from app.database import SessionLocal
+    from app.der_v2 import init_der_v2
     from app.rec_ensemble import init_ensemble
     from app.rec_stats import periodic_flush_loop
     from app.two_tower import init_two_tower
 
+    await asyncio.to_thread(init_audio_knn)
+    await asyncio.to_thread(init_der_v2)
     await asyncio.to_thread(init_ensemble)
     await asyncio.to_thread(init_two_tower)
     app.state.rec_stats_flush_task = asyncio.create_task(periodic_flush_loop(SessionLocal))

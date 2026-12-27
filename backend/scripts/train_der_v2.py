@@ -380,21 +380,22 @@ def build_der_v2_dataset(
                 other_pos += pair[1]
         item_pop_loo = (other_pos + 4.0 * prior) / (other_cnt + 4.0) if other_cnt > 0 else math.nan
 
-        # 128d audio features (NaN при отсутствии эмбеддинга)
+        # 128d audio features: центрируем вокруг нейтрального среднего (missing = 0.0),
+        # чтобы CatBoost не мог переобучиться на сам факт наличия/отсутствия трека в top-10k .npz
         avec = audio_map.get(ikey)
-        a_pos_sim = math.nan
-        a_neg_sim = math.nan
-        a_prev_sim = math.nan
+        a_pos_sim = 0.0
+        a_neg_sim = 0.0
+        a_prev_sim = 0.0
         if avec is not None:
             pos_dq = recent_pos_audio[uid]
             if pos_dq:
                 p_mat = np.vstack(list(pos_dq))
-                a_pos_sim = float(np.max(p_mat @ avec))
-                a_prev_sim = float(np.dot(pos_dq[-1], avec))
+                a_pos_sim = float(np.max(p_mat @ avec)) - 0.50
+                a_prev_sim = float(np.dot(pos_dq[-1], avec)) - 0.35
             neg_dq = recent_neg_audio[uid]
             if neg_dq:
                 n_mat = np.vstack(list(neg_dq))
-                a_neg_sim = max(0.0, float(np.max(n_mat @ avec)))
+                a_neg_sim = max(0.0, float(np.max(n_mat @ avec))) - 0.45
 
         row_vals = [
             flow_z,
