@@ -175,8 +175,7 @@ async def _precompute_unlocked(user_id: str, session_factory) -> str:
             signal_at = 0.0
         if _is_current(current, flow._ranking_context(user_id, history), limit, signal_at):
             return "current"
-        # Скипы до этого момента расчёт прочтёт из БД — серия считается заново.
-        await asyncio.to_thread(redis_client.delete, flow_skips_key(user_id))
+        snapshot_ts = time.time()
         exclude = await asyncio.to_thread(flow._precompute_exclude, db, history)
         payload = await flow._compute_flow(
             _request_for(base_url),
@@ -194,6 +193,13 @@ async def _precompute_unlocked(user_id: str, session_factory) -> str:
         db.close()
     if not isinstance(payload, dict) or not payload.get("items"):
         return "empty"
+    # Фиксируем timestamp НАЧАЛА расчёта (до чтения БД), чтобы лайки/скипы/смена настроек
+    # во время 5–10с предрасчёта не затирались устаревшим пулом.
+    payload["created"] = snapshot_ts
+    latest_signal = await get_cache_async(flow_signal_key(user_id))
+    if isinstance(latest_signal, (int, float)) and latest_signal > snapshot_ts:
+        return "stale_race"
+    await asyncio.to_thread(redis_client.delete, flow_skips_key(user_id))
     await set_cache_async(flow._ready_key(user_id), payload, expire=flow._READY_TTL)
     return "computed"
 

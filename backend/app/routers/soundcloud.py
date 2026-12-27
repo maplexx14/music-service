@@ -414,11 +414,17 @@ async def search_soundcloud(
     return results
 
 
+_SC_UNHEALTHY_KEY = "sc:search:unhealthy"
+_SC_UNHEALTHY_TTL = 300
+
+
 async def _search_soundcloud_uncached(
     request: Request,
     q: str,
     limit: int,
 ) -> List[ExternalTrackResponse]:
+    if await get_cache_async(_SC_UNHEALTHY_KEY):
+        return []
     try:
         return await _search_api(request, q, limit)
     except Exception as exc:  # noqa: BLE001 — сменилась разметка/API, идём в yt-dlp
@@ -431,13 +437,15 @@ async def _search_soundcloud_uncached(
         )
     except asyncio.TimeoutError:
         # Поток отменить нельзя, он доработает сам — socket_timeout не даст ему
-        # висеть долго. Здесь важно не заставлять ЖДАТЬ вызывающий запрос.
+        # висеть долго. Ставим circuit-breaker на 5 мин, чтобы не выжигать _foreground пул.
         logger.warning(
             "SoundCloud yt-dlp fallback exceeded %ss for %r", _SC_SEARCH_BUDGET, q
         )
+        await set_cache_async(_SC_UNHEALTHY_KEY, True, expire=_SC_UNHEALTHY_TTL)
         return []
     except Exception:  # noqa: BLE001 — нет сети / yt-dlp не установлен
         logger.exception("SoundCloud search failed")
+        await set_cache_async(_SC_UNHEALTHY_KEY, True, expire=_SC_UNHEALTHY_TTL)
         return []
 
     results: List[ExternalTrackResponse] = []

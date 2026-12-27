@@ -1,7 +1,7 @@
 {
   "version": "der-v2-residual-pairwise-hazard",
-  "n_train": 14134,
-  "n_val": 3534,
+  "n_train": 14212,
+  "n_val": 3554,
   "beta": 0.35,
   "gamma": 1.0,
   "features": [
@@ -40,21 +40,21 @@
     "script"
   ],
   "baseline_metrics": {
-    "macro_user_gauc": 0.5502,
-    "non_founder_gauc": 0.5525,
-    "founder_gauc": 0.4972,
-    "ndcg_at_5": 0.6014,
-    "novel_gauc": 0.4919,
-    "hazard_at_5": 0.3261,
+    "macro_user_gauc": 0.5525,
+    "non_founder_gauc": 0.5544,
+    "founder_gauc": 0.5092,
+    "ndcg_at_5": 0.6044,
+    "novel_gauc": 0.4931,
+    "hazard_at_5": 0.3166,
     "n_eval_users": 24
   },
   "der_v2_metrics": {
-    "macro_user_gauc": 0.6247,
-    "non_founder_gauc": 0.6281,
-    "founder_gauc": 0.5466,
-    "ndcg_at_5": 0.6432,
-    "novel_gauc": 0.6031,
-    "hazard_at_5": 0.2972,
+    "macro_user_gauc": 0.6524,
+    "non_founder_gauc": 0.6559,
+    "founder_gauc": 0.572,
+    "ndcg_at_5": 0.6502,
+    "novel_gauc": 0.6216,
+    "hazard_at_5": 0.2911,
     "n_eval_users": 24
   },
   "offline_gate_passed": true

@@ -337,11 +337,11 @@ def record_feedback_event(
     art = artist
     ttl = title
     gen = genre
-    if db is not None and track_id and (not src or not art or not gen):
+    if db is not None and track_id and (not src or src == "local" or not ext or not art or not gen):
         try:
             track = db.get(Track, track_id)
             if track is not None:
-                if not src or src == "local":
+                if not src or src == "local" or not ext:
                     src = track.source or src
                     ext = track.external_id or ext
                 art = art or track.artist

@@ -45,15 +45,17 @@ _TTL = 7 * 24 * 60 * 60
 # Last.fm не знает артиста — это тоже ответ («не известен»), но имя могло прийти
 # с опечаткой провайдера, так что держим его меньше.
 _UNKNOWN_TTL = 24 * 60 * 60
-# Last.fm просит не больше ~5 запросов в секунду с IP; на артиста их два.
-_CONCURRENCY = 3
+# Deezer API допускает ~50 req / 5s; держим пул из 8 параллельных запросов на общий клиент.
+_CONCURRENCY = 8
 _NOT_FOUND = 6
 _TIMEOUT = 6.0
 
-# Семафор и задачи в полёте привязаны к своему event loop (тесты гоняют
+# Семафор, HTTP-клиент и задачи в полёте привязаны к своему event loop (тесты гоняют
 # несколько loop'ов в одном процессе).
 _semaphores: dict[int, asyncio.Semaphore] = {}
 _inflight: dict[tuple[int, str], asyncio.Task] = {}
+_similar_inflight: dict[tuple[int, str], asyncio.Task] = {}
+_http_clients: dict[int, httpx.AsyncClient] = {}
 
 
 # Last.fm перевёл getinfo/gettoptracks/getsimilar в Pro (403 error 33),
@@ -83,16 +85,36 @@ def _sem() -> asyncio.Semaphore:
     return semaphore
 
 
+def _client() -> httpx.AsyncClient:
+    loop_id = id(asyncio.get_running_loop())
+    c = _http_clients.get(loop_id)
+    if c is None or c.is_closed:
+        c = _http_clients[loop_id] = httpx.AsyncClient(
+            timeout=_TIMEOUT,
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
+        )
+    return c
+
+
+async def _deezer_get_json(client: httpx.AsyncClient, url: str, params: dict) -> dict:
+    for attempt in range(2):
+        resp = await client.get(url, params=params, headers=_DEEZER_HEADERS)
+        resp.raise_for_status()
+        payload = resp.json() or {}
+        err = payload.get("error")
+        if isinstance(err, dict) and err.get("code") == 4 and attempt == 0:
+            await asyncio.sleep(0.6)
+            continue
+        if "error" in payload:
+            raise RuntimeError(f"deezer error: {payload['error']}")
+        return payload
+    raise RuntimeError("deezer quota exceeded")
+
+
 async def _find_deezer_artist(client: httpx.AsyncClient, artist: str) -> Optional[dict]:
-    resp = await client.get(
-        f"{_DEEZER_API}/search/artist",
-        params={"q": artist, "limit": 5},
-        headers=_DEEZER_HEADERS,
+    payload = await _deezer_get_json(
+        client, f"{_DEEZER_API}/search/artist", {"q": artist, "limit": 5}
     )
-    resp.raise_for_status()
-    payload = resp.json() or {}
-    if "error" in payload:
-        raise RuntimeError(f"deezer error: {payload['error']}")
     items = payload.get("data") or []
     if not items:
         return None
@@ -107,24 +129,18 @@ async def _fetch_deezer_hits(artist: str) -> Optional[dict]:
     key = _CACHE_KEY.format(artist_key(artist))
     try:
         async with _sem():
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                found = await _find_deezer_artist(client, artist)
-                if not found or not found.get("id"):
-                    result = {"listeners": 0, "top": [], "src": "deezer"}
-                    await set_cache_async(key, result, expire=_UNKNOWN_TTL)
-                    return result
-                aid = found["id"]
-                fans = int(found.get("nb_fan") or 0)
-                top_resp = await client.get(
-                    f"{_DEEZER_API}/artist/{aid}/top",
-                    params={"limit": TOP_TRACKS},
-                    headers=_DEEZER_HEADERS,
-                )
-                top_resp.raise_for_status()
-                top_payload = top_resp.json() or {}
-                if "error" in top_payload:
-                    raise RuntimeError(f"deezer top error: {top_payload['error']}")
-                tracks = top_payload.get("data") or []
+            client = _client()
+            found = await _find_deezer_artist(client, artist)
+            if not found or not found.get("id"):
+                result = {"listeners": 0, "top": [], "src": "deezer"}
+                await set_cache_async(key, result, expire=_UNKNOWN_TTL)
+                return result
+            aid = found["id"]
+            fans = int(found.get("nb_fan") or 0)
+            top_payload = await _deezer_get_json(
+                client, f"{_DEEZER_API}/artist/{aid}/top", {"limit": TOP_TRACKS}
+            )
+            tracks = top_payload.get("data") or []
     except Exception as exc:  # noqa: BLE001
         logger.info("mainstream deezer lookup failed artist=%r: %s", artist, exc)
         return None
@@ -152,25 +168,24 @@ async def _fetch_deezer_hits(artist: str) -> Optional[dict]:
 
 
 async def _fetch_deezer_similar(artist: str) -> list[str]:
-    key = _SIMILAR_KEY.format(artist_key(artist))
+    akey = artist_key(artist)
+    key = _SIMILAR_KEY.format(akey)
     try:
+        # Переиспользуем закэшированный deezer_id из mainstream:artist:v1 (экономит 50% запросов к Deezer)
+        cached_artist = await get_cache_async(_CACHE_KEY.format(akey))
+        aid = cached_artist.get("deezer_id") if isinstance(cached_artist, dict) else None
         async with _sem():
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            client = _client()
+            if not aid:
                 found = await _find_deezer_artist(client, artist)
                 if not found or not found.get("id"):
                     await set_cache_async(key, [], expire=_UNKNOWN_TTL)
                     return []
                 aid = found["id"]
-                rel_resp = await client.get(
-                    f"{_DEEZER_API}/artist/{aid}/related",
-                    params={"limit": SIMILAR_LIMIT},
-                    headers=_DEEZER_HEADERS,
-                )
-                rel_resp.raise_for_status()
-                rel_payload = rel_resp.json() or {}
-                if "error" in rel_payload:
-                    raise RuntimeError(f"deezer related error: {rel_payload['error']}")
-                related = rel_payload.get("data") or []
+            rel_payload = await _deezer_get_json(
+                client, f"{_DEEZER_API}/artist/{aid}/related", {"limit": SIMILAR_LIMIT}
+            )
+            related = rel_payload.get("data") or []
     except Exception as exc:  # noqa: BLE001
         logger.info("mainstream deezer similar failed artist=%r: %s", artist, exc)
         return []
@@ -296,43 +311,55 @@ async def artist_hits(
 async def similar_artists(artist: str) -> list[str]:
     """Соседи артиста по Last.fm (или Deezer при Pro/403), самые похожие первыми.
 
-    Кэш на ``_TTL``: граф похожести меняется медленно.
+    Кэш на ``_TTL`` + single-flight дедупликация одновременных запросов.
     """
-    key = _SIMILAR_KEY.format(artist_key(artist))
+    akey = artist_key(artist)
+    key = _SIMILAR_KEY.format(akey)
     cached = await get_cache_async(key)
     if isinstance(cached, list):
         return cached
-    lfm_blocked = await get_cache_async(_LFM_BLOCKED_KEY)
-    if not _lastfm_configured() or lfm_blocked:
-        return await _fetch_deezer_similar(artist)
-    try:
-        async with _sem():
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                payload = await _call(
-                    client, "artist.getsimilar", artist, limit=SIMILAR_LIMIT
-                )
-    except httpx.HTTPStatusError as exc:
-        if exc.response is not None and exc.response.status_code == 403:
-            await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+    ik = (id(asyncio.get_running_loop()), akey)
+    existing = _similar_inflight.get(ik)
+    if existing is not None and not existing.done():
+        return await existing
+
+    async def _fetch_sim() -> list[str]:
+        lfm_blocked = await get_cache_async(_LFM_BLOCKED_KEY)
+        if not _lastfm_configured() or lfm_blocked:
             return await _fetch_deezer_similar(artist)
-        logger.info("mainstream similar failed artist=%r: %s", artist, exc)
-        return []
-    except Exception as exc:  # noqa: BLE001 — внешний сервис не должен ронять волну
-        logger.info("mainstream similar failed artist=%r: %s", artist, exc)
-        return []
-    if "error" in payload:
-        if payload.get("error") == 33:
-            await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
-            return await _fetch_deezer_similar(artist)
-        if payload.get("error") == _NOT_FOUND:
-            await set_cache_async(key, [], expire=_UNKNOWN_TTL)
-        return []
-    found = (payload.get("similarartists") or {}).get("artist") or []
-    if isinstance(found, dict):
-        found = [found]
-    names = [str(item.get("name") or "") for item in found if item.get("name")]
-    await set_cache_async(key, names, expire=_TTL if names else _UNKNOWN_TTL)
-    return names
+        try:
+            async with _sem():
+                async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                    payload = await _call(
+                        client, "artist.getsimilar", artist, limit=SIMILAR_LIMIT
+                    )
+        except httpx.HTTPStatusError as exc:
+            if exc.response is not None and exc.response.status_code == 403:
+                await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+                return await _fetch_deezer_similar(artist)
+            logger.info("mainstream similar failed artist=%r: %s", artist, exc)
+            return []
+        except Exception as exc:  # noqa: BLE001 — внешний сервис не должен ронять волну
+            logger.info("mainstream similar failed artist=%r: %s", artist, exc)
+            return []
+        if "error" in payload:
+            if payload.get("error") == 33:
+                await set_cache_async(_LFM_BLOCKED_KEY, True, expire=_LFM_BLOCKED_TTL)
+                return await _fetch_deezer_similar(artist)
+            if payload.get("error") == _NOT_FOUND:
+                await set_cache_async(key, [], expire=_UNKNOWN_TTL)
+            return []
+        found = (payload.get("similarartists") or {}).get("artist") or []
+        if isinstance(found, dict):
+            found = [found]
+        names = [str(item.get("name") or "") for item in found if item.get("name")]
+        await set_cache_async(key, names, expire=_TTL if names else _UNKNOWN_TTL)
+        return names
+
+    task = asyncio.create_task(_fetch_sim())
+    _similar_inflight[ik] = task
+    task.add_done_callback(lambda _t, k=ik: _similar_inflight.pop(k, None))
+    return await task
 
 
 async def cached_similar_artists(artist: str) -> list[str]:
@@ -385,37 +412,28 @@ def gate(
     novel=None,
     novel_slots: int = 0,
     novel_per_artist: int = 2,
+    strict_hits: bool = False,
 ) -> tuple[list, dict[int, bool]]:
-    """Оставляет хиты; ``exempt`` (лайки, любимые артисты) проходит без проверки.
-
-    ``infos`` — ответ ``artist_hits`` по ключам ``artist_of(item)``. Если
-    прошедших меньше ``limit``, добирает отсеянных в хвост: пустая выдача хуже
-    нарушения правила. Первыми идут песни из топ-``TOP_TRACKS`` известного
-    артиста, затем по числу слушателей артиста и только потом по
-    ``popularity``: у внешних кандидатов play_count почти всегда пуст, и добор
-    по нему одному шёл в случайном порядке — нишевые артисты с малоизвестными
-    песнями. Возвращает (оставленные в исходном порядке, {id(item): хит ли}) —
-    второе только для проверенных, в телеметрию.
-
-    ``familiar`` / ``familiar_slots`` и ``novel`` / ``novel_slots`` гарантируют,
-    что при деградации Last.fm (например 403/таймаут) или узком кэше хитов
-    знакомые и новые артисты не вымываются из пула целиком.
-    """
+    """Оставляет хиты; ``exempt`` (лайки, любимые артисты) проходит без проверки."""
     hit_by_item: dict[int, bool] = {}
     kept, reserve = [], []
     for item in items:
         if exempt(item):
             kept.append(item)
             continue
-        hit = is_hit(infos.get(artist_of(item)), title_of(item), norm_title)
+        info = infos.get(artist_of(item))
+        hit = is_hit(info, title_of(item), norm_title)
         hit_by_item[id(item)] = hit
         (kept if hit else reserve).append(item)
 
     def _fame(item):
         info = infos.get(artist_of(item))
+        thresh = MIN_DEEZER_FANS if (info or {}).get("src") == "deezer" else MIN_ARTIST_LISTENERS
+        norm_listeners = float((info or {}).get("listeners") or 0) / float(max(1, thresh))
         return (
             is_hit(info, title_of(item), norm_title, top=TOP_TRACKS),
-            int((info or {}).get("listeners") or 0),
+            is_famous(info),
+            norm_listeners,
             popularity(item) or 0,
         )
 
@@ -439,16 +457,31 @@ def gate(
     if novel is not None and novel_slots > 0 and reserve:
         missing_novel = novel_slots - sum(1 for item in kept if novel(item))
         per_artist = Counter(artist_of(item) for item in kept)
-        for item in reserve:
+        # 3-уровневый добор новинок (исправлена инверсия, при которой infos=None
+        # пускал ноунеймов вперёд #4–#10 треков известных артистов!):
+        # 1) известные артисты (top-10 или is_famous),
+        # 2) только если not strict_hits — fallback при таймауте провайдера (infos is None).
+        # Подтверждённые не-известные (info есть, not is_famous) НИКОГДА не добираются.
+        tiers = (
+            [lambda inf, it: is_hit(inf, title_of(it), norm_title, top=TOP_TRACKS), lambda inf, _it: is_famous(inf)]
+            + ([] if strict_hits else [lambda inf, _it: inf is None])
+        )
+        taken_ids: set[int] = set()
+        for tier_fn in tiers:
             if missing_novel <= 0:
                 break
-            if not novel(item) or per_artist[artist_of(item)] >= novel_per_artist:
-                continue
-            # Если Last.fm вернул реальные данные по артисту и отклонил трек (не хит / <MIN_LISTENERS),
-            # уважаем вердикт. Добираем только когда Last.fm не ответил (403/таймаут/нет в кэше).
-            if infos.get(artist_of(item)):
-                continue
-            kept.append(item)
-            per_artist[artist_of(item)] += 1
-            missing_novel -= 1
+            for item in reserve:
+                if missing_novel <= 0:
+                    break
+                if id(item) in taken_ids:
+                    continue
+                if not novel(item) or per_artist[artist_of(item)] >= novel_per_artist:
+                    continue
+                info = infos.get(artist_of(item))
+                if not tier_fn(info, item):
+                    continue
+                kept.append(item)
+                taken_ids.add(id(item))
+                per_artist[artist_of(item)] += 1
+                missing_novel -= 1
     return kept, hit_by_item

@@ -32,7 +32,12 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_DER_V2_DIR = Path(__file__).resolve().parents[1] / "models" / "der_v2"
 _JUNK_VERSION_RE = re.compile(
-    r"\b(?:acoustic\s+live|live\s+version|live\s+at|slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental)\b",
+    r"(?:\b(?:acoustic\s+live|live\s+version|live\s+at|live\s+from|dublin\s+live|"
+    r"slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental|"
+    r"orchestral\s+version|stripped\s+back|piano\s+version|guitar\s+version|"
+    r"music\s+box|lullaby\s+version|tribute\s+to|cover\s+by|original\s+by|"
+    r"the\s+voice|mashup|parody|кавер|перепевка|unplugged|tiny\s+desk|live\s+session)\b"
+    r"|\(\s*live\s*\)|\[\s*live\s*\])",
     re.IGNORECASE,
 )
 
@@ -136,6 +141,7 @@ class DERV2Service:
         candidates: Sequence[dict[str, Any]],
         flow_scores: Sequence[float],
         audio_svc=None,
+        db=None,
         redis_client=None,
     ) -> Optional[DERV2BatchResult]:
         if not self.ready or self._ranker is None or self._hazard is None or not candidates:
@@ -174,31 +180,21 @@ class DERV2Service:
         uo_map: dict[str, tuple[int, float]] = {}
         item_map: dict[str, tuple[int, float]] = {}
         try:
-            from app.cache import redis_client as default_redis
-            from app.rec_stats import ITEM_STATS_KEY, user_redis_key
+            from app.rec_stats import fetch_batch_features_state
 
-            r = redis_client or default_redis
-            u_key = user_redis_key(user_id)
-            u_fields = list(dict.fromkeys([f"a:{a}" for a in artist_keys] + [f"o:{o}" for o in origins]))
-            if u_fields:
-                u_raw = r.hmget(u_key, u_fields)
-                for fld, raw_val in zip(u_fields, u_raw or ()):
-                    if not raw_val:
-                        continue
-                    cnt, pos = parse_counter_pair(raw_val)
-                    if fld.startswith("a:"):
-                        ua_map[fld[2:]] = (cnt, pos)
-                    elif fld.startswith("o:"):
-                        uo_map[fld[2:]] = (cnt, pos)
             uniq_ik = list(dict.fromkeys(item_keys))
-            if uniq_ik:
-                i_raw = r.hmget(ITEM_STATS_KEY, uniq_ik)
-                for ik, raw_val in zip(uniq_ik, i_raw or ()):
-                    if not raw_val:
-                        continue
-                    item_map[ik] = parse_counter_pair(raw_val)
+            u_prof, _sess_step, _sess_dt, item_pairs = fetch_batch_features_state(
+                user_id, uniq_ik, db=db, client=redis_client
+            )
+            if isinstance(u_prof, dict):
+                for ak, raw_v in (u_prof.get("ua") or {}).items():
+                    ua_map[str(ak)] = parse_counter_pair(raw_v)
+                for orig_k, raw_v in (u_prof.get("uo") or {}).items():
+                    uo_map[str(orig_k)] = parse_counter_pair(raw_v)
+            for ik, pair in zip(uniq_ik, item_pairs):
+                item_map[ik] = pair
         except Exception:  # noqa: BLE001
-            pass
+            logger.warning("der_v2 fetch_batch_features_state failed user=%s", user_id, exc_info=True)
 
         audio_scores: dict[str, tuple[float, float, float, bool]] = {}
         if audio_svc is not None and getattr(audio_svc, "ready", False):
@@ -283,7 +279,8 @@ class DERV2Service:
             beta = self.beta
             gamma = self.gamma
 
-        r_z = (r_pred - float(r_pred.mean())) / max(float(r_pred.std()), 1e-4)
+        r_z = (r_pred - float(r_pred.mean())) / max(float(r_pred.std()), 0.25)
+        r_z = np.clip(r_z, -2.5, 2.5)
         final_scores = flow_z_arr + beta * r_z - gamma * np.maximum(0.0, p_haz - 0.35)
         return DERV2BatchResult(
             scores=[float(x) for x in final_scores],

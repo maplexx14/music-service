@@ -25,12 +25,15 @@ BUCKET_HOURS = {
 }
 
 _EVENT_WEIGHTS = {
-    "play": 1.0,
+    "play": 0.35,  # play срабатывает рано; основной вес несут listen/complete/like
     "listen": 1.0,
+    "complete": 1.4,
     "like": 2.2,
+    "unlike": -2.2,
     "playlist_add": 1.8,
     "skip": -1.25,
     "dislike": -2.4,
+    "undislike": 2.4,
 }
 _HALF_LIFE_DAYS = 45.0
 _WINDOW_DAYS = 120
@@ -118,6 +121,15 @@ def build_context_profile(
                     value_scale = min(1.5, listen_frac)
             else:
                 value_scale = 1.0
+        elif et_norm == "skip":
+            # Быстрый скип (<0.25) должен штрафовать СИЛЬНЕЕ, а не в 4 раза слабее!
+            try:
+                skip_frac = max(0.0, min(1.0, float(value))) if value is not None else 0.0
+            except (TypeError, ValueError):
+                skip_frac = 0.0
+            value_scale = 1.0 + max(0.0, 0.25 - skip_frac) * 2.0
+        elif et_norm in ("like", "unlike", "dislike", "undislike", "playlist_add", "complete"):
+            value_scale = 1.0
         else:
             try:
                 value_scale = max(0.25, min(2.0, abs(float(value)))) if value is not None else 1.0

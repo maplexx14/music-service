@@ -119,7 +119,7 @@ class AudioKNNService:
                 np.vstack(pos_vecs),
                 np.asarray(pos_weights, dtype=np.float32),
                 max_clusters=max_clusters,
-                merge_cos=0.72,
+                merge_cos=0.45,
             )
             if pos_vecs
             else []
@@ -194,26 +194,36 @@ class AudioKNNService:
         *,
         redis_client=None,
     ) -> dict[str, tuple[float, float, float, bool]]:
-        """Возвращает ``{item_key: (a_pos, a_neg, a_prev, has_audio)}`` с нейтральным центрированием.
+        """Возвращает ``{item_key: (a_pos, a_neg, a_prev, has_audio)}`` с эмпирическим центрированием Whitened PCA 128d.
 
-        Отсутствующие в 128d индексе треки получают ``(0.0, 0.0, 0.0, False)`` — совпадает с
-        обучением ``train_der_v2.py`` и исключает штраф за свежесть треков без эмбеддинга.
+        Использует raw max по последним позитивным трекам (совпадает с ``train_der_v2.py``)
+        и эмпирические медианы Whitened PCA (0.18 / 0.14 / 0.00), чтобы отсутствующие в индексе
+        треки ``(0.0, 0.0, 0.0, False)`` лежали ровно на 50-м перцентиле без +3σ перекоса.
         """
         if not self.ready or not item_keys:
             return {}
-        clusters, neg_mat, prev_vec = self._user_audio_state(user_id, redis_client=redis_client)
-        if not clusters:
+        from app.rec_stats import get_recent_negative_items, get_recent_positive_items
+
+        pos_keys = get_recent_positive_items(user_id, limit=20, client=redis_client)
+        pos_vecs = [v for ik in pos_keys if (v := self.get_vector(ik)) is not None][:15]
+        if not pos_vecs:
             return {}
-        u_mat = np.vstack([v for v, _w in clusters])
+        p_mat = np.vstack(pos_vecs)
+        prev_vec = pos_vecs[0]
+
+        neg_keys = get_recent_negative_items(user_id, limit=8, client=redis_client)
+        neg_vecs = [v for ik in neg_keys if (v := self.get_vector(ik)) is not None]
+        neg_mat = np.vstack(neg_vecs) if neg_vecs else None
+
         out: dict[str, tuple[float, float, float, bool]] = {}
         for ik in dict.fromkeys(item_keys):
             v = self.get_vector(ik)
             if v is None:
                 out[ik] = (0.0, 0.0, 0.0, False)
                 continue
-            a_pos = float(np.max(u_mat @ v)) - 0.50
-            a_prev = (float(np.dot(prev_vec, v)) - 0.35) if prev_vec is not None else 0.0
-            a_neg = (max(0.0, float(np.max(neg_mat @ v))) - 0.45) if neg_mat is not None else 0.0
+            a_pos = float(np.max(p_mat @ v)) - 0.18
+            a_prev = float(np.dot(prev_vec, v))
+            a_neg = (max(0.0, float(np.max(neg_mat @ v))) - 0.14) if neg_mat is not None else 0.0
             out[ik] = (a_pos, a_neg, a_prev, True)
         return out
 
@@ -223,7 +233,7 @@ class AudioKNNService:
         user_id: str,
         *,
         limit: int = 20,
-        min_cos: float = 0.65,
+        min_cos: float = 0.40,
         neg_penalty: float = 0.30,
         exclude_ids: Optional[set] = None,
         exclude_external_ids: Optional[set] = None,
@@ -309,9 +319,9 @@ class AudioKNNService:
         banned = banned_artists or set()
         cap = max(1, int(max_per_artist))
 
-        # Мягкий приоритет известным артистам (кэш mainstream:artist:v1 + play_count),
-        # сохраняя жёсткий порог звукового сходства (sims >= min_cos).
-        fame_by_artist: dict[str, int] = {}
+        # Мягкий приоритет известным артистам и их хитам (кэш mainstream:artist:v1 + play_count),
+        # согласованный с mainstream.gate (предпочитаем top-3 / top-10 хиты известных артистов).
+        ms_info_by_artist: dict[str, dict] = {}
         try:
             import json as _json
             from app.cache import redis_client as default_redis
@@ -331,8 +341,8 @@ class AudioKNNService:
                         continue
                     try:
                         parsed = _json.loads(raw_v.decode("utf-8") if isinstance(raw_v, bytes) else raw_v)
-                        if isinstance(parsed, dict) and parsed.get("listeners"):
-                            fame_by_artist[ak] = int(parsed["listeners"])
+                        if isinstance(parsed, dict):
+                            ms_info_by_artist[ak] = parsed
                     except Exception:  # noqa: BLE001
                         pass
         except Exception:  # noqa: BLE001
@@ -341,16 +351,22 @@ class AudioKNNService:
         def _fame_adjusted_score(t: Track, raw_sim: float) -> float:
             bonus = 0.0
             ak = artist_key(t.artist or "")
-            fans = fame_by_artist.get(ak)
-            if fans is not None:
-                if fans >= 500_000:
-                    bonus += 0.16
-                elif fans >= 150_000:
-                    bonus += 0.12
-                elif fans >= 25_000:
-                    bonus += 0.06
+            info = ms_info_by_artist.get(ak)
+            if info is not None:
+                fans = int(info.get("listeners") or 0)
+                top_list = [str(x).lower() for x in (info.get("top") or [])]
+                t_low = str(getattr(t, "title", "") or "").lower()
+                in_top3 = any(x and (x == t_low or (len(x) >= 5 and x in t_low)) for x in top_list[:3])
+                in_top10 = in_top3 or any(x and (x == t_low or (len(x) >= 5 and x in t_low)) for x in top_list[:10])
+                if fans >= 25_000:
+                    if in_top3:
+                        bonus += 0.16 if fans >= 150_000 else 0.12
+                    elif in_top10:
+                        bonus += 0.08
+                    else:
+                        bonus += 0.02
                 elif fans < 8_000:
-                    bonus -= 0.08
+                    bonus -= 0.10
             pc = float(getattr(t, "play_count", 0) or 0)
             if pc > 0:
                 bonus += 0.04 * min(1.0, math.log1p(pc) / 4.0)

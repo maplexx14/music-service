@@ -2309,9 +2309,10 @@ def _normalize_watch_item(item: dict) -> Optional[ExternalTrackResponse]:
     video_id = item.get("videoId")
     if not video_id:
         return None
-    # Отсеиваем пользовательские перезаливы / каверы / TV-ролики (UGC) из радио YT Music:
-    # студийные треки приходят с MUSIC_VIDEO_TYPE_ATV / OMV (или без videoType в тестах).
-    if item.get("videoType") == "MUSIC_VIDEO_TYPE_UGC":
+    # Отсеиваем пользовательские перезаливы / каверы / TV-ролики / подкасты из радио YT Music:
+    # студийные треки приходят с MUSIC_VIDEO_TYPE_ATV (или OMV с альбомом, либо без videoType в тестах).
+    vtype = item.get("videoType")
+    if vtype in ("MUSIC_VIDEO_TYPE_UGC", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"):
         return None
     title = clean_title(item.get("title") or "Unknown")
     artists = item.get("artists") or []
@@ -2322,12 +2323,16 @@ def _normalize_watch_item(item: dict) -> Optional[ExternalTrackResponse]:
     alb = item.get("album")
     if isinstance(alb, dict):
         album = alb.get("name")
+    if vtype == "MUSIC_VIDEO_TYPE_OMV" and not album:
+        return None
 
     # length: строка "3:26"
     dur = 0
     for p in (item.get("length") or "").split(":"):
         if p.strip().isdigit():
             dur = dur * 60 + int(p)
+    if dur > 0 and (dur < 45 or dur > 480):
+        return None
 
     thumbs = item.get("thumbnail") or item.get("thumbnails") or []
     cover = ytdlp._thumb(thumbs)
@@ -2348,8 +2353,12 @@ def _normalize_watch_item(item: dict) -> Optional[ExternalTrackResponse]:
     )
 
 
+_RELATED_ALLOW_TITLES = ("you might also like", "similar songs", "recommended", "вам может понравиться")
+_RELATED_BLOCK_TITLES = ("other performances", "music videos", "playlists", "live", "другие исполнения", "видео")
+
+
 def _fetch_radio(seed_video_id: str) -> List[dict]:
-    """Радио YT Music от сида + «You might also like» из wp['related'] (блокирующая)."""
+    """Радио YT Music от сида + только релевантная секция «You might also like» из wp['related']."""
     if ytdlp._ytmusic is None:
         return []
     wp = ytdlp._ytmusic.get_watch_playlist(seed_video_id, radio=True, limit=_RADIO_LIMIT)
@@ -2362,6 +2371,13 @@ def _fetch_radio(seed_video_id: str) -> List[dict]:
             for sec in sections:
                 if not isinstance(sec, dict):
                     continue
+                sec_title = str(sec.get("title") or "").strip().lower()
+                # Отсекаем «Other performances» (каверы/лайвы той же песни) и «Music videos»
+                if sec_title:
+                    if any(b in sec_title for b in _RELATED_BLOCK_TITLES):
+                        continue
+                    if not any(a in sec_title for a in _RELATED_ALLOW_TITLES):
+                        continue
                 contents = sec.get("contents") or []
                 if not isinstance(contents, list):
                     continue
@@ -2405,12 +2421,12 @@ async def _radio_pool_fetch(seed_video_id: str) -> List[ExternalTrackResponse]:
         return []
 
     pool = []
-    for idx, item in enumerate(raw):
+    for item in raw:
         t = _normalize_watch_item(item)
         # Сам сид тоже приходит первым треком — не отбрасываем, дедуп ниже разберётся.
+        # Позицию в watch-плейлисте НЕ пишем в provider_rank: иначе радио-треки
+        # без просмотров получали фейковый rank_popularity(1)=0.80 как хиты.
         if t:
-            if idx > 0 and getattr(t, "provider_rank", None) is None:
-                t.provider_rank = idx
             pool.append(t)
 
     await set_cache_async(key, [t.model_dump() for t in pool], expire=_RADIO_TTL)
@@ -2483,31 +2499,34 @@ async def _resolve_similar(
 ) -> Optional[ExternalTrackResponse]:
     """Имя похожего трека → играбельный трек у провайдера.
 
-    Last.fm отдаёт только имена, поэтому играбельным трек делает поиск. Оба
-    провайдера спрашиваем ОДНОВРЕМЕННО (как в _tag_pool): последовательное
-    ожидание удваивало бы задержку на каждом имени, которого нет в YT Music.
-    YT Music предпочитаем — у него метаданные ближе к тому, что называет
-    Last.fm, и меньше перезаливов.
+    Сначала спрашиваем YT Music (быстро и чисто); к SoundCloud идём ТОЛЬКО
+    если YT Music не нашёл трек — иначе нерабочий/заблокированный SoundCloud
+    выжигал 8–10с на каждый запрос и срывал бюджет _similar_hits_pool.
     """
     query = f"{artist} {title}"
-    yt_results, sc_results = await asyncio.gather(
-        ytdlp.search_ytmusic(request, query, limit=3, schedule_matches=False),
-        soundcloud.search_soundcloud(request, query, limit=3),
-        return_exceptions=True,
-    )
-    # Поиск по имени песни охотно ставит ремикс выше оригинала, а _is_same_track
-    # его пропускает («Song» входит в «Song (X Remix)»). Производную версию
-    # берём, только если Last.fm назвал именно её.
     want_derivative = is_derivative_title(title)
-    for results in (yt_results, sc_results):
-        if isinstance(results, Exception):
-            logger.warning("flow lastfm resolve failed for %s: %s", query, results)
-            continue
-        for found in results:
+
+    def _pick(results) -> Optional[ExternalTrackResponse]:
+        for found in results or ():
             if not want_derivative and is_derivative_title(found.title):
                 continue
             if _is_same_track(artist, title, found):
                 return found
+        return None
+
+    try:
+        yt_results = await ytdlp.search_ytmusic(request, query, limit=3, schedule_matches=False)
+        hit = _pick(yt_results)
+        if hit is not None:
+            return hit
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("flow ytmusic resolve failed for %s: %s", query, exc)
+
+    try:
+        sc_results = await soundcloud.search_soundcloud(request, query, limit=3)
+        return _pick(sc_results)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("flow soundcloud resolve failed for %s: %s", query, exc)
     return None
 
 
@@ -4609,6 +4628,8 @@ async def _compute_flow(
     # Хиты артистов выбранного жанра: это и есть мейнстрим жанра, фильтр их не
     # режет (у андерграундного жанра почти нет артистов с 50k слушателей).
     genre_identities: set[str] = set()
+    fskip_artists = get_fast_skip_artists(user_id)
+    _banned_or_fskip = set(banned or ()) | set(fskip_artists or ())
 
     def _add_explore(
         tracks,
@@ -4648,10 +4669,10 @@ async def _compute_flow(
                 or key in seen_keys
             ):
                 continue
-            # Артист, заскипанный в минус, не попадает в волну и из радио.
-            if banned and any(
-                artist_key(a) in banned for a in effective_artist.split(",")
-            ):
+            # Артист, заскипанный в минус или попавший в 2ч cooldown быстрых скипов, не попадает в волну.
+            if _banned_or_fskip and (set(artist_part_keys(effective_artist)) & _banned_or_fskip):
+                continue
+            if _is_junk_version(effective_title) or _is_junk_version(effective_artist):
                 continue
             if _title_repeats_artist(t):
                 continue
@@ -4758,10 +4779,10 @@ async def _compute_flow(
         fresh_seed_share=tuning.fresh_seeds(_FRESH_SEED_SHARE),
     )
     seeds = plan["seeds"]
-    # Живые сиды текущей сессии (continuation_seeds) ставятся первыми, чтобы радио
-    # мгновенно подстраивалось под текущее настроение, а не только под историю.
+    # Не более 1 живого сида текущей сессии, чтобы >=3 из 4 сидов радио
+    # всегда оставались из подтверждённого профиля (без жанрового дрейфа).
     if continuation_seeds:
-        seeds = list(dict.fromkeys([*continuation_seeds, *seeds]))[: max(_PROFILE_SEEDS, len(seeds))]
+        seeds = list(dict.fromkeys([*continuation_seeds[:1], *seeds]))[: max(_PROFILE_SEEDS, len(seeds))]
     similar_artists = plan["similar_artists"]
 
     # Своих ytmusic-сидов может не быть вовсе — вся коллекция в SoundCloud.
@@ -5131,7 +5152,6 @@ async def _compute_flow(
         # (origin favorite) сверх 18 лайков, итого 53% волны из коллекции.
         liked_identities.add(_item_identity(t))
         origin_by_identity.setdefault(_item_identity(t), "favorite")
-    fskip_artists = get_fast_skip_artists(user_id)
     local_candidates: List[Track] = []
     local_skipped_junk = 0
     for t in local:
@@ -5197,23 +5217,37 @@ async def _compute_flow(
     if audio_knn_svc is not None and rec_v2_mode == "active":
         stage_started = loop.time()
         ak_limit = min(25, max(15, round(30 * float(explore_ratio))))
+        ak_banned = set(profile["banned_artists"] or ()) | set(fskip_artists or ())
+        ak_excl_ext = set(excl_videos or ()) | set(external_exclude or ())
         try:
-            two_tower_candidates, ak_sims = await asyncio.to_thread(
+            raw_ak, ak_sims = await asyncio.to_thread(
                 audio_knn_svc.retrieve_clean_tracks,
                 db,
                 user_id,
                 limit=ak_limit,
-                min_cos=0.65,
+                min_cos=0.40,
                 exclude_ids=excl_ids,
-                exclude_external_ids=excl_videos,
-                banned_artists=profile["banned_artists"],
+                exclude_external_ids=ak_excl_ext,
+                banned_artists=ak_banned,
                 max_per_artist=min(2, tt_max_per_artist),
             )
-            for t in two_tower_candidates:
+            two_tower_candidates = []
+            for t in raw_ak:
+                t_art, t_tit = effective_track_artist_title(t)
+                if _norm_key(t_art, t_tit) in seen_keys:
+                    continue
+                if ak_banned and (set(artist_part_keys(t_art)) & ak_banned):
+                    continue
                 ident = _item_identity(t)
+                two_tower_candidates.append(t)
                 origin_by_identity.setdefault(ident, "audio_knn")
                 if ident in ak_sims:
-                    tt_score_by_identity[ident] = float(ak_sims[ident])
+                    sim_val = float(ak_sims[ident])
+                    tt_score_by_identity[ident] = sim_val
+                    # Компенсируем нулевой service_popularity у ORM Track, чтобы AudioKNN не вылетал до DER v2
+                    content_bonus_by_identity.setdefault(
+                        ident, 0.10 + 0.14 * min(1.0, max(0.0, (sim_val - 0.35) / 0.25))
+                    )
         except Exception:  # noqa: BLE001
             try:
                 db.rollback()
@@ -5344,6 +5378,7 @@ async def _compute_flow(
                 else 0
             ),
             novel_per_artist=tt_max_per_artist,
+            strict_hits=tuning.depth <= 0.35,
         )
         for candidate in unified_candidates:
             if id(candidate) in hit_by_item:
@@ -5464,6 +5499,7 @@ async def _compute_flow(
                 candidates=der_v2_inputs,
                 flow_scores=der_v2_flow_scores,
                 audio_svc=audio_knn_svc,
+                db=db,
             )
             if v2_res is not None:
                 for cand, sc, rk, hz, ua_c, it_c, ah in zip(
@@ -5600,38 +5636,30 @@ async def _compute_flow(
                     ranked_candidates = batch_cands + tail_cands
             _mark_stage("ensemble", stage_started)
 
+    _ens_tail_floor = (
+        (min(ensemble_scores_by_identity.values()) - 1.0)
+        if (rec_v2_mode == "active" and ensemble_scores_by_identity)
+        else 0.0
+    )
+
     def _effective_rank_score(candidate) -> float:
         ident = _item_identity(candidate)
-        if rec_v2_mode == "active" and ident in ensemble_scores_by_identity:
-            base = ensemble_scores_by_identity[ident]
-            # Мягкий штраф за «усталость» многократно показанных favorite/local треков
-            origin = origin_by_identity.get(ident, "")
-            item_cnt = item_prev_cnt_by_identity.get(ident, 0)
-            if origin in ("favorite", "local") and item_cnt >= 4:
-                base -= min(0.12, 0.03 * (item_cnt - 3))
-            return base
+        if rec_v2_mode == "active" and ensemble_scores_by_identity:
+            if ident in ensemble_scores_by_identity:
+                base = ensemble_scores_by_identity[ident]
+                # Мягкий штраф за «усталость» многократно показанных favorite/local треков
+                origin = origin_by_identity.get(ident, "")
+                item_cnt = item_prev_cnt_by_identity.get(ident, 0)
+                if origin in ("favorite", "local") and item_cnt >= 4:
+                    base -= min(0.24, 0.06 * (item_cnt - 3))
+                return base
+            # Хвост #201+ всегда ниже оценённого батча DER v2 (исправляет катапульту хвоста)
+            return _ens_tail_floor + 0.01 * _flow_score(candidate)
         return _flow_score(candidate)
 
-    # ─── Этап 2: Diversity Reranker (только в active-режиме; в shadow выдача не меняется) ───
-    # Параметры разнообразия и квоты открытий управляются ползунками «Настроить поток».
-    if rec_v2_mode == "active" and ensemble_scores_by_identity:
-        div_exploration_every = (
-            0 if explore_ratio <= 0.01 else max(1, round(1.0 / float(explore_ratio)))
-        )
-        ranked_candidates = diversity_rerank(
-            ranked_candidates,
-            _effective_rank_score,
-            artist_of=lambda item: _item_artist_title(item)[0],
-            is_exploration=lambda item: (
-                _is_novel(item)
-                or ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
-            ),
-            min_artist_gap=tuning.artist_gap,
-            repeat_penalty=round(0.12 * tuning.repeat_factor, 4),
-            exploration_every=div_exploration_every,
-            previous_artists=history.get("artists") or [],
-        )
-    else:
+    # В active-режиме DER v2 уже отсортировал ranked_candidates; diversity_rerank применяется
+    # один раз после compose_slate (без двойной перетасовки до и после thompson_source_order).
+    if not (rec_v2_mode == "active" and ensemble_scores_by_identity):
         ranked_candidates = soft_artist_rerank(
             ranked_candidates,
             _flow_score,
@@ -5651,9 +5679,9 @@ async def _compute_flow(
             if is_cover_prone and (
                 core_t in seen_song_titles
                 or any(
-                    prev in core_t or core_t in prev
+                    (len(prev) >= 12 and prev in core_t)
+                    or (len(core_t) >= 12 and core_t in prev)
                     for prev in seen_song_titles
-                    if len(prev) >= 12
                 )
             ):
                 continue
@@ -5673,6 +5701,11 @@ async def _compute_flow(
             None if _item_identity(c) in liked_identities else _is_novel(c)
             for c in ranked_candidates
         ]
+        _src_score_fn = (
+            _effective_rank_score
+            if (rec_v2_mode == "active" and ensemble_scores_by_identity)
+            else _flow_score
+        )
         reordered = {
             flag: iter(
                 thompson_source_order(
@@ -5681,7 +5714,7 @@ async def _compute_flow(
                     source_posterior,
                     seed=f"source:{flag}:{ranking_context}",
                     window=limit,
-                    score_of=_flow_score,
+                    score_of=_src_score_fn,
                     max_gap=_SOURCE_SCORE_GAP,
                 )
             )
@@ -5747,26 +5780,34 @@ async def _compute_flow(
     liked_items = [
         item for item in mix if _item_identity(item) in liked_identities
     ]
+    non_liked_items = [
+        item for item in mix if _item_identity(item) not in liked_identities
+    ]
     if rec_v2_mode == "active" and ensemble_scores_by_identity:
-        mix = diversity_rerank(
-            mix,
-            lambda item: ensemble_scores_by_identity.get(_item_identity(item), 0.0),
+        # В active-режиме раскладываем не-лайки через diversity_rerank по DER v2,
+        # а лайки равномерно встраиваем через spread_into (чтобы не слипались в слотах 0-2).
+        ordered_non_liked = diversity_rerank(
+            non_liked_items,
+            _effective_rank_score,
             artist_of=lambda item: _item_artist_title(item)[0],
-            is_exploration=lambda item: (
-                _is_novel(item)
-                or ua_prev_cnt_by_identity.get(_item_identity(item), 1) == 0
-            ),
+            is_exploration=lambda item: _is_novel(item),
             min_artist_gap=tuning.artist_gap,
-            repeat_penalty=round(0.12 * tuning.repeat_factor, 4),
+            repeat_penalty=round(0.28 * tuning.repeat_factor, 4),
             exploration_every=(
-                0 if explore_ratio <= 0.01 else max(1, round(1.0 / float(explore_ratio)))
+                0 if explore_ratio <= 0.01 else max(2, round(1.0 / max(0.1, min(0.5, float(explore_ratio)))))
             ),
             previous_artists=history.get("artists") or [],
+        )
+        mix = spread_into(
+            ordered_non_liked,
+            liked_items,
+            artist_getter=lambda item: _item_artist_title(item)[0],
+            min_gap=tuning.artist_gap,
         )
     else:
         mix = spread_into(
             interleave_artists(
-                [item for item in mix if _item_identity(item) not in liked_identities],
+                non_liked_items,
                 artist_getter=lambda item: _item_artist_title(item)[0],
                 min_gap=tuning.artist_gap,
                 previous_artists=history.get("artists") or [],
@@ -5778,14 +5819,14 @@ async def _compute_flow(
             min_gap=tuning.artist_gap,
         )
 
-    # «Спасательный якорь» после 3 быстрых скипов подряд: ставим в самое начало (слоты 0-1)
-    # 1–2 надёжных трека из favorite/liked ПОСЛЕ spread_into, чтобы их не разбросало обратно.
-    if consume_rescue_anchor(user_id):
+    # «Спасательный якорь» после 3 быстрых скипов подряд: потребляем ТОЛЬКО на живой выдаче
+    # (не в фоновом flow_warmer!), чтобы воркер не крал флаг до прихода пользователя.
+    if not precompute and consume_rescue_anchor(user_id):
         anchor_items = [
             item
             for item in mix
             if origin_by_identity.get(_item_identity(item)) in ("favorite", "liked")
-            and artist_key(_item_artist_title(item)[0]) not in fskip_artists
+            and not (set(artist_part_keys(_item_artist_title(item)[0])) & set(fskip_artists or ()))
         ][:2]
         if anchor_items:
             anchor_ids = {_item_identity(item) for item in anchor_items}
@@ -5975,8 +6016,16 @@ async def _session_select(
                 if isinstance(names, list)
                 for name in names[:_SESSION_NEIGHBOURS]
             }
-        model = await asyncio.to_thread(learned_ranker.load, user_id)
-        learned = learned_ranker.scorer(model)
+        # Если пул уже отранжирован DER v2 (rec_v2_mode == 'active'), не перезаписываем его
+        # старой линейной логрегрессией learned_ranker (оставляем только живые session.terms / caps).
+        pool_has_der_v2 = any(
+            (features.get(_flow_item_identity(item)) or {}).get("rec_v2_mode") == "active"
+            and "der_v2" in (features.get(_flow_item_identity(item)) or {})
+            for item in pool[:5]
+        )
+        if not pool_has_der_v2:
+            model = await asyncio.to_thread(learned_ranker.load, user_id)
+            learned = learned_ranker.scorer(model)
     ratio = _pool_discovery_ratio(pool, features)
     tuning = _pool_flow_tuning(pool, features)
     chosen, extra = flow_session.select(
@@ -6087,6 +6136,12 @@ async def _store_leftover(
         return
     ids = history.get("ids") if preload else _history_ids_after(history, delivered)
     context = _ranking_context(user_id, {"ids": ids})
+    created_ts = float(ready.get("created") or 0.0)
+    remaining_ttl = (
+        max(60, int(_READY_TTL - max(0.0, time.time() - created_ts)))
+        if created_ts > 0.0
+        else _READY_TTL
+    )
     await set_cache_async(
         _ready_key(user_id),
         {
@@ -6094,7 +6149,7 @@ async def _store_leftover(
             "context": context,
             "items": leftover,
         },
-        expire=_READY_TTL,
+        expire=remaining_ttl,
     )
 
 

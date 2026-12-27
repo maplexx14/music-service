@@ -340,6 +340,9 @@ def build_der_v2_dataset(
         src = (r.get("source") or "").strip().lower()
         ext = (r.get("external_id") or "").strip()
         tmeta = tracks_by_id.get(tid) or (tracks_by_id.get(ext_to_id.get((src, ext), "")) if src and ext else None)
+        if tmeta and (not src or src == "local" or not ext) and tmeta.get("source") and tmeta.get("external_id"):
+            src = tmeta["source"]
+            ext = tmeta["external_id"]
         artist = r.get("artist") or (tmeta["artist"] if tmeta else "")
         title = r.get("title") or (tmeta["title"] if tmeta else "")
         dur = tmeta["duration"] if tmeta else 0.0
@@ -380,8 +383,8 @@ def build_der_v2_dataset(
                 other_pos += pair[1]
         item_pop_loo = (other_pos + 4.0 * prior) / (other_cnt + 4.0) if other_cnt > 0 else math.nan
 
-        # 128d audio features: центрируем вокруг нейтрального среднего (missing = 0.0),
-        # чтобы CatBoost не мог переобучиться на сам факт наличия/отсутствия трека в top-10k .npz
+        # 128d audio features: эмпирические медианы Whitened PCA 128d (0.18 / 0.14 / 0.00),
+        # чтобы missing = 0.0 лежал ровно на 50-м перцентиле без +3σ смещения.
         avec = audio_map.get(ikey)
         a_pos_sim = 0.0
         a_neg_sim = 0.0
@@ -390,12 +393,12 @@ def build_der_v2_dataset(
             pos_dq = recent_pos_audio[uid]
             if pos_dq:
                 p_mat = np.vstack(list(pos_dq))
-                a_pos_sim = float(np.max(p_mat @ avec)) - 0.50
-                a_prev_sim = float(np.dot(pos_dq[-1], avec)) - 0.35
+                a_pos_sim = float(np.max(p_mat @ avec)) - 0.18
+                a_prev_sim = float(np.dot(pos_dq[-1], avec))
             neg_dq = recent_neg_audio[uid]
             if neg_dq:
                 n_mat = np.vstack(list(neg_dq))
-                a_neg_sim = max(0.0, float(np.max(n_mat @ avec))) - 0.45
+                a_neg_sim = max(0.0, float(np.max(n_mat @ avec))) - 0.14
 
         row_vals = [
             flow_z,
@@ -411,7 +414,7 @@ def build_der_v2_dataset(
             float(comps.get("language") or 0.0),
             float(comps.get("hits") or 0.0),
             float(fdict.get("proximity") or 0.0),
-            math.log1p(max(0.0, dur)),
+            math.log1p(dur) if dur > 0.0 else math.nan,
             is_novel,
             hit_state,
             is_junk,
@@ -566,13 +569,14 @@ def main() -> None:
         )
         ranker.fit(tr_pool, eval_set=va_pool, early_stopping_rounds=50)
 
-        # Голова Hazard: P(dislike OR fast_skip | x)
+        # Голова Hazard: калиброванная P(dislike OR fast_skip | x) только с балансировкой юзеров gw_tr
+        # (без 2.5x–5x перекоса m['weight'], который завышал априор до 60% и ломал Logloss).
         y_tr_haz = [m_tr[i]["hazard"] for i in tr_order]
         y_va_haz = [m_va[i]["hazard"] for i in va_order]
         haz_tr_pool = Pool(
             X_tr_s,
             label=y_tr_haz,
-            weight=w_tr,
+            weight=gw_tr,
             feature_names=DER_V2_FEATURES,
             cat_features=DER_V2_CAT_FEATURES,
         )
@@ -590,15 +594,17 @@ def main() -> None:
             l2_leaf_reg=25.0,
             min_data_in_leaf=40,
             random_seed=42,
+            thread_count=2,
             verbose=100,
         )
         hazard_clf.fit(haz_tr_pool, eval_set=haz_va_pool, early_stopping_rounds=40)
 
-        # Офлайн-оценка: Baseline (_flow_score) vs DER v2 (Residual + Hazard)
+        # Офлайн-оценка: точная формула инференса (der_v2.py)
         base_scores = np.asarray(b_va, dtype=np.float32)
         raw_res = np.asarray(ranker.predict(Pool(X_va_s, feature_names=DER_V2_FEATURES, cat_features=DER_V2_CAT_FEATURES)), dtype=np.float32)
+        r_z = np.clip((raw_res - float(raw_res.mean())) / max(float(raw_res.std()), 0.25), -2.5, 2.5)
         p_haz = np.asarray(hazard_clf.predict_proba(haz_va_pool)[:, 1], dtype=np.float32)
-        der_scores = base_scores + args.beta * np.clip(raw_res, -2.0, 2.0) - args.gamma * p_haz
+        der_scores = base_scores + args.beta * r_z - args.gamma * np.maximum(0.0, p_haz - 0.35)
 
         base_m = evaluate_predictions(m_va_s, base_scores, founder_uid=args.founder_uid)
         der_m = evaluate_predictions(m_va_s, der_scores, founder_uid=args.founder_uid)

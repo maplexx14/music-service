@@ -33,10 +33,10 @@ def test_audio_knn_centered_missing_is_neutral(tmp_path: Path):
     res = svc.score_candidates_audio_centered(
         "user-1", ["ytmusic:cand1", "ytmusic:unembedded"], redis_client=fake_redis
     )
-    # cand1: cos(v1, v2) = 0.8 -> pos = 0.8 - 0.50 = 0.30, prev = 0.8 - 0.35 = 0.45
-    assert abs(res["ytmusic:cand1"][0] - 0.30) < 1e-4
+    # cand1: cos(v1, v2) = 0.8 -> pos = 0.8 - 0.18 = 0.62, prev = 0.8
+    assert abs(res["ytmusic:cand1"][0] - 0.62) < 1e-4
     assert abs(res["ytmusic:cand1"][1] - 0.0) < 1e-4
-    assert abs(res["ytmusic:cand1"][2] - 0.45) < 1e-4
+    assert abs(res["ytmusic:cand1"][2] - 0.80) < 1e-4
     assert res["ytmusic:cand1"][3] is True
     # unembedded track gets exact neutral 0.0 (no NaN penalty!)
     assert res["ytmusic:unembedded"] == (0.0, 0.0, 0.0, False)

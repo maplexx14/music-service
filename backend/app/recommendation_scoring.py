@@ -148,9 +148,9 @@ def population_quality_score(positive_users: Any = 0, negative_users: Any = 0) -
 
     negative_rate = (negative + 1.0) / (evidence + 4.0)
     if negative_rate >= 0.25:
-        deviation = -(negative_rate - 0.25) / 0.25
+        deviation = -(negative_rate - 0.25) / 0.75
     else:
-        deviation = (0.25 - negative_rate) / 0.75
+        deviation = (0.25 - negative_rate) / 0.25
     confidence = min(1.0, evidence / 8.0)
     return max(-1.0, min(1.0, deviation)) * confidence
 
