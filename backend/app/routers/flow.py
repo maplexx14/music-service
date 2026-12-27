@@ -5639,18 +5639,22 @@ async def _compute_flow(
             repeat_penalties=(0.0, 0.18, 0.48, 1.0, 1.7, 2.6),
         )
 
-    # Защита от перепевок одной и той же песни от разных артистов/каналов в одном батче:
-    # оставляем только самую высокооценённую версию каждого названия (длиной >= 6 символов).
+    # Защита от перепевок одной и той же песни от разных новых артистов/каналов в одном батче:
+    # любимые/лайкнутые треки не режем, но запоминаем их названия, чтобы радио-каверы не дублировали их.
     seen_song_titles: set[str] = set()
     deduped_ranked = []
     for cand in ranked_candidates:
         _c_art, _c_tit = _item_artist_title(cand)
         core_t = _core_song_title(_c_tit)
+        is_cover_prone = _is_novel(cand) or origin_by_identity.get(_item_identity(cand)) == "radio"
         if len(core_t) >= 6:
-            if core_t in seen_song_titles or any(
-                prev in core_t or core_t in prev
-                for prev in seen_song_titles
-                if len(prev) >= 12
+            if is_cover_prone and (
+                core_t in seen_song_titles
+                or any(
+                    prev in core_t or core_t in prev
+                    for prev in seen_song_titles
+                    if len(prev) >= 12
+                )
             ):
                 continue
             seen_song_titles.add(core_t)
