@@ -34,7 +34,7 @@ from app.cache import get_cache_async, set_cache_async
 logger = logging.getLogger(__name__)
 
 MIN_ARTIST_LISTENERS = 50_000
-MIN_DEEZER_FANS = 8_000
+MIN_DEEZER_FANS = 25_000
 TOP_TRACKS = 10
 HIT_TOP_TRACKS = 3
 _API_URL = "https://ws.audioscrobbler.com/2.0/"

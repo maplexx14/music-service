@@ -5758,9 +5758,14 @@ async def _compute_flow(
                     v2_meta["tt_score"] = round(tt_score_by_identity[identity], 4)
                 fdict["rec_v2_mode"] = rec_v2_mode
                 fdict["rec_v2_bucket"] = rec_v2_bucket
-                fdict["rec_pipeline"] = PIPELINE_VERSION
-                fdict["retriever"] = RETRIEVER_VERSION
-                fdict["ranker"] = RANKER_VERSION
+                if der_v2_svc is not None:
+                    fdict["rec_pipeline"] = "audio-knn-128d+der-v2" if audio_knn_svc is not None else "der-v2"
+                    fdict["retriever"] = "audio-knn-128d" if audio_knn_svc is not None else RETRIEVER_VERSION
+                    fdict["ranker"] = getattr(der_v2_svc, "version", "der-v2")
+                else:
+                    fdict["rec_pipeline"] = PIPELINE_VERSION
+                    fdict["retriever"] = RETRIEVER_VERSION
+                    fdict["ranker"] = RANKER_VERSION
                 if rec_v2_mode == "active":
                     fdict.update(v2_meta)
                 else:

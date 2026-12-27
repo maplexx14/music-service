@@ -365,10 +365,14 @@ async def _two_tower_retrain_loop() -> None:
 
 
 async def _run() -> None:
+    from app.audio_knn import init_audio_knn
+    from app.der_v2 import init_der_v2
     from app.rec_ensemble import init_ensemble
     from app.rec_stats import periodic_flush_loop
     from app.two_tower import init_two_tower
 
+    await asyncio.to_thread(init_audio_knn)
+    await asyncio.to_thread(init_der_v2)
     await asyncio.to_thread(init_ensemble)
     await asyncio.to_thread(init_two_tower)
     asyncio.get_running_loop().set_default_executor(

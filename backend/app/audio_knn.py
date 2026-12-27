@@ -304,16 +304,71 @@ class AudioKNNService:
         excl_ext = exclude_external_ids or set()
         banned = banned_artists or set()
         cap = max(1, int(max_per_artist))
+
+        # Мягкий приоритет известным артистам (кэш mainstream:artist:v1 + play_count),
+        # сохраняя жёсткий порог звукового сходства (sims >= min_cos).
+        fame_by_artist: dict[str, int] = {}
+        try:
+            import json as _json
+            from app.cache import redis_client as default_redis
+
+            r = redis_client or default_redis
+            cand_akeys = list(
+                dict.fromkeys(
+                    artist_key(t.artist or "")
+                    for t in tracks
+                    if (t.artist or "").strip()
+                )
+            )
+            if cand_akeys and hasattr(r, "mget"):
+                raw_ms = r.mget([f"mainstream:artist:v1:{ak}" for ak in cand_akeys])
+                for ak, raw_v in zip(cand_akeys, raw_ms or ()):
+                    if not raw_v:
+                        continue
+                    try:
+                        parsed = _json.loads(raw_v.decode("utf-8") if isinstance(raw_v, bytes) else raw_v)
+                        if isinstance(parsed, dict) and parsed.get("listeners"):
+                            fame_by_artist[ak] = int(parsed["listeners"])
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001
+            pass
+
+        def _fame_adjusted_score(t: Track, raw_sim: float) -> float:
+            bonus = 0.0
+            ak = artist_key(t.artist or "")
+            fans = fame_by_artist.get(ak)
+            if fans is not None:
+                if fans >= 500_000:
+                    bonus += 0.16
+                elif fans >= 150_000:
+                    bonus += 0.12
+                elif fans >= 25_000:
+                    bonus += 0.06
+                elif fans < 8_000:
+                    bonus -= 0.08
+            pc = float(getattr(t, "play_count", 0) or 0)
+            if pc > 0:
+                bonus += 0.04 * min(1.0, math.log1p(pc) / 4.0)
+            return raw_sim + bonus
+
+        scored_pairs: list[tuple[float, str, float, Track]] = []
+        for ikey, sim in top_pairs:
+            if ikey in poor_keys:
+                continue
+            t = by_key.get(ikey)
+            if t is None:
+                continue
+            scored_pairs.append((_fame_adjusted_score(t, sim), ikey, sim, t))
+        scored_pairs.sort(key=lambda x: -x[0])
+
         artist_counts: dict[str, int] = {}
         seen: set[str] = set()
         result: list[Track] = []
         result_sims: dict[str, float] = {}
 
-        for ikey, sim in top_pairs:
-            if ikey in poor_keys:
-                continue
-            t = by_key.get(ikey)
-            if t is None or t.id in seen or t.id in excl_ids:
+        for _adj, ikey, sim, t in scored_pairs:
+            if t.id in seen or t.id in excl_ids:
                 continue
             if t.external_id and (t.external_id in excl_ext or f"{t.source}:{t.external_id}" in excl_ext):
                 continue
