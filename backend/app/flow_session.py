@@ -71,7 +71,7 @@ EXPLORE_RATE = 0.03
 MIN_ARTIST_GAP = 4
 # После серии быстрых скипов всегда отдаём порцию спасения (holdout 0.0).
 RESCUE_HOLDOUT = 0.0
-PROTECTED_ARTIST_SKIP_LIMIT = 2
+PROTECTED_ARTIST_SKIP_LIMIT = 3
 RESCUE_NOVEL_SHARE = 0.25
 
 
