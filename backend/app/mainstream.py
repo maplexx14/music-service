@@ -291,7 +291,11 @@ async def artist_hits(
         *(get_cache_async(_CACHE_KEY.format(key)) for key in keys)
     )
     for key, cached in zip(keys, values):
-        if isinstance(cached, dict):
+        # Игнорируем устаревший негативный кэш старого Last.fm (listeners=0, src!=deezer),
+        # чтобы перепроверить таких артистов (например, Limp Bizkit / Radiohead) через Deezer.
+        if isinstance(cached, dict) and not (
+            cached.get("src") != "deezer" and int(cached.get("listeners") or 0) == 0
+        ):
             result[key] = cached
         else:
             missing[key] = names[key]

@@ -4460,10 +4460,17 @@ async def _compute_flow(
         )
         if is_novel_artist and tuning.hits_factor > 1.05:
             h_flag = hit_by_identity.get(identity)
+            hf_excess = tuning.hits_factor - 1.0
             if h_flag is False:
-                hits_term -= 0.55 * (tuning.hits_factor - 1.0)
+                hits_term -= 0.55 * hf_excess
             elif h_flag is True:
-                hits_term += 0.18 * (tuning.hits_factor - 1.0)
+                fans = fame_by_artist.get(artist_key(artist))
+                if fans is not None and fans > 0:
+                    # Непрерывная шкала по log10(fans): 30k -> +0.02, 200k -> +0.18, 1M -> +0.32, 10M -> +0.48
+                    fame_bonus = max(-0.08, min(0.50, (math.log10(float(fans)) - 4.45) * 0.20))
+                    hits_term += (0.04 + fame_bonus) * hf_excess
+                else:
+                    hits_term += 0.14 * hf_excess
         score += discovery_term + repeat_term + origin_term + language_term + hits_term
         score_by_item[score_key] = score
         # Компоненты считаются только для отданных позиций (см. телеметрию
@@ -4625,6 +4632,8 @@ async def _compute_flow(
     proximity_by_artist: dict[str, float] = {}
     # Прошёл ли кандидат мейнстрим-фильтр (только для проверенных) — в телеметрию.
     hit_by_identity: dict[str, bool] = {}
+    # Число слушателей/фанатов артиста из кэша mainstream (для непрерывного приоритета известных артистов).
+    fame_by_artist: dict[str, int] = {}
     # Хиты артистов выбранного жанра: это и есть мейнстрим жанра, фильтр их не
     # режет (у андерграундного жанра почти нет артистов с 50k слушателей).
     genre_identities: set[str] = set()
@@ -5380,6 +5389,9 @@ async def _compute_flow(
             novel_per_artist=tt_max_per_artist,
             strict_hits=tuning.depth <= 0.35,
         )
+        for akey_h, info_h in (hits or {}).items():
+            if isinstance(info_h, dict) and info_h.get("listeners"):
+                fame_by_artist[akey_h] = int(info_h["listeners"])
         for candidate in unified_candidates:
             if id(candidate) in hit_by_item:
                 hit_by_identity[_item_identity(candidate)] = hit_by_item[id(candidate)]
