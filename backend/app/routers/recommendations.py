@@ -63,7 +63,7 @@ from app.recommendation_cache import (
     remember_delivery,
     store_recommendations,
 )
-from app.diversity import cap_per_artist, diversity_rerank, interleave_artists, mmr, primary_artist_key, soft_artist_rerank
+from app.diversity import cap_per_artist, diversity_rerank, interleave_artists, mmr, primary_artist_key, soft_artist_rerank, take_capped, take_overflow
 from app.rec_ensemble import get_ensemble
 from app.rec_rollout import (
     PIPELINE_VERSION,
@@ -91,6 +91,7 @@ from app.playlist_signals import aggregate_playlist_origin, find_liked_playlist_
 from app.context_profile import build_context_profile, context_bonus, hour_bucket
 from app.recommendation_telemetry import (
     ALLOWED_EVENT_TYPES,
+    lookup_delivery_features,
     new_request_id,
     record_delivery,
     record_event,
@@ -1817,7 +1818,23 @@ def _compute_recommendations(
         # Relevant popular tracks are only a fallback candidate source.  They
         # are ranked together with all personalized candidates, never appended
         # after a source quota has already consumed the page.
-        if len(candidate_pool) < max(limit * 2, limit):
+        # Также расширяем пул, если он сильно перекошен в сторону одного артиста.
+        artist_counts = Counter(
+            primary_artist_key(effective_track_artist_title(t)[0])
+            for t in candidate_pool.values()
+        )
+        distinct_artists = len(artist_counts)
+        top_artist_share = (
+            max(artist_counts.values()) / len(candidate_pool)
+            if candidate_pool
+            else 0.0
+        )
+        needs_widening = (
+            len(candidate_pool) < max(limit * 2, limit)
+            or distinct_artists < min(5, limit)
+            or top_artist_share > 0.5
+        )
+        if needs_widening:
             popular = _varied_popular(
                 db,
                 # В пуле есть внешние кандидаты со строковыми id
@@ -1899,10 +1916,28 @@ def _compute_recommendations(
             for track in ranked_pool[: max(limit * 3, limit)]
             if uuid_or_none(track.id) is not None
         ]
-        recommended_tracks = mmr(
+        mmr_ranked = mmr(
             ranked_pool[: max(limit * 3, limit)],
             pair_scores(db, local_ranked_ids),
-        )[:limit]
+        )
+        max_home_per_artist = max(2, math.ceil(limit / 5))
+        home_used: dict = {}
+        recommended_tracks, home_rest = take_capped(
+            mmr_ranked,
+            limit,
+            max_per_artist=max_home_per_artist,
+            artist_of=lambda track: effective_track_artist_title(track)[0],
+            used=home_used,
+        )
+        if len(recommended_tracks) < limit:
+            recommended_tracks.extend(
+                take_overflow(
+                    home_rest,
+                    limit - len(recommended_tracks),
+                    artist_of=lambda track: effective_track_artist_title(track)[0],
+                    used=home_used,
+                )
+            )
         ens = get_ensemble()
         rec_v2_mode, rec_v2_bucket = rec_v2_assignment_for_user(
             current_user.id, getattr(current_user, "username", None)
@@ -1998,11 +2033,13 @@ def _compute_recommendations(
 
     # min_gap=4: прежние 3 допускали A _ _ A _ _ A — формально «не подряд», а
     # на слух «опять он» (см. _MIN_ARTIST_GAP во flow.py).
+    # Всегда preserve_order=True, чтобы порядок ранжирования сохранялся среди
+    # допустимых артистов (иначе топ-трек вытеснялся детерминированным хешем).
     recommended_tracks = interleave_artists(
         recommended_tracks,
         artist_getter=lambda track: effective_track_artist_title(track)[0],
         min_gap=4,
-        preserve_order=not (user_track_ids or has_explicit_preferences),
+        preserve_order=True,
     )[:limit]
 
     # Фиксируем показы (для сигнала «показан N раз — не сыгран»). Пока ответ
@@ -2228,6 +2265,17 @@ def record_recommendation_event(
     )
     db.commit()
     try:
+        delivery_features = lookup_delivery_features(
+            db,
+            user_id=current_user.id,
+            request_id=payload.request_id,
+            surface=payload.surface,
+            position=payload.position,
+            track_id=track_id,
+            source=payload.source,
+            external_id=payload.external_id,
+        )
+        meta_dict = payload.metadata if isinstance(payload.metadata, dict) else {}
         record_feedback_event(
             user_id=current_user.id,
             event_type=payload.event_type,
@@ -2237,7 +2285,9 @@ def record_recommendation_event(
             external_id=payload.external_id,
             artist=payload.artist,
             title=payload.title,
-            origin=(payload.metadata or {}).get("origin") if isinstance(payload.metadata, dict) else None,
+            origin=(delivery_features or {}).get("origin") or meta_dict.get("origin"),
+            script=(delivery_features or {}).get("script"),
+            protected_artist=bool((delivery_features or {}).get("protected_artist")) if delivery_features else None,
             request_id=payload.request_id,
             db=db,
         )

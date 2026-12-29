@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -135,6 +135,63 @@ def record_event(
             occurred_at=datetime.now(timezone.utc),
         )
     )
+
+
+def lookup_delivery_features(
+    db: Session,
+    *,
+    user_id: str,
+    request_id: Optional[str],
+    surface: Optional[str] = None,
+    position: Optional[int] = None,
+    track_id: Optional[str] = None,
+    source: Optional[str] = None,
+    external_id: Optional[str] = None,
+) -> Optional[dict]:
+    """Return the logged ``features`` dict for a delivered impression row."""
+    if not user_id or not request_id:
+        return None
+    conditions = [
+        recommendation_impressions.c.user_id == user_id,
+        recommendation_impressions.c.request_id == request_id,
+    ]
+    if surface:
+        conditions.append(recommendation_impressions.c.surface == surface)
+    if position is not None:
+        row = db.execute(
+            select(recommendation_impressions.c.features)
+            .where(and_(*conditions, recommendation_impressions.c.position == position))
+            .limit(1)
+        ).scalar_one_or_none()
+        if isinstance(row, dict):
+            return row
+    local_identity = (
+        recommendation_impressions.c.track_id == track_id
+        if track_id is not None
+        else None
+    )
+    provider_identity = (
+        and_(
+            recommendation_impressions.c.source == source,
+            recommendation_impressions.c.external_id == external_id,
+        )
+        if source and external_id
+        else None
+    )
+    if local_identity is not None and provider_identity is not None:
+        conditions.append(or_(local_identity, provider_identity))
+    elif local_identity is not None:
+        conditions.append(local_identity)
+    elif provider_identity is not None:
+        conditions.append(provider_identity)
+    else:
+        return None
+    row = db.execute(
+        select(recommendation_impressions.c.features)
+        .where(and_(*conditions))
+        .limit(1)
+    ).scalar_one_or_none()
+    return row if isinstance(row, dict) else None
 
 
 def mark_impression_visible(

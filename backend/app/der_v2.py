@@ -177,7 +177,10 @@ class DERV2Service:
             origins.append(orig)
 
         ua_map: dict[str, tuple[int, float]] = {}
+        ua_map: dict[str, tuple[int, float]] = {}
         uo_map: dict[str, tuple[int, float]] = {}
+        us_map: dict[str, tuple[int, float]] = {}
+        ua_fskip_map: dict[str, float] = {}
         item_map: dict[str, tuple[int, float]] = {}
         try:
             from app.rec_stats import fetch_batch_features_state
@@ -191,6 +194,13 @@ class DERV2Service:
                     ua_map[str(ak)] = parse_counter_pair(raw_v)
                 for orig_k, raw_v in (u_prof.get("uo") or {}).items():
                     uo_map[str(orig_k)] = parse_counter_pair(raw_v)
+                for scr_k, raw_v in (u_prof.get("us") or {}).items():
+                    us_map[str(scr_k)] = parse_counter_pair(raw_v)
+                for ak, raw_v in (u_prof.get("ua_fskip") or {}).items():
+                    try:
+                        ua_fskip_map[str(ak)] = max(0.0, float(raw_v))
+                    except (TypeError, ValueError):
+                        continue
             for ik, pair in zip(uniq_ik, item_pairs):
                 item_map[ik] = pair
         except Exception:  # noqa: BLE001
@@ -227,8 +237,11 @@ class DERV2Service:
 
             ua_cnt, ua_pos = ua_map.get(ak, (0, 0.0))
             ua_rate = (ua_pos + 3.0 * prior) / (ua_cnt + 3.0)
+            ua_fskip = ua_fskip_map.get(ak, 0.0)
             uo_cnt, uo_pos = uo_map.get(orig, (0, 0.0))
             uo_rate = (uo_pos + 5.0 * prior) / (uo_cnt + 5.0)
+            us_cnt, us_pos = us_map.get(script, (0, 0.0))
+            us_rate = (us_pos + 5.0 * prior) / (us_cnt + 5.0)
             it_cnt, it_pos = item_map.get(ik, (0, 0.0))
             item_pop = (it_pos + 4.0 * prior) / (it_cnt + 4.0) if it_cnt > 0 else math.nan
 
@@ -253,7 +266,7 @@ class DERV2Service:
                     float(comps.get("language") or 0.0),
                     float(comps.get("hits") or 0.0),
                     float(fdict.get("proximity") or 0.0),
-                    math.log1p(max(0.0, dur)),
+                    math.log1p(dur) if dur > 0.0 else math.nan,
                     is_novel,
                     hit_state,
                     is_junk,
@@ -262,9 +275,9 @@ class DERV2Service:
                     script,
                     math.log1p(float(ua_cnt)),
                     ua_rate,
-                    0.0,  # ua_fast_skip_cnt (онлайн-штраф уже применяется в flow.py через fskip_artists)
+                    math.log1p(max(0.0, float(ua_fskip))),
                     uo_rate,
-                    prior,  # user_script_rate neutral prior
+                    us_rate,
                     item_pop,
                     a_pos,
                     a_neg,

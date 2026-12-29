@@ -304,3 +304,43 @@ def test_population_caps_each_users_outcomes():
     post = source_posteriors({}, uncapped["origin"])
     mean = {k: a / (a + b) for k, (a, b) in post.items()}
     assert mean["radio"] > mean["favorite"]
+
+
+def test_delivery_outcomes_preserves_early_external_skip_after_import(db):
+    """Ранний skip с (source, external_id) не теряется после того, как у показа
+    проставился локальный track_id (как с position, так и без position)."""
+    from app.discovery_feedback import delivery_outcomes
+    from app.recommendation_telemetry import link_materialized_deliveries
+
+    user = create_user(db, username="link-outcome-user")
+    now = datetime.now(timezone.utc)
+    track = Track(title="Song", artist="Band", duration=180, source="ytmusic", external_id="ext-1")
+    db.add(track)
+    db.commit()
+
+    # Показ сначала без track_id, затем импортированный трек связывает track_id.
+    db.execute(recommendation_impressions.insert().values(
+        user_id=user.id, source="ytmusic", external_id="ext-1", title="Song",
+        artist="Band", surface="flow", position=0, request_id="r-link",
+        shown_at=now - timedelta(minutes=5), visible=True, features={"origin": "radio"},
+    ))
+    link_materialized_deliveries(db, user_id=user.id, source="ytmusic", external_id="ext-1", track_id=track.id)
+    # Ранний пропуск пришёл только с provider id (без track_id).
+    db.execute(recommendation_events.insert().values(
+        user_id=user.id, source="ytmusic", external_id="ext-1", track_id=None,
+        event_type="skip", value=0.05, surface="flow", position=0,
+        request_id="r-link", occurred_at=now - timedelta(minutes=4),
+    ))
+    # Поздний listen уже с локальным track_id, но без position.
+    db.execute(recommendation_events.insert().values(
+        user_id=user.id, source="ytmusic", external_id="ext-1", track_id=track.id,
+        event_type="listen", value=0.30, surface="flow", position=None,
+        request_id="r-link", occurred_at=now - timedelta(minutes=3),
+    ))
+    db.commit()
+
+    rows = delivery_outcomes(db, user.id, since=now - timedelta(hours=1), surface="flow")
+    assert len(rows) == 1
+    assert rows[0]["bad"] is True
+    assert rows[0]["good"] is False
+    assert rows[0]["features"]["origin"] == "radio"

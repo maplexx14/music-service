@@ -3846,14 +3846,14 @@ async def _take_ready_portion(
     # mark_negative_signal). Нет её или она старше порции — в БД идти незачем.
     if has_rescue_anchor(user_id):
         return None, "rescue"
-    fskip_artists = get_fast_skip_artists(user_id)
+    protected = {
+        artist_key(name)
+        for item in payload.get("items") or []
+        if ((payload.get("features") or {}).get(_flow_item_identity(item)) or {}).get("protected_artist")
+        for name in _flow_item_artist_title(item)[0].split(",")
+    }
+    fskip_artists = get_fast_skip_artists(user_id, protected=protected)
     if isinstance(negative_at, (int, float)) and negative_at >= created:
-        protected = {
-            artist_key(name)
-            for item in payload.get("items") or []
-            if ((payload.get("features") or {}).get(_flow_item_identity(item)) or {}).get("protected_artist")
-            for name in _flow_item_artist_title(item)[0].split(",")
-        }
         negatives, bad_artists = await asyncio.to_thread(
             _fresh_negatives, db, user_id, datetime.fromtimestamp(created, timezone.utc), protected
         )
@@ -4504,6 +4504,7 @@ async def _compute_flow(
             "protected_artist": _is_core_artist(artist, core_artist_keys),
             "track_key": "|".join(_norm_key(*_item_artist_title(item))),
             **({"in_collection": True} if identity in liked_identities else {}),
+            **({"previously_completed": True} if identity in previously_completed_identities else {}),
             **(
                 {"fresh_cluster": True}
                 if primary_artist_key(artist)
@@ -4640,7 +4641,7 @@ async def _compute_flow(
     # Хиты артистов выбранного жанра: это и есть мейнстрим жанра, фильтр их не
     # режет (у андерграундного жанра почти нет артистов с 50k слушателей).
     genre_identities: set[str] = set()
-    fskip_artists = get_fast_skip_artists(user_id)
+    fskip_artists = get_fast_skip_artists(user_id, protected=core_artist_keys)
     _banned_or_fskip = set(banned or ()) | set(fskip_artists or ())
 
     def _add_explore(
@@ -5138,6 +5139,7 @@ async def _compute_flow(
     # как и провайдерский (origin favorite). Повторы держит кулдаун показанного
     # в волне и уже отданное, а не прослушанное вне её (recent_video_ids):
     # сам слушал хиты через поиск — волна их от этого не прячет.
+    previously_completed_identities: set[str] = set()
     favorite_excl_videos = (
         liked_excl_videos - set(profile.get("recent_video_ids") or [])
     ) | set(client_yt_videos)
@@ -5164,6 +5166,97 @@ async def _compute_flow(
         # (origin favorite) сверх 18 лайков, итого 53% волны из коллекции.
         liked_identities.add(_item_identity(t))
         origin_by_identity.setdefault(_item_identity(t), "favorite")
+    if rescue:
+        # В режиме спасения добираем знакомый запас ДО финальных потолков:
+        # 1) другие треки артистов, уже принятых в этой сессии;
+        # 2) ранее дослушанные пользователем треки (>= GOOD_COMPLETION).
+        # Явные дизлайки и исключения пользователя всегда сохраняются.
+        def _rescue_backup_tracks() -> tuple[list[Track], set[str]]:
+            from app.feedback_labels import GOOD_COMPLETION
+
+            meta = history.get("meta") if isinstance(history.get("meta"), dict) else {}
+            sess_state = flow_session.SessionState(
+                flow_session.parse_session(session),
+                lambda item_id: meta.get(str(item_id)),
+            )
+            accepted_keys = {
+                primary_artist_key(a) for a in sess_state.accepted_artists() if a
+            }
+            rescue_db = Session(bind=telemetry_bind)
+            try:
+                disliked_ids = set(profile.get("disliked_ids") or ())
+                hard_banned = set(profile.get("hard_banned_artists") or ()) | set(
+                    profile.get("excluded_artists") or ()
+                )
+                extra_tracks: list[Track] = []
+                completed_ids: set[str] = set()
+                seen_ids = set(queued_ids) | set(disliked_ids) | {t.id for t in liked_candidates} | {t.id for t in favorite_collection}
+
+                # Ранее дослушанные треки
+                play_rows = rescue_db.execute(
+                    select(Track)
+                    .join(user_play_events, user_play_events.c.track_id == Track.id)
+                    .where(
+                        user_play_events.c.user_id == user_id,
+                        user_play_events.c.completion >= GOOD_COMPLETION,
+                    )
+                    .order_by(user_play_events.c.played_at.desc())
+                    .limit(max(24, limit * 2))
+                ).scalars().all()
+                for t in play_rows:
+                    if t.id in seen_ids:
+                        continue
+                    eff_art, eff_tit = effective_track_artist_title(t)
+                    if hard_banned and (set(artist_part_keys(eff_art)) & hard_banned):
+                        continue
+                    if _norm_key(eff_art, eff_tit) in taken_keys:
+                        continue
+                    seen_ids.add(t.id)
+                    extra_tracks.append(t)
+                    completed_ids.add(_item_identity(t))
+
+                # Другие треки принятых в сессии артистов
+                if accepted_keys:
+                    art_rows = (
+                        rescue_db.query(Track)
+                        .filter(Track.id.notin_(seen_ids) if seen_ids else True)
+                        .order_by(Track.play_count.desc())
+                        .limit(400)
+                        .all()
+                    )
+                    for t in art_rows:
+                        eff_art, eff_tit = effective_track_artist_title(t)
+                        pk = primary_artist_key(eff_art)
+                        if pk not in accepted_keys:
+                            continue
+                        if hard_banned and (set(artist_part_keys(eff_art)) & hard_banned):
+                            continue
+                        if _norm_key(eff_art, eff_tit) in taken_keys:
+                            continue
+                        seen_ids.add(t.id)
+                        extra_tracks.append(t)
+                        if len(extra_tracks) >= max(40, limit * 2):
+                            break
+                return extra_tracks, completed_ids
+            except Exception:  # noqa: BLE001
+                logger.debug("rescue backup fetch failed user=%s", user_id, exc_info=True)
+                return [], set()
+            finally:
+                rescue_db.close()
+
+        rescue_tracks, completed_idents = await asyncio.to_thread(_rescue_backup_tracks)
+        for t in rescue_tracks:
+            ident = _item_identity(t)
+            key = _norm_key(*effective_track_artist_title(t))
+            if t.id in queued_ids or key in taken_keys:
+                continue
+            taken_keys.add(key)
+            excl_ids.add(t.id)
+            favorite_collection.append(t)
+            liked_identities.add(ident)
+            origin_by_identity.setdefault(ident, "favorite")
+            if ident in completed_idents:
+                previously_completed_identities.add(ident)
     local_candidates: List[Track] = []
     local_skipped_junk = 0
     for t in local:
@@ -5743,15 +5836,24 @@ async def _compute_flow(
     # Квоты новизны, лайков и свежего кластера — одной функцией (app/flow_slate.py).
     fresh_cluster = set(profile.get("fresh_cluster_artist_keys") or [])
     probe_identities = {_item_identity(t) for t in probe_explore}
+    rescue_novel_cap = (
+        min(
+            _novel_cap(limit, explore_ratio),
+            max(0, int(limit * flow_session.RESCUE_NOVEL_SHARE)),
+        )
+        if rescue
+        else _novel_cap(limit, explore_ratio)
+    )
     selected_candidates, liked_selection = compose_slate(
         ranked_candidates,
         SlateRules(
             limit=limit,
-            discovery_target=discovery_target,
+            discovery_target=0 if rescue else discovery_target,
             liked_target=liked_target,
             fresh_cap=max(1, math.floor(limit * _FRESH_CLUSTER_SHARE)),
             capped_max=_genre_cap(limit),
-            novel_max=_novel_cap(limit, explore_ratio),
+            novel_max=rescue_novel_cap,
+            keep_liked_overflow=bool(rescue or pool_limit),
         ),
         is_novel=_is_novel,
         is_liked=lambda candidate: _item_identity(candidate) in liked_identities,
@@ -6314,9 +6416,17 @@ async def get_flow(
         )
         timings.append(("take", time.perf_counter() - stage))
         # Выходу из серии нужен выбор: из почти выбранного пула (серия скипов
-        # его и съела) лучше посчитать заново, живой путь берёт пул побольше.
-        if ready is not None and rescue and len(ready[0]) < 2 * limit:
-            ready, ready_state = None, "rescue"
+        # его и съела) или пула с нехваткой знакомых лучше посчитать заново.
+        if ready is not None and rescue:
+            ready_items, _r_scores, ready_features, _r_matched, _r_payload = ready
+            familiar_count = sum(
+                1
+                for item in ready_items
+                if not (ready_features.get(_flow_item_identity(item)) or {}).get("novel")
+            )
+            min_familiar = limit - max(0, int(limit * flow_session.RESCUE_NOVEL_SHARE))
+            if len(ready_items) < 2 * limit or familiar_count < min_familiar:
+                ready, ready_state = None, "rescue"
         if ready is not None:
             pool, scores, features, matched, ready_payload = ready
             stage = time.perf_counter()

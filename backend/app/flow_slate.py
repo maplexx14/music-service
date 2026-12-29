@@ -41,6 +41,9 @@ class SlateRules:
     # Потолок новых артистов на порцию (None — без потолка). Цель новизны —
     # пол, а без потолка новые добирались ещё и общим рейтингом сверх цели.
     novel_max: Optional[int] = None
+    # В режиме спасения и предрасчёте пула лайки/треки коллекции сверх обычной
+    # квоты не выкидываются, а уходят в хвост раньше лишних новых артистов.
+    keep_liked_overflow: bool = False
 
 
 def compose_slate(
@@ -126,10 +129,15 @@ def compose_slate(
             reserved.append(item)
     filler: List = []
     fresh_overflow: List = []
+    liked_overflow: List = []
     novel_overflow: List = []
     novel_used = len(novel_selection)
     for item in ranked:
-        if id(item) in reserved_ids or is_liked(item):
+        if id(item) in reserved_ids:
+            continue
+        if is_liked(item):
+            if rules.keep_liked_overflow:
+                liked_overflow.append(item)
             continue
         if over_cap(item):
             capped_overflow.append(item)
@@ -147,7 +155,7 @@ def compose_slate(
                 continue
             fresh_used += 1
         filler.append(item)
-    tail = fresh_overflow + novel_overflow + capped_overflow
+    tail = fresh_overflow + liked_overflow + novel_overflow + capped_overflow
     remaining = max(0, rules.limit - len(reserved))
     # Diversify the actual portion before truncating the ranked candidates.
     # Same-class replacements preserve novelty, fresh-cluster and genre caps

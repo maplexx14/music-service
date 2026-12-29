@@ -816,3 +816,35 @@ def test_rescue_preserves_artist_diversity_between_equally_proven_tracks():
     # Diversity replaces the second A with E. All candidates have equal
     # evidence, so restoring priority must leave E between the two retained As.
     assert [item["artist"] for item in chosen] == ["a", "e", "a", "b", "c", "d"]
+
+
+def test_rescue_caps_novel_with_familiar_liked_fallback_and_records_overflow_reason():
+    """When only liked familiar tracks remain beyond liked_max, rescue prefers them
+    over excess novel tracks; when no familiar tracks exist, it logs the reason."""
+    pool, features = _kinds_pool(["liked", "liked", "liked", "novel", "novel", "novel"])
+    chosen, extra = _select(pool, features, limit=4, rescue=True, liked_max=1, novel_max=1)
+    assert sum(features[item["id"]]["novel"] for item in chosen) == 1
+    assert all("rescue_novel_overflow_reason" not in row for row in extra.values())
+
+    novel_only, novel_features = _kinds_pool(["novel", "novel", "novel", "novel"])
+    chosen_n, extra_n = _select(novel_only, novel_features, limit=4, rescue=True, novel_max=1)
+    assert len(chosen_n) == 4
+    assert all(row.get("rescue_novel_overflow_reason") == "empty_familiar_pool" for row in extra_n.values())
+
+
+def test_rescue_prioritizes_previously_completed_tracks():
+    pool = _pool(["novel_a", "done_a", "fam_a"])
+    features = {
+        0: {"novel": True},
+        1: {"novel": False, "previously_completed": True},
+        2: {"novel": False},
+    }
+    ordered = flow_session.rescue_order(
+        pool,
+        identity_of=lambda item: item["id"],
+        artist_of=lambda item: item["artist"],
+        features=features,
+        accepted=set(),
+        hits=set(),
+    )
+    assert [item["id"] for item in ordered] == [1, 2, 0]

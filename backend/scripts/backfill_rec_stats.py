@@ -21,7 +21,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.feedback_labels import FEEDBACK_EVENT_TYPES, OutcomeTracker
+from app.feedback_labels import FEEDBACK_EVENT_TYPES, index_feedback_events
+from app.lang import script_of
 from app.models import (
     Track,
     User,
@@ -70,21 +71,27 @@ def run_backfill(
     batch_size: int = 500,
 ) -> dict[str, int]:
     """Пересчитывает ``rec_item_stats`` и ``rec_user_profile`` из истории БД и прогревает Redis."""
-    # 1. Справочник треков (для genre и сопоставления external -> local)
+    # 1. Справочник треков (для genre и двустороннего сопоставления external <-> local)
     tracks_by_id: dict[str, tuple[Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]]] = {}
     ext_to_id: dict[tuple[str, str], str] = {}
+    local_to_ext: dict[str, tuple[str, str]] = {}
     for tid, src, ext, genre, artist, title in db.execute(
         select(Track.id, Track.source, Track.external_id, Track.genre, Track.artist, Track.title)
     ).all():
-        tracks_by_id[str(tid)] = (src, ext, genre, artist, title)
+        t_key = str(tid)
+        tracks_by_id[t_key] = (src, ext, genre, artist, title)
         if src and ext:
-            ext_to_id[(src.strip().lower(), ext.strip())] = str(tid)
+            pair = (src.strip().lower(), ext.strip())
+            ext_to_id[pair] = t_key
+            local_to_ext[t_key] = pair
 
-    # 2. Собираем исходы по (request_id, alias) в хронологическом порядке событий
-    outcomes: dict[tuple[str, str], OutcomeTracker] = {}
+    # 2. Собираем события по позиции (и fallback без position) в хронологическом порядке
     ev_rows = db.execute(
         select(
+            recommendation_events.c.user_id,
+            recommendation_events.c.surface,
             recommendation_events.c.request_id,
+            recommendation_events.c.position,
             recommendation_events.c.track_id,
             recommendation_events.c.source,
             recommendation_events.c.external_id,
@@ -98,27 +105,27 @@ def run_backfill(
         .order_by(recommendation_events.c.occurred_at, recommendation_events.c.id)
     ).all()
 
-    for req_id, track_id, source, external_id, event_type, value in ev_rows:
-        tid = str(track_id) if track_id else None
-        src = source
-        ext = external_id
-        if tid and (not src or src == "local") and tid in tracks_by_id:
-            t_src, t_ext, *_ = tracks_by_id[tid]
-            if t_src and t_ext:
-                src, ext = t_src, t_ext
-        aliases = set(_ident_aliases(tid, src, ext))
-        if src and ext:
-            mapped = ext_to_id.get((src.strip().lower(), ext.strip()))
-            if mapped:
-                aliases.add(f"local:{mapped}")
-        for alias in aliases:
-            outcomes.setdefault((req_id, alias), OutcomeTracker()).add(event_type, value)
+    event_index = index_feedback_events(
+        ev_rows,
+        user_id_of=lambda ev: ev[0],
+        surface_of=lambda ev: ev[1],
+        request_id_of=lambda ev: ev[2],
+        position_of=lambda ev: ev[3],
+        track_id_of=lambda ev: ev[4],
+        source_of=lambda ev: ev[5],
+        external_id_of=lambda ev: ev[6],
+        event_type_of=lambda ev: ev[7],
+        ext_to_local=ext_to_id,
+        local_to_ext=local_to_ext,
+    )
 
     # 3. Проходим все показы в хронологическом порядке и накапливаем счётчики
     imp_rows = db.execute(
         select(
             recommendation_impressions.c.user_id,
+            recommendation_impressions.c.surface,
             recommendation_impressions.c.request_id,
+            recommendation_impressions.c.position,
             recommendation_impressions.c.track_id,
             recommendation_impressions.c.source,
             recommendation_impressions.c.external_id,
@@ -136,7 +143,7 @@ def run_backfill(
     recent_pos_by_user: dict[str, list[str]] = {}
     labeled_count = 0
 
-    for user_id, req_id, track_id, source, external_id, artist, title, features in imp_rows:
+    for user_id, surface, req_id, position, track_id, source, external_id, artist, title, features in imp_rows:
         uid = str(user_id)
         if uid not in valid_users:
             continue
@@ -151,16 +158,23 @@ def run_backfill(
         if tmeta and (not src or src == "local") and tmeta[0] and tmeta[1]:
             src, ext = tmeta[0].strip().lower(), tmeta[1].strip()
 
-        tracker = None
-        for alias in _ident_aliases(tid, src, ext):
-            tracker = outcomes.get((req_id, alias))
-            if tracker is not None:
-                break
-        if tracker is None and src and ext:
-            mapped_id = ext_to_id.get((src, ext))
-            if mapped_id:
-                tracker = outcomes.get((req_id, f"local:{mapped_id}"))
-        if tracker is None or tracker.label is None:
+        matched = event_index.outcome_for(
+            user_id=uid,
+            surface=surface,
+            request_id=req_id,
+            position=position,
+            track_id=tid,
+            source=src,
+            external_id=ext,
+            ext_to_local=ext_to_id,
+            local_to_ext=local_to_ext,
+            event_type_of=lambda ev: ev[7],
+            value_of=lambda ev: ev[8],
+        )
+        if matched is None:
+            continue
+        tracker, matched_events = matched
+        if tracker.label is None:
             continue
 
         labeled_count += 1
@@ -199,6 +213,22 @@ def run_backfill(
         ug = prof["ug"].setdefault(gk, [0, 0.0])
         ug[0] += 1
         ug[1] = round(ug[1] + y, 4)
+
+        raw_script = str(fdict.get("script") or "").strip().lower()
+        if raw_script not in ("cyr", "lat"):
+            raw_script = str(script_of(art, ttl) or "other").strip().lower() or "other"
+        us = prof.setdefault("us", {}).setdefault(raw_script, [0, 0.0])
+        us[0] += 1
+        us[1] = round(us[1] + y, 4)
+
+        has_fskip = any(
+            (ev[7] == "dislike")
+            or (ev[7] == "skip" and (ev[8] is None or float(ev[8]) < 0.15))
+            for ev in matched_events
+        )
+        if has_fskip and ak and ak != "unknown":
+            ua_fskip = prof.setdefault("ua_fskip", {})
+            ua_fskip[ak] = int(ua_fskip.get(ak, 0)) + 1
 
         prof["prev_target_2"] = float(prof["prev_target_1"])
         prof["prev_target_1"] = y

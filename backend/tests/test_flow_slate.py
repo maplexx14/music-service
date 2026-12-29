@@ -175,3 +175,19 @@ def test_filler_keeps_repeats_when_only_other_recommendation_classes_are_availab
     ]
     chosen, _liked = _compose(pool, SlateRules(limit=3, fresh_cap=1))
     assert chosen == pool[:3]
+
+
+def test_keep_liked_overflow_prefers_collection_over_novel_overflow():
+    pool = [
+        {"id": 1, "artist": "a", "novel": False, "liked": True, "fresh": False, "probe": False},
+        {"id": 2, "artist": "b", "novel": False, "liked": True, "fresh": False, "probe": False},
+        {"id": 3, "artist": "c", "novel": False, "liked": True, "fresh": False, "probe": False},
+        {"id": 4, "artist": "n1", "novel": True, "liked": False, "fresh": False, "probe": False},
+        {"id": 5, "artist": "n2", "novel": True, "liked": False, "fresh": False, "probe": False},
+    ]
+    chosen, _liked = _compose(
+        pool,
+        SlateRules(limit=4, liked_target=1, novel_max=1, keep_liked_overflow=True),
+    )
+    ids = {item["id"] for item in chosen}
+    assert ids == {1, 2, 3, 4}

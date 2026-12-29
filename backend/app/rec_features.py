@@ -173,6 +173,8 @@ def empty_user_profile() -> dict[str, Any]:
         "ua": {},
         "uo": {},
         "ug": {},
+        "us": {},
+        "ua_fskip": {},
         "prev_target_1": -1.0,
         "prev_target_2": -1.0,
     }

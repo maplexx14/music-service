@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.cache import redis_client
 from app.feedback_labels import FEEDBACK_EVENT_TYPES, OutcomeTracker
+from app.lang import script_of
 from app.models import Track, rec_item_stats, rec_user_profile
 from app.rec_features import (
     SESSION_TTL_SECONDS,
@@ -53,6 +54,9 @@ RECENT_NEG_KEY_FMT = "rec:user:recent_neg:{}"
 RECENT_NEG_MAXLEN = 8
 RECENT_NEG_TTL = SESSION_TTL_SECONDS  # 2 часа: скипы влияют на текущую сессию, не банят жанр навсегда
 FAST_SKIP_ARTISTS_KEY_FMT = "rec:user:fskip_artists:{}"
+FAST_SKIP_ARTISTS_V2_KEY_FMT = "rec:user:fskip_artists:v2:{}"
+FAST_SKIP_ITEMS_KEY_FMT = "rec:user:fskip_items:v2:{}"
+PROTECTED_ARTIST_SKIP_LIMIT = 3
 CONSEC_FSKIP_KEY_FMT = "rec:user:consec_fskip:{}"
 RESCUE_ANCHOR_KEY_FMT = "rec:user:rescue_anchor:{}"
 CONSEC_FSKIP_TTL = 1800  # 30 минут
@@ -117,14 +121,66 @@ def get_recent_negative_items(user_id: str, *, limit: int = RECENT_NEG_MAXLEN, c
         return []
 
 
-def get_fast_skip_artists(user_id: str, *, client=None) -> set[str]:
-    """Артисты на 2-часовом сессионном кулдауне после быстрого скипа (<15%) или дизлайка."""
-    r = client or redis_client
+def _parse_fskip_items_entry(raw: Any, now_val: float) -> tuple[float, list[str]]:
+    dec = _decode(raw)
+    if not dec:
+        return 0.0, []
     try:
-        raw = r.smembers(FAST_SKIP_ARTISTS_KEY_FMT.format(user_id))
-        if not raw:
+        parsed = json.loads(dec)
+        if not isinstance(parsed, Mapping):
+            return 0.0, []
+        exp = float(parsed.get("exp") or 0.0)
+        if exp <= now_val:
+            return 0.0, []
+        items = [str(x) for x in (parsed.get("items") or []) if x]
+        return exp, items
+    except (TypeError, ValueError):
+        return 0.0, []
+
+
+def get_fast_skip_artists(
+    user_id: str,
+    *,
+    protected: Optional[set[str] | list[str] | tuple[str, ...]] = None,
+    now_ts: Optional[float] = None,
+    client=None,
+) -> set[str]:
+    """Артисты на 2-часовом сессионном кулдауне после быстрого скипа (<15%) или дизлайка.
+
+    Срок истечения хранится отдельно для каждого артиста (hash ``akey -> exp_ts``).
+    Если передан ``protected``, защищённый артист исключается только после
+    ``PROTECTED_ARTIST_SKIP_LIMIT`` различных быстро пропущенных треков.
+    """
+    r = client or redis_client
+    now_val = float(now_ts if now_ts is not None else time.time())
+    protected_keys = {
+        canonical_artist_key(name) for name in (protected or ()) if name
+    }
+    try:
+        raw_map = r.hgetall(FAST_SKIP_ARTISTS_V2_KEY_FMT.format(user_id))
+        if not raw_map:
             return set()
-        return {val for val in (_decode(x) for x in raw) if val}
+        active: set[str] = set()
+        for raw_k, raw_v in raw_map.items():
+            akey = _decode(raw_k)
+            exp_s = _decode(raw_v)
+            if not akey or not exp_s:
+                continue
+            try:
+                if float(exp_s) > now_val:
+                    active.add(akey)
+            except (TypeError, ValueError):
+                continue
+        if active and protected_keys:
+            check = active & protected_keys
+            if check:
+                raw_items_map = r.hgetall(FAST_SKIP_ITEMS_KEY_FMT.format(user_id)) or {}
+                items_decoded = {_decode(k): v for k, v in raw_items_map.items()}
+                for akey in check:
+                    _exp, items = _parse_fskip_items_entry(items_decoded.get(akey), now_val)
+                    if len(items) < PROTECTED_ARTIST_SKIP_LIMIT:
+                        active.discard(akey)
+        return active
     except Exception:  # noqa: BLE001
         return set()
 
@@ -312,8 +368,11 @@ def record_feedback_event(
     title: Optional[str] = None,
     genre: Optional[str] = None,
     origin: Optional[str] = None,
+    script: Optional[str] = None,
+    protected_artist: Optional[bool] = None,
     request_id: Optional[str] = None,
     session_id: Optional[str] = None,
+    now_ts: Optional[float] = None,
     db: Optional[Session] = None,
     client=None,
 ) -> bool:
@@ -360,13 +419,15 @@ def record_feedback_event(
     if item_key == "unknown":
         return False
 
-    scope = (request_id or "").strip() or f"direct:{int(time.time() // 600)}"
+    now_val = float(now_ts if now_ts is not None else time.time())
+    scope = (request_id or "").strip() or f"direct:{int(now_val // 600)}"
     out_key = OUTCOME_KEY_FMT.format(user_id, scope, item_key)
 
     try:
         # Восстанавливаем состояние OutcomeTracker по данной позиции
         tracker = OutcomeTracker()
         applied_label: Optional[str] = None
+        prev_fast_skip = False
         raw_out = _decode(r.get(out_key))
         if raw_out:
             saved = json.loads(raw_out)
@@ -376,9 +437,15 @@ def record_feedback_event(
                 tracker.completion = float(comp) if comp is not None else None
                 tracker.skipped = bool(saved.get("skipped", False))
                 applied_label = saved.get("applied")
+                prev_fast_skip = bool(saved.get("fast_skip", False))
 
         tracker.add(event_type, value)
         new_label = tracker.label
+        is_fast_skip_event = event_type == "dislike" or (
+            event_type == "skip" and (value is None or float(value) < 0.15)
+        )
+        new_fast_skip = prev_fast_skip or is_fast_skip_event
+        should_record_fast_skip = (new_label == "bad") and is_fast_skip_event and not prev_fast_skip
 
         # Сохраняем обновлённый трекер исхода позиции
         r.set(
@@ -389,13 +456,11 @@ def record_feedback_event(
                     "completion": tracker.completion,
                     "skipped": tracker.skipped,
                     "applied": new_label,
+                    "fast_skip": new_fast_skip,
                 }
             ),
             ex=OUTCOME_TRACKER_TTL,
         )
-
-        if new_label == applied_label:
-            return False
 
         old_cnt = 1 if applied_label in ("good", "bad") else 0
         old_pos = 1.0 if applied_label == "good" else 0.0
@@ -404,7 +469,8 @@ def record_feedback_event(
 
         d_cnt = new_cnt - old_cnt
         d_pos = new_pos - old_pos
-        if d_cnt == 0 and d_pos == 0.0:
+        label_changed = new_label != applied_label and (d_cnt != 0 or d_pos != 0.0)
+        if not label_changed and not should_record_fast_skip:
             return False
 
         # Читаем текущий профиль и item_stats одним pipeline
@@ -427,35 +493,47 @@ def record_feedback_event(
         if profile is None:
             profile = _load_user_profile_from_db(db, user_id) or empty_user_profile()
 
-        u_cnt, u_pos = parse_counter_pair(profile.get("u"))
-        u_new_cnt = max(0, u_cnt + d_cnt)
-        u_new_pos = max(0.0, min(float(u_new_cnt), round(u_pos + d_pos, 4)))
-        profile["u"] = [u_new_cnt, u_new_pos]
+        akey = canonical_artist_key(art)
+        if label_changed:
+            u_cnt, u_pos = parse_counter_pair(profile.get("u"))
+            u_new_cnt = max(0, u_cnt + d_cnt)
+            u_new_pos = max(0.0, min(float(u_new_cnt), round(u_pos + d_pos, 4)))
+            profile["u"] = [u_new_cnt, u_new_pos]
 
-        ua = profile.setdefault("ua", {})
-        uo = profile.setdefault("uo", {})
-        ug = profile.setdefault("ug", {})
-        _apply_counter_delta(ua, canonical_artist_key(art), d_cnt, d_pos)
-        _apply_counter_delta(uo, canonical_origin_key(origin, src), d_cnt, d_pos)
-        _apply_counter_delta(ug, canonical_genre_key(gen), d_cnt, d_pos)
+            ua = profile.setdefault("ua", {})
+            uo = profile.setdefault("uo", {})
+            ug = profile.setdefault("ug", {})
+            us = profile.setdefault("us", {})
+            _apply_counter_delta(ua, akey, d_cnt, d_pos)
+            _apply_counter_delta(uo, canonical_origin_key(origin, src), d_cnt, d_pos)
+            _apply_counter_delta(ug, canonical_genre_key(gen), d_cnt, d_pos)
+            raw_script = (script or "").strip().lower()
+            if raw_script not in ("cyr", "lat"):
+                raw_script = str(script_of(art or "", ttl or "") or "other").strip().lower() or "other"
+            _apply_counter_delta(us, raw_script, d_cnt, d_pos)
 
-        # Сдвигаем prev_target_1/2 при новом исходе, либо корректируем prev_target_1 при пересмотре оценки
-        if applied_label is None and new_label in ("good", "bad"):
-            profile["prev_target_2"] = float(profile.get("prev_target_1", -1.0))
-            profile["prev_target_1"] = new_pos
-        elif applied_label is not None and new_label in ("good", "bad"):
-            profile["prev_target_1"] = new_pos
+            # Сдвигаем prev_target_1/2 при новом исходе, либо корректируем prev_target_1 при пересмотре оценки
+            if applied_label is None and new_label in ("good", "bad"):
+                profile["prev_target_2"] = float(profile.get("prev_target_1", -1.0))
+                profile["prev_target_1"] = new_pos
+            elif applied_label is not None and new_label in ("good", "bad"):
+                profile["prev_target_1"] = new_pos
+
+        if should_record_fast_skip and akey and akey != "unknown":
+            ua_fskip = profile.setdefault("ua_fskip", {})
+            ua_fskip[akey] = int(ua_fskip.get(akey, 0)) + 1
 
         i_cnt, i_pos = parse_counter_pair(raw_item)
-        i_new_cnt = max(0, i_cnt + d_cnt)
-        i_new_pos = max(0.0, min(float(i_new_cnt), round(i_pos + d_pos, 4)))
+        i_new_cnt = max(0, i_cnt + d_cnt) if label_changed else i_cnt
+        i_new_pos = max(0.0, min(float(i_new_cnt), round(i_pos + d_pos, 4))) if label_changed else i_pos
 
         wpipe = r.pipeline(transaction=True)
         wpipe.set(ukey, json.dumps(profile, ensure_ascii=False), ex=USER_PROFILE_TTL)
-        wpipe.hset(ITEM_STATS_KEY, item_key, format_counter_pair(i_new_cnt, i_new_pos))
         wpipe.sadd(DIRTY_USERS_KEY, str(user_id))
-        wpipe.sadd(DIRTY_ITEMS_KEY, item_key)
-        if new_label == "good":
+        if label_changed:
+            wpipe.hset(ITEM_STATS_KEY, item_key, format_counter_pair(i_new_cnt, i_new_pos))
+            wpipe.sadd(DIRTY_ITEMS_KEY, item_key)
+        if label_changed and new_label == "good":
             rkey = recent_pos_redis_key(user_id)
             wpipe.lpush(rkey, item_key)
             wpipe.ltrim(rkey, 0, RECENT_POS_MAXLEN - 1)
@@ -463,33 +541,38 @@ def record_feedback_event(
             # Позитив по треку снимает его из списка недавних скипов текущей сессии
             if hasattr(wpipe, "lrem"):
                 wpipe.lrem(recent_neg_redis_key(user_id), 0, item_key)
-            if hasattr(wpipe, "srem"):
-                akey = canonical_artist_key(art)
-                if akey and akey != "unknown":
+            if akey and akey != "unknown":
+                if hasattr(wpipe, "srem"):
                     wpipe.srem(FAST_SKIP_ARTISTS_KEY_FMT.format(user_id), akey)
+                if hasattr(wpipe, "hdel"):
+                    wpipe.hdel(FAST_SKIP_ARTISTS_V2_KEY_FMT.format(user_id), akey)
+                    wpipe.hdel(FAST_SKIP_ITEMS_KEY_FMT.format(user_id), akey)
             if hasattr(wpipe, "delete"):
                 wpipe.delete(CONSEC_FSKIP_KEY_FMT.format(user_id))
-        elif new_label == "bad":
+        elif label_changed and new_label == "bad":
             nkey = recent_neg_redis_key(user_id)
             wpipe.lpush(nkey, item_key)
             wpipe.ltrim(nkey, 0, RECENT_NEG_MAXLEN - 1)
             wpipe.expire(nkey, RECENT_NEG_TTL)
-            is_fast_skip = event_type == "dislike" or (
-                event_type == "skip" and (value is None or float(value) < 0.15)
-            )
-            if is_fast_skip:
-                akey = canonical_artist_key(art)
-                if akey and akey != "unknown":
-                    fkey = FAST_SKIP_ARTISTS_KEY_FMT.format(user_id)
-                    wpipe.sadd(fkey, akey)
-                    wpipe.expire(fkey, RECENT_NEG_TTL)
         wpipe.execute()
 
-        # Отдельно обновляем счётчик подряд идущих быстрых скипов для «спасательного якоря»
-        if new_label == "bad" and (
-            event_type == "dislike"
-            or (event_type == "skip" and (value is None or float(value) < 0.15))
-        ):
+        # Обновляем per-artist множество быстрых скипов и защиту любимых артистов
+        if should_record_fast_skip:
+            if akey and akey != "unknown":
+                items_hkey = FAST_SKIP_ITEMS_KEY_FMT.format(user_id)
+                artists_hkey = FAST_SKIP_ARTISTS_V2_KEY_FMT.format(user_id)
+                try:
+                    _prev_exp, items = _parse_fskip_items_entry(r.hget(items_hkey, akey), now_val)
+                    if item_key not in items:
+                        items.append(item_key)
+                    exp_ts = now_val + RECENT_NEG_TTL
+                    r.hset(items_hkey, akey, json.dumps({"exp": exp_ts, "items": items}))
+                    r.expire(items_hkey, RECENT_NEG_TTL)
+                    if not protected_artist or len(items) >= PROTECTED_ARTIST_SKIP_LIMIT:
+                        r.hset(artists_hkey, akey, str(exp_ts))
+                        r.expire(artists_hkey, RECENT_NEG_TTL)
+                except Exception:  # noqa: BLE001
+                    pass
             if hasattr(r, "incr"):
                 try:
                     ckey = CONSEC_FSKIP_KEY_FMT.format(user_id)
@@ -501,7 +584,7 @@ def record_feedback_event(
                             r.delete(ckey)
                 except Exception:  # noqa: BLE001
                     pass
-        return True
+        return label_changed or should_record_fast_skip
     except Exception:  # noqa: BLE001
         logger.warning("rec_stats feedback update failed user=%s item=%s", user_id, item_key, exc_info=True)
         return False

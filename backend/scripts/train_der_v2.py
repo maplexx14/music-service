@@ -32,6 +32,7 @@ import argparse
 from collections import defaultdict, deque
 import csv
 from datetime import datetime, timezone
+import heapq
 import json
 import logging
 import math
@@ -47,7 +48,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.feedback_labels import FEEDBACK_EVENT_TYPES, OutcomeTracker
+from app.feedback_labels import FEEDBACK_EVENT_TYPES, index_feedback_events
 from app.rec_features import canonical_artist_key, canonical_item_key, canonical_origin_key
 
 logger = logging.getLogger("train_der_v2")
@@ -239,6 +240,7 @@ def build_der_v2_dataset(
 
     tracks_by_id: dict[str, dict[str, Any]] = {}
     ext_to_id: dict[tuple[str, str], str] = {}
+    local_to_ext: dict[str, tuple[str, str]] = {}
     with (exports_dir / "tracks.csv").open(encoding="utf-8") as f:
         for r in csv.DictReader(f):
             tid = (r.get("id") or "").strip()
@@ -255,60 +257,84 @@ def build_der_v2_dataset(
                 tracks_by_id[tid] = meta
             if src and ext:
                 ext_to_id[(src, ext)] = tid
+                if tid:
+                    local_to_ext[tid] = (src, ext)
 
-    outcomes: dict[tuple[str, str], OutcomeTracker] = {}
-    ev_flags: dict[tuple[str, str], dict[str, bool]] = defaultdict(
-        lambda: {"dislike": False, "like": False, "fast_skip": False}
-    )
     with (exports_dir / "recommendation_events.csv").open(encoding="utf-8") as f:
         events = list(csv.DictReader(f))
     events.sort(key=lambda r: (r.get("occurred_at") or "", r.get("id") or ""))
 
-    for r in events:
-        req = (r.get("request_id") or "").strip()
-        et = (r.get("event_type") or "").strip().lower()
-        if not req or et not in FEEDBACK_EVENT_TYPES:
-            continue
-        tid = (r.get("track_id") or "").strip()
-        src = (r.get("source") or "").strip().lower()
-        ext = (r.get("external_id") or "").strip()
-        k = f"local:{tid}" if tid else (f"{src}:{ext}" if src and ext else "")
-        if not k:
-            continue
-        val = float(r["value"]) if r.get("value") else None
-        outcomes.setdefault((req, k), OutcomeTracker()).add(et, val)
-        fl = ev_flags[(req, k)]
-        if et == "dislike":
-            fl["dislike"] = True
-        elif et == "like":
-            fl["like"] = True
-        elif et == "skip" and (val is None or val < 0.15):
-            fl["fast_skip"] = True
+    event_index = index_feedback_events(
+        events,
+        user_id_of=lambda r: (r.get("user_id") or "").strip(),
+        surface_of=lambda r: (r.get("surface") or "").strip().lower(),
+        request_id_of=lambda r: (r.get("request_id") or "").strip(),
+        position_of=lambda r: r.get("position"),
+        track_id_of=lambda r: (r.get("track_id") or "").strip(),
+        source_of=lambda r: (r.get("source") or "").strip().lower(),
+        external_id_of=lambda r: (r.get("external_id") or "").strip(),
+        event_type_of=lambda r: (r.get("event_type") or "").strip().lower(),
+        ext_to_local=ext_to_id,
+        local_to_ext=local_to_ext,
+    )
 
     raw_rows = []
     with (exports_dir / "recommendation_impressions.csv").open(encoding="utf-8") as f:
         for r in csv.DictReader(f):
             if r.get("surface") != "flow" or not (r.get("request_id") or "").strip():
                 continue
+            uid = (r.get("user_id") or "").strip()
             req = r["request_id"].strip()
             tid = (r.get("track_id") or "").strip()
             src = (r.get("source") or "").strip().lower()
             ext = (r.get("external_id") or "").strip()
-            k = f"local:{tid}" if tid else (f"{src}:{ext}" if src and ext else "")
-            st = outcomes.get((req, k))
-            fl = ev_flags.get((req, k), {"dislike": False, "like": False, "fast_skip": False})
-            if st is None and not tid and src and ext:
-                lid = ext_to_id.get((src, ext))
-                if lid:
-                    k2 = f"local:{lid}"
-                    st = outcomes.get((req, k2))
-                    fl = ev_flags.get((req, k2), fl)
-            if st is None or st.label is None:
+            matched = event_index.outcome_for(
+                user_id=uid,
+                surface="flow",
+                request_id=req,
+                position=r.get("position"),
+                track_id=tid or None,
+                source=src or None,
+                external_id=ext or None,
+                ext_to_local=ext_to_id,
+                local_to_ext=local_to_ext,
+                event_type_of=lambda ev: (ev.get("event_type") or "").strip().lower(),
+                value_of=lambda ev: float(ev["value"]) if ev.get("value") else None,
+            )
+            if matched is None:
                 continue
+            st, matched_events = matched
+            if st.label is None:
+                continue
+            fl = {"dislike": False, "like": False, "fast_skip": False}
+            max_ev_ts = 0.0
+            for ev in matched_events:
+                et = (ev.get("event_type") or "").strip().lower()
+                val = float(ev["value"]) if ev.get("value") else None
+                if et == "dislike":
+                    fl["dislike"] = True
+                elif et == "like":
+                    fl["like"] = True
+                elif et == "skip" and (val is None or val < 0.15):
+                    fl["fast_skip"] = True
+                ev_ts = _parse_ts(ev.get("occurred_at") or "")
+                if ev_ts > max_ev_ts:
+                    max_ev_ts = ev_ts
             ts = _parse_ts(r.get("shown_at") or "")
-            raw_rows.append((ts, int(r.get("position") or 0), r, st, fl))
+            outcome_ts = max(ts, max_ev_ts)
+            raw_rows.append((ts, int(r.get("position") or 0), r, st, fl, outcome_ts))
 
     raw_rows.sort(key=lambda x: (x[0], x[1]))
+
+    # Группируем по request_id: весь ответ ранжируется одновременно в момент batch_ts = min(shown_ts).
+    req_groups: dict[str, list[tuple[float, int, dict[str, Any], Any, dict[str, bool], float]]] = defaultdict(list)
+    for row in raw_rows:
+        req_groups[row[2]["request_id"].strip()].append(row)
+
+    ordered_batches = sorted(
+        (min(item[0] for item in grp), req_id, sorted(grp, key=lambda item: (item[0], item[1])))
+        for req_id, grp in req_groups.items()
+    )
 
     # Каузальные счётчики
     ua_stats: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])  # cnt, pos, fskip
@@ -320,7 +346,7 @@ def build_der_v2_dataset(
 
     # Предвычисляем z-score _flow_score внутри каждого request_id
     req_scores: dict[str, list[float]] = defaultdict(list)
-    for _ts, _pos, r, _st, _fl in raw_rows:
+    for _ts, _pos, r, _st, _fl, _ots in raw_rows:
         try:
             req_scores[r["request_id"]].append(float(r.get("score") or 0.0))
         except (TypeError, ValueError):
@@ -334,140 +360,166 @@ def build_der_v2_dataset(
     meta_rows: list[dict[str, Any]] = []
     prior = 0.35
 
-    for ts, _pos, r, st, fl in raw_rows:
-        uid = r["user_id"]
-        tid = (r.get("track_id") or "").strip()
-        src = (r.get("source") or "").strip().lower()
-        ext = (r.get("external_id") or "").strip()
-        tmeta = tracks_by_id.get(tid) or (tracks_by_id.get(ext_to_id.get((src, ext), "")) if src and ext else None)
-        if tmeta and (not src or src == "local" or not ext) and tmeta.get("source") and tmeta.get("external_id"):
-            src = tmeta["source"]
-            ext = tmeta["external_id"]
-        artist = r.get("artist") or (tmeta["artist"] if tmeta else "")
-        title = r.get("title") or (tmeta["title"] if tmeta else "")
-        dur = tmeta["duration"] if tmeta else 0.0
-        fdict = json.loads(r["features"]) if r.get("features") and r["features"] != "null" else {}
-        comps = fdict.get("components") or {}
+    # Мин-куча отложенных обновлений: применяем только исходы, завершившиеся ДО batch_ts запроса.
+    pending_updates: list[tuple[float, int, tuple[Any, ...]]] = []
+    pending_seq = 0
 
-        ikey = canonical_item_key(
-            track_id=tid or None, source=src or None, external_id=ext or None, artist=artist, title=title
-        )
-        akey = canonical_artist_key(artist)
-        origin = canonical_origin_key(fdict.get("origin"), src)
-        script = str(fdict.get("script") or "other").strip().lower() or "other"
+    def _apply_update(upd: tuple[Any, ...]) -> None:
+        uid_u, akey_u, origin_u, script_u, ikey_u, is_good_u, is_fskip_u, rel_u, hazard_u, avec_u = upd
+        ua_stats[(uid_u, akey_u)][0] += 1.0
+        ua_stats[(uid_u, akey_u)][1] += is_good_u
+        if is_fskip_u:
+            ua_stats[(uid_u, akey_u)][2] += 1.0
+        uo_stats[(uid_u, origin_u)][0] += 1.0
+        uo_stats[(uid_u, origin_u)][1] += is_good_u
+        us_stats[(uid_u, script_u)][0] += 1.0
+        us_stats[(uid_u, script_u)][1] += is_good_u
+        item_user_stats[ikey_u][uid_u][0] += 1.0
+        item_user_stats[ikey_u][uid_u][1] += is_good_u
+        if avec_u is not None:
+            if rel_u >= 3.0:
+                recent_pos_audio[uid_u].append(avec_u)
+            elif hazard_u == 1:
+                recent_neg_audio[uid_u].append(avec_u)
 
-        raw_score = float(r.get("score") or 0.0)
-        mu, sd = req_norm.get(r["request_id"], (0.0, 1.0))
-        flow_z = (raw_score - mu) / sd
+    for batch_ts, _req_id, grp in ordered_batches:
+        # Применяем только те события обратной связи, которые уже произошли строго до расчёта порции.
+        while pending_updates and pending_updates[0][0] < batch_ts:
+            _ots, _seq, upd = heapq.heappop(pending_updates)
+            _apply_update(upd)
 
-        # 3-state hit_state
-        raw_hit = fdict.get("hit")
-        hit_state = 1.0 if raw_hit is True else (-1.0 if raw_hit is False else 0.0)
-        is_junk = 1.0 if _JUNK_VERSION_RE.search(title or "") else 0.0
-        is_novel = 1.0 if fdict.get("novel") else 0.0
-        fresh_cl = 1.0 if fdict.get("fresh_cluster") else 0.0
+        batch_pending: list[tuple[float, tuple[Any, ...]]] = []
+        for ts, _pos, r, st, fl, outcome_ts in grp:
+            uid = r["user_id"]
+            tid = (r.get("track_id") or "").strip()
+            src = (r.get("source") or "").strip().lower()
+            ext = (r.get("external_id") or "").strip()
+            tmeta = tracks_by_id.get(tid) or (tracks_by_id.get(ext_to_id.get((src, ext), "")) if src and ext else None)
+            if tmeta and (not src or src == "local" or not ext) and tmeta.get("source") and tmeta.get("external_id"):
+                src = tmeta["source"]
+                ext = tmeta["external_id"]
+            artist = r.get("artist") or (tmeta["artist"] if tmeta else "")
+            title = r.get("title") or (tmeta["title"] if tmeta else "")
+            dur = tmeta["duration"] if tmeta else 0.0
+            fdict = json.loads(r["features"]) if r.get("features") and r["features"] != "null" else {}
+            comps = fdict.get("components") or {}
 
-        ua_cnt, ua_pos, ua_fskip = ua_stats[(uid, akey)]
-        ua_rate = (ua_pos + 3.0 * prior) / (ua_cnt + 3.0)
-        uo_cnt, uo_pos = uo_stats[(uid, origin)]
-        uo_rate = (uo_pos + 5.0 * prior) / (uo_cnt + 5.0)
-        us_cnt, us_pos = us_stats[(uid, script)]
-        us_rate = (us_pos + 5.0 * prior) / (us_cnt + 5.0)
+            ikey = canonical_item_key(
+                track_id=tid or None, source=src or None, external_id=ext or None, artist=artist, title=title
+            )
+            akey = canonical_artist_key(artist)
+            origin = canonical_origin_key(fdict.get("origin"), src)
+            script = str(fdict.get("script") or "other").strip().lower() or "other"
 
-        # Leave-one-user-out item population quality
-        other_cnt = 0.0
-        other_pos = 0.0
-        for other_u, pair in item_user_stats[ikey].items():
-            if other_u != uid:
-                other_cnt += pair[0]
-                other_pos += pair[1]
-        item_pop_loo = (other_pos + 4.0 * prior) / (other_cnt + 4.0) if other_cnt > 0 else math.nan
+            raw_score = float(r.get("score") or 0.0)
+            mu, sd = req_norm.get(r["request_id"], (0.0, 1.0))
+            flow_z = (raw_score - mu) / sd
 
-        # 128d audio features: эмпирические медианы Whitened PCA 128d (0.18 / 0.14 / 0.00),
-        # чтобы missing = 0.0 лежал ровно на 50-м перцентиле без +3σ смещения.
-        avec = audio_map.get(ikey)
-        a_pos_sim = 0.0
-        a_neg_sim = 0.0
-        a_prev_sim = 0.0
-        if avec is not None:
-            pos_dq = recent_pos_audio[uid]
-            if pos_dq:
-                p_mat = np.vstack(list(pos_dq))
-                a_pos_sim = float(np.max(p_mat @ avec)) - 0.18
-                a_prev_sim = float(np.dot(pos_dq[-1], avec))
-            neg_dq = recent_neg_audio[uid]
-            if neg_dq:
-                n_mat = np.vstack(list(neg_dq))
-                a_neg_sim = max(0.0, float(np.max(n_mat @ avec))) - 0.14
+            # 3-state hit_state
+            raw_hit = fdict.get("hit")
+            hit_state = 1.0 if raw_hit is True else (-1.0 if raw_hit is False else 0.0)
+            is_junk = 1.0 if _JUNK_VERSION_RE.search(title or "") else 0.0
+            is_novel = 1.0 if fdict.get("novel") else 0.0
+            fresh_cl = 1.0 if fdict.get("fresh_cluster") else 0.0
 
-        row_vals = [
-            flow_z,
-            float(comps.get("affinity") or 0.0),
-            float(comps.get("content") or 0.0),
-            float(comps.get("popularity") or 0.0),
-            float(comps.get("freshness") or 0.0),
-            float(comps.get("source") or 0.0),
-            float(comps.get("context") or 0.0),
-            float(comps.get("population") or 0.0),
-            float(comps.get("repeat") or 0.0),
-            float(comps.get("origin") or 0.0),
-            float(comps.get("language") or 0.0),
-            float(comps.get("hits") or 0.0),
-            float(fdict.get("proximity") or 0.0),
-            math.log1p(dur) if dur > 0.0 else math.nan,
-            is_novel,
-            hit_state,
-            is_junk,
-            fresh_cl,
-            origin,
-            script,
-            math.log1p(ua_cnt),
-            ua_rate,
-            math.log1p(ua_fskip),
-            uo_rate,
-            us_rate,
-            item_pop_loo,
-            a_pos_sim,
-            a_neg_sim,
-            a_prev_sim,
-        ]
-        rel, sw, hazard = _graded_target(
-            st,
-            has_dislike=fl["dislike"],
-            has_like=fl["like"],
-            has_fast_skip=fl["fast_skip"],
-        )
-        sess_bucket = int(ts // 7200)
-        X.append(row_vals)
-        meta_rows.append(
-            {
-                "user_id": uid,
-                "group_id": f"{uid}:{sess_bucket}",
-                "flow_z": flow_z,
-                "rel": rel,
-                "weight": sw,
-                "hazard": hazard,
-                "novel": bool(is_novel),
-            }
-        )
+            ua_cnt, ua_pos, ua_fskip = ua_stats[(uid, akey)]
+            ua_rate = (ua_pos + 3.0 * prior) / (ua_cnt + 3.0)
+            uo_cnt, uo_pos = uo_stats[(uid, origin)]
+            uo_rate = (uo_pos + 5.0 * prior) / (uo_cnt + 5.0)
+            us_cnt, us_pos = us_stats[(uid, script)]
+            us_rate = (us_pos + 5.0 * prior) / (us_cnt + 5.0)
 
-        # Каузальное обновление счётчиков ПОСЛЕ формирования строки
-        is_good = 1.0 if rel >= 2.0 else 0.0
-        ua_stats[(uid, akey)][0] += 1.0
-        ua_stats[(uid, akey)][1] += is_good
-        if fl["fast_skip"] or fl["dislike"]:
-            ua_stats[(uid, akey)][2] += 1.0
-        uo_stats[(uid, origin)][0] += 1.0
-        uo_stats[(uid, origin)][1] += is_good
-        us_stats[(uid, script)][0] += 1.0
-        us_stats[(uid, script)][1] += is_good
-        item_user_stats[ikey][uid][0] += 1.0
-        item_user_stats[ikey][uid][1] += is_good
-        if avec is not None:
-            if rel >= 3.0:
-                recent_pos_audio[uid].append(avec)
-            elif hazard == 1:
-                recent_neg_audio[uid].append(avec)
+            # Leave-one-user-out item population quality
+            other_cnt = 0.0
+            other_pos = 0.0
+            for other_u, pair in item_user_stats[ikey].items():
+                if other_u != uid:
+                    other_cnt += pair[0]
+                    other_pos += pair[1]
+            item_pop_loo = (other_pos + 4.0 * prior) / (other_cnt + 4.0) if other_cnt > 0 else math.nan
+
+            # 128d audio features: эмпирические медианы Whitened PCA 128d (0.18 / 0.14 / 0.00),
+            # чтобы missing = 0.0 лежал ровно на 50-м перцентиле без +3σ смещения.
+            avec = audio_map.get(ikey)
+            a_pos_sim = 0.0
+            a_neg_sim = 0.0
+            a_prev_sim = 0.0
+            if avec is not None:
+                pos_dq = recent_pos_audio[uid]
+                if pos_dq:
+                    p_mat = np.vstack(list(pos_dq))
+                    a_pos_sim = float(np.max(p_mat @ avec)) - 0.18
+                    a_prev_sim = float(np.dot(pos_dq[-1], avec))
+                neg_dq = recent_neg_audio[uid]
+                if neg_dq:
+                    n_mat = np.vstack(list(neg_dq))
+                    a_neg_sim = max(0.0, float(np.max(n_mat @ avec))) - 0.14
+
+            row_vals = [
+                flow_z,
+                float(comps.get("affinity") or 0.0),
+                float(comps.get("content") or 0.0),
+                float(comps.get("popularity") or 0.0),
+                float(comps.get("freshness") or 0.0),
+                float(comps.get("source") or 0.0),
+                float(comps.get("context") or 0.0),
+                float(comps.get("population") or 0.0),
+                float(comps.get("repeat") or 0.0),
+                float(comps.get("origin") or 0.0),
+                float(comps.get("language") or 0.0),
+                float(comps.get("hits") or 0.0),
+                float(fdict.get("proximity") or 0.0),
+                math.log1p(dur) if dur > 0.0 else math.nan,
+                is_novel,
+                hit_state,
+                is_junk,
+                fresh_cl,
+                origin,
+                script,
+                math.log1p(ua_cnt),
+                ua_rate,
+                math.log1p(ua_fskip),
+                uo_rate,
+                us_rate,
+                item_pop_loo,
+                a_pos_sim,
+                a_neg_sim,
+                a_prev_sim,
+            ]
+            rel, sw, hazard = _graded_target(
+                st,
+                has_dislike=fl["dislike"],
+                has_like=fl["like"],
+                has_fast_skip=fl["fast_skip"],
+            )
+            sess_bucket = int(ts // 7200)
+            X.append(row_vals)
+            meta_rows.append(
+                {
+                    "user_id": uid,
+                    "group_id": f"{uid}:{sess_bucket}",
+                    "request_id": r["request_id"].strip(),
+                    "position": int(r.get("position") or 0),
+                    "shown_ts": ts,
+                    "outcome_ts": outcome_ts,
+                    "flow_z": flow_z,
+                    "rel": rel,
+                    "weight": sw,
+                    "hazard": hazard,
+                    "novel": bool(is_novel),
+                }
+            )
+
+            is_good = 1.0 if rel >= 2.0 else 0.0
+            is_fskip = bool(fl["fast_skip"] or fl["dislike"])
+            batch_pending.append(
+                (outcome_ts, (uid, akey, origin, script, ikey, is_good, is_fskip, rel, hazard, avec))
+            )
+
+        # Ставим обновления всего ответа в очередь ПОСЛЕ расчёта всех его позиций.
+        for outcome_ts, upd in batch_pending:
+            pending_seq += 1
+            heapq.heappush(pending_updates, (outcome_ts, pending_seq, upd))
 
     return X, meta_rows
 

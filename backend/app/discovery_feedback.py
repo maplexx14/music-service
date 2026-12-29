@@ -25,11 +25,11 @@ from bisect import bisect_left
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.cache import get_cache, set_cache
-from app.feedback_labels import FEEDBACK_EVENT_TYPES, GOOD_COMPLETION, OutcomeTracker
+from app.feedback_labels import FEEDBACK_EVENT_TYPES, GOOD_COMPLETION, index_feedback_events
 from app.models import (
     Playlist,
     Track,
@@ -115,10 +115,10 @@ def delivery_outcomes(
     if not deliveries:
         return []
 
-    outcomes: dict[tuple[str, str], OutcomeTracker] = {}
-    for request_id, track_id, source, external_id, event_type, value in db.execute(
+    event_rows = db.execute(
         select(
             recommendation_events.c.request_id,
+            recommendation_events.c.position,
             recommendation_events.c.track_id,
             recommendation_events.c.source,
             recommendation_events.c.external_id,
@@ -131,23 +131,63 @@ def delivery_outcomes(
             recommendation_events.c.request_id.isnot(None),
             recommendation_events.c.event_type.in_(FEEDBACK_EVENT_TYPES),
         ).order_by(recommendation_events.c.occurred_at, recommendation_events.c.id)
-    ).all():
-        ident = _identity(track_id, source, external_id)
-        if ident is None:
-            continue
-        outcomes.setdefault((request_id, ident), OutcomeTracker()).add(event_type, value)
-    # Внешний трек мог материализоваться между отдачей и событием: тогда в
-    # событии уже track_id, а в строке показа — provider id. Сопоставляем по обоим.
-    external_to_local = {}
-    pairs = {(s, e) for _r, t, s, e, *_x in deliveries if t is None and s and e}
+    ).all()
+    if not event_rows:
+        return []
+
+    # Внешний трек мог материализоваться между отдачей и событием: в показе
+    # уже track_id, а в раннем событии — только provider id (или наоборот).
+    # Строим двустороннее отображение, чтобы объединять все события позиции.
+    ext_to_local: dict[tuple[str, str], str] = {}
+    local_to_ext: dict[str, tuple[str, str]] = {}
+    pairs = {
+        (str(s).strip().lower(), str(e).strip())
+        for _r, _t, s, e, *_x in deliveries
+        if s and e
+    } | {
+        (str(s).strip().lower(), str(e).strip())
+        for _r, _p, _t, s, e, _et, _v in event_rows
+        if s and e
+    }
+    local_ids = {
+        str(t).strip()
+        for _r, t, *_x in deliveries
+        if t is not None
+    } | {
+        str(t).strip()
+        for _r, _p, t, *_x in event_rows
+        if t is not None
+    }
+    filters = []
     if pairs:
+        filters.append(Track.external_id.in_({e for _s, e in pairs}))
+    if local_ids:
+        filters.append(Track.id.in_(local_ids))
+    if filters:
         for local_id, source, external_id in db.execute(
-            select(Track.id, Track.source, Track.external_id).where(
-                Track.external_id.in_({e for _s, e in pairs})
-            )
+            select(Track.id, Track.source, Track.external_id).where(or_(*filters))
         ).all():
-            if (source, external_id) in pairs:
-                external_to_local[(source, external_id)] = local_id
+            lid = str(local_id).strip()
+            src = str(source or "").strip().lower()
+            ext = str(external_id or "").strip()
+            if src and ext:
+                local_to_ext[lid] = (src, ext)
+                if (src, ext) in pairs:
+                    ext_to_local[(src, ext)] = lid
+
+    event_index = index_feedback_events(
+        event_rows,
+        user_id_of=lambda _ev: user_id,
+        surface_of=lambda _ev: surface,
+        request_id_of=lambda ev: ev[0],
+        position_of=lambda ev: ev[1],
+        track_id_of=lambda ev: ev[2],
+        source_of=lambda ev: ev[3],
+        external_id_of=lambda ev: ev[4],
+        event_type_of=lambda ev: ev[5],
+        ext_to_local=ext_to_local,
+        local_to_ext=local_to_ext,
+    )
 
     history = _positive_history(db, user_id)
     rows = []
@@ -155,13 +195,22 @@ def delivery_outcomes(
         request_id, track_id, source, external_id, artist, title, shown_at, features,
         score, position, algorithm_version,
     ) in deliveries:
-        state = outcomes.get((request_id, _identity(track_id, source, external_id)))
-        if state is None and track_id is None:
-            local_id = external_to_local.get((source, external_id))
-            if local_id is not None:
-                state = outcomes.get((request_id, f"local:{local_id}"))
-        if state is None:
+        matched = event_index.outcome_for(
+            user_id=user_id,
+            surface=surface,
+            request_id=request_id,
+            position=position,
+            track_id=track_id,
+            source=source,
+            external_id=external_id,
+            ext_to_local=ext_to_local,
+            local_to_ext=local_to_ext,
+            event_type_of=lambda ev: ev[5],
+            value_of=lambda ev: ev[6],
+        )
+        if matched is None:
             continue
+        state, _matched_events = matched
         features = features if isinstance(features, dict) else {}
         novel = features.get("novel")
         if novel is None:

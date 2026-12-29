@@ -427,7 +427,7 @@ def rescue_order(
         row = features.get(identity_of(item)) or {}
         if artist_of(item) in accepted:
             return 0
-        if row.get("origin") == "liked" or row.get("in_collection"):
+        if row.get("origin") == "liked" or row.get("in_collection") or row.get("previously_completed"):
             return 1
         if row.get("novel"):
             return 4
@@ -520,6 +520,9 @@ def select(
     if rescue:
         accepted = session.accepted_artists() if session is not None else set()
         rescue_hits = hits or set()
+        rescue_novel_cap = max(0, int(limit * RESCUE_NOVEL_SHARE))
+        if novel_max is not None:
+            rescue_novel_cap = min(novel_max, rescue_novel_cap)
         ranked = rescue_order(
             pool,
             identity_of=identity_of,
@@ -534,9 +537,23 @@ def select(
             [item for item in ranked if item not in chosen],
             [
                 (capped, capped_max), (is_liked, liked_max),
-                (is_novel, max(0, int(limit * RESCUE_NOVEL_SHARE))),
+                (is_novel, rescue_novel_cap),
             ],
         )
+        # Если после обычных потолков (включая liked_max) новых всё ещё больше
+        # лимита, заменяем лишние новые оставшимися знакомыми из пула.
+        novel_count = sum(1 for item in chosen if is_novel(item))
+        if novel_count > rescue_novel_cap:
+            spare_familiar = [
+                item for item in ranked
+                if item not in chosen and not is_novel(item)
+            ]
+            for pos in range(len(chosen) - 1, -1, -1):
+                if novel_count <= rescue_novel_cap or not spare_familiar:
+                    break
+                if is_novel(chosen[pos]):
+                    chosen[pos] = spare_familiar.pop(0)
+                    novel_count -= 1
         chosen = _cap_artist_count(
             chosen, [item for item in ranked if item not in chosen], primary_of, affinity_of, kind_of
         )
@@ -551,8 +568,21 @@ def select(
             accepted=accepted,
             hits=rescue_hits,
         )
+        final_novel_count = sum(1 for item in chosen if is_novel(item))
+        overflow_reason: Optional[str] = None
+        if final_novel_count > rescue_novel_cap:
+            total_familiar = sum(1 for item in pool if not is_novel(item))
+            if total_familiar == 0:
+                overflow_reason = "empty_familiar_pool"
+            elif total_familiar < max(0, len(chosen) - rescue_novel_cap):
+                overflow_reason = "insufficient_familiar_pool"
+            else:
+                overflow_reason = "caps_exhausted_familiar"
         for item in chosen:
-            extra[identity_of(item)] = {"arm": "rescue", "rescue": "on"}
+            meta_row = {"arm": "rescue", "rescue": "on"}
+            if overflow_reason is not None:
+                meta_row["rescue_novel_overflow_reason"] = overflow_reason
+            extra[identity_of(item)] = meta_row
         return chosen, extra
 
     if arm != "session":
