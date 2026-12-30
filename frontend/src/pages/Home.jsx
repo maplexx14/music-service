@@ -581,7 +581,7 @@ function Home({ guest = false } = {}) {
   const flowStartControl = (
     <button
       type="button"
-      className="flow-start-button"
+      className="flow-toolbar-btn"
       onClick={handleWaveClick}
       disabled={flowStarting}
       aria-busy={flowStarting || undefined}
@@ -905,7 +905,7 @@ function Home({ guest = false } = {}) {
           {!flowTreeOpen && hasCurrentTrack && <div className="flow-controls">
             <div className="flow-toolbar" role="group" aria-label="Управление потоком">
               {isFlowSelected ? (
-                <Link to="/settings/wave" className="wave-settings-link" aria-label="Настроить поток" title="Настроить поток">
+                <Link to="/settings/wave" className="flow-toolbar-btn" aria-label="Настроить поток" title="Настроить поток">
                   <Settings size={18} strokeWidth={2.25} aria-hidden="true" />
                 </Link>
               ) : (
@@ -913,7 +913,7 @@ function Home({ guest = false } = {}) {
               )}
               <button
                 type="button"
-                className={`wave-settings-link${flowTreeOpen ? ' is-active' : ''}`}
+                className={`flow-toolbar-btn${flowTreeOpen ? ' is-active' : ''}`}
                 onClick={() => setFlowTreeOpen(true)}
                 title="Открыть дерево потока"
                 aria-label="Открыть дерево потока"
@@ -928,7 +928,7 @@ function Home({ guest = false } = {}) {
               {!mobileHero && showCdPlayer && (
                 <button
                   type="button"
-                  className={`wave-settings-link flow-lyrics-toggle${flowLyricsOpen ? ' is-active' : ''}`}
+                  className={`flow-toolbar-btn flow-lyrics-toggle${flowLyricsOpen ? ' is-active' : ''}`}
                   onClick={() => setFlowLyricsOpen((v) => !v)}
                   aria-pressed={flowLyricsOpen}
                   aria-label={flowLyricsOpen ? 'Скрыть текст' : 'Показать текст'}

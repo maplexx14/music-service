@@ -455,35 +455,64 @@
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
 
-.hero-section .flow-controls .flow-toolbar > :is(button, a) {
+.flow-toolbar-btn {
+  position: relative;
   width: 44px;
   height: 40px;
+  min-width: 0;
   padding: 0;
   border: none;
+  border-radius: 999px;
   background: transparent;
-  background-color: transparent;
   box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
   color: rgba(255, 255, 255, 0.75);
+  text-decoration: none;
+  cursor: pointer;
   transition: color 160ms, background-color 160ms, transform 160ms;
 }
 
-.hero-section .flow-controls .flow-toolbar > :is(.is-active, :focus-visible) {
+.flow-toolbar-btn:is(.is-active, :focus-visible) {
   color: white;
   background: rgba(255, 255, 255, 0.14);
 }
 
+.flow-toolbar-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.flow-toolbar-btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.flow-toolbar-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 @media (hover: hover) and (pointer: fine) {
-  .hero-section .flow-controls .flow-toolbar > :hover:not(:disabled) {
+  .flow-toolbar-btn:hover:not(:disabled) {
     color: white;
     background: rgba(255, 255, 255, 0.1);
   }
 }
 
-.hero-section .flow-controls .flow-toolbar > :is(button, a) svg {
+.flow-toolbar-btn svg {
   width: 20px;
   height: 20px;
+  flex-shrink: 0;
 }
 
 .flow-lyrics-toggle:disabled {
