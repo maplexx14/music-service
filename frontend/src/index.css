@@ -445,6 +445,11 @@ a[href],
   .tg-profile-cover-action {
     background-color: rgba(16, 16, 20, 0.78);
   }
+
+  .hero-section .flow-controls .flow-toolbar > .flow-start-button,
+  .hero-section .flow-controls .flow-toolbar > .wave-settings-link {
+    background-color: transparent;
+  }
 }
 
 /* Отклик нажатия (кнопки, ссылки, карточки) — services/pressFeedback.js:

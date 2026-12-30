@@ -461,6 +461,8 @@
   padding: 0;
   border: none;
   background: transparent;
+  background-color: transparent;
+  box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   color: rgba(255, 255, 255, 0.75);
