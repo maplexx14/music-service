@@ -61,7 +61,8 @@ const QueueDiscs = memo(function QueueDiscs({ mobile = false, snapshot = null, h
   const discs = cdQueueRecords(state, mobile)
   const select = (direction) => {
     const player = usePlayerStore.getState()
-    if (direction > 0) player.advanceBy(direction, 'cd_queue')
+    if (direction === 1) skipForward(player.nextTrack, 'cd_queue')
+    else if (direction > 1) player.advanceBy(direction, 'cd_queue')
     else if (direction < 0) for (let count = 0; count < -direction; count++) player.previousTrack()
   }
   const position = (direction) => ({ '--queue-arc-x': direction, '--queue-arc-y': 0 })
@@ -1057,7 +1058,7 @@ function DesktopCdPlayer({ onPlay, onStartFlow = onPlay, busy = false, intentHan
       }
     }
     else if (action === 'previous' && player.currentTrack && queueStep(player, -1)) player.previousTrack()
-    else if (action === 'next' && player.currentTrack && queueStep(player, 1)) player.nextTrack('cd_deck')
+    else if (action === 'next' && player.currentTrack && queueStep(player, 1)) skipForward(player.nextTrack, 'cd_deck')
     else if (action === 'shuffle') player.toggleShuffle()
     else if (action === 'repeat') player.toggleRepeatOne()
   }

@@ -12,6 +12,246 @@ const USERS_PAGE_SIZE = 50
 const NOW_PLAYING_POLL_MS = 15000
 const OPEN_PANELS_KEY = 'admin-open-panels'
 const DEFAULT_OPEN_PANELS = ['users']
+const MODEL_METRIC_PERIODS = [
+  [1, '24 ч'],
+  [7, '7 дн'],
+  [30, '30 дн'],
+]
+
+function formatPct(value) {
+  if (value == null || Number.isNaN(Number(value))) return '—'
+  return `${(Number(value) * 100).toFixed(1)}%`
+}
+
+function formatNum(value, digits = 3) {
+  if (value == null || Number.isNaN(Number(value))) return '—'
+  return Number(value).toFixed(digits)
+}
+
+function ModelStatusCard({ title, role, info }) {
+  if (!info) {
+    return (
+      <div className="admin-model-card">
+        <div className="admin-model-card-head">
+          <strong>{title}</strong>
+          <span className="admin-user-ab-badge is-control">не загружена</span>
+        </div>
+        <div className="admin-model-card-meta">{role}</div>
+      </div>
+    )
+  }
+  const m = info.metrics || {}
+  const gate = info.offline_gate_passed
+  return (
+    <div className="admin-model-card">
+      <div className="admin-model-card-head">
+        <strong>{title}</strong>
+        <span className={`admin-user-ab-badge ${gate === true ? 'is-good' : gate === false ? 'is-warn' : 'is-thunder'}`}>
+          {gate === true ? 'GATE PASS' : gate === false ? 'GATE FAIL' : info.ready ? 'ACTIVE' : 'OFF'}
+        </span>
+      </div>
+      <div className="admin-model-card-version">{info.version}</div>
+      <div className="admin-model-card-meta">
+        {role} · β={info.beta} · γ={info.gamma} · {info.unwhitened_audio ? 'un-whitened' : 'whitened'}
+        {info.with_genres ? ' · +жанры' : ''}
+      </div>
+      {info.n_train != null && (
+        <div className="admin-model-card-meta">
+          train {info.n_train}{info.n_test != null ? ` · test ${info.n_test}` : ''}
+          {info.hazard_logloss != null ? ` · logloss ${formatNum(info.hazard_logloss, 4)}` : ''}
+        </div>
+      )}
+      {Object.keys(m).length > 0 && (
+        <div className="admin-model-offline-grid">
+          <div><span>non-founder GAUC</span><strong>{formatNum(m.non_founder_gauc)}</strong></div>
+          <div><span>founder GAUC</span><strong>{formatNum(m.founder_gauc)}</strong></div>
+          <div><span>NDCG@5</span><strong>{formatNum(m.ndcg_at_5)}</strong></div>
+          <div><span>novel GAUC</span><strong>{formatNum(m.novel_gauc)}</strong></div>
+          <div><span>hazard@5</span><strong>{formatNum(m.hazard_at_5)}</strong></div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ModelMetrics({ refreshSignal, onSummary }) {
+  const [days, setDays] = useState(7)
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(true)
+
+  const load = async (period = days) => {
+    setLoading(true)
+    try {
+      const response = await api.get('/recommendations/admin/model-metrics', {
+        params: { days: period },
+        skipErrorToast: true,
+        dedupe: false,
+      })
+      setData(response.data)
+      onSummary?.(response.data)
+    } catch (error) {
+      console.error('Error loading model metrics:', error)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    load(days)
+  }, [days, refreshSignal])
+
+  const audio = data?.models?.audio_knn
+  const cfg = data?.config || {}
+
+  return (
+    <div className="admin-models">
+      <div className="admin-models-toolbar">
+        <div className="admin-models-periods" role="group" aria-label="Период метрик">
+          {MODEL_METRIC_PERIODS.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={`admin-period-btn${days === value ? ' is-active' : ''}`}
+              onClick={() => setDays(value)}
+              disabled={loading && days === value}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {data && (
+          <div className="admin-models-config">
+            <span>REC_V2: <strong>{cfg.rec_v2_mode || '—'}</strong></span>
+            <span>жанры: <strong>{cfg.bolt_genre_mode || '—'}</strong></span>
+            <span>показов: <strong>{data.total_visible}</strong> ({data.total_users} юз.)</span>
+          </div>
+        )}
+      </div>
+
+      {loading && !data ? (
+        <Spinner />
+      ) : !data ? (
+        <div className="admin-empty">Не удалось загрузить метрики моделей</div>
+      ) : (
+        <>
+          <div className="admin-model-cards">
+            <ModelStatusCard
+              title="Базовая DER v2"
+              role="все остальные"
+              info={data.models?.base}
+            />
+            <ModelStatusCard
+              title="Жанровая DER v2"
+              role={cfg.bolt_genre_active_id ? 'активно для founder' : 'shadow'}
+              info={data.models?.shadow}
+            />
+            <div className="admin-model-card">
+              <div className="admin-model-card-head">
+                <strong>AudioKNN (CLAP)</strong>
+                <span className={`admin-user-ab-badge ${audio?.ready ? 'is-good' : 'is-control'}`}>
+                  {audio?.ready ? 'READY' : 'OFF'}
+                </span>
+              </div>
+              <div className="admin-model-card-version">
+                {audio ? `${audio.vectors_count} × ${audio.dim}d` : 'не загружен'}
+              </div>
+              <div className="admin-model-card-meta">
+                {audio?.unwhitened ? 'un-whitened' : 'whitened'}
+                {audio?.dual_space ? ' · dual-space (legacy + v2)' : ''}
+              </div>
+              {audio && (
+                <div className="admin-model-card-meta">
+                  центры: pos {formatNum(audio.pos_center, 2)} / neg {formatNum(audio.neg_center, 2)}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="admin-models-section-title">Онлайн-исходы «Моей волны» (видимые показы)</div>
+          {data.online?.length ? (
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Модель / бакет</th>
+                    <th>Юз.</th>
+                    <th>Показы</th>
+                    <th>Good</th>
+                    <th>Skip</th>
+                    <th>Fast</th>
+                    <th>Like</th>
+                    <th>Dislike</th>
+                    <th>Novel</th>
+                    <th>Audio</th>
+                    <th>Hazard</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.online.map((row) => (
+                    <tr key={`${row.model}:${row.bucket}:${row.mode}`}>
+                      <td>
+                        <div className="admin-table-model">{row.model}</div>
+                        <div className="admin-table-sub">{row.bucket} ({row.mode})</div>
+                      </td>
+                      <td>{row.users}</td>
+                      <td>{row.visible}</td>
+                      <td className="is-good-text">{formatPct(row.good_rate)}</td>
+                      <td>{formatPct(row.skip_rate)}</td>
+                      <td>{formatPct(row.fast_skip_rate)}</td>
+                      <td>{formatPct(row.like_rate)}</td>
+                      <td>{formatPct(row.dislike_rate)}</td>
+                      <td>{formatPct(row.novel_share)}</td>
+                      <td>{formatPct(row.audio_hit_share)}</td>
+                      <td>{formatNum(row.mean_hazard, 3)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="admin-empty">За выбранный период видимых показов потока нет</div>
+          )}
+
+          {data.origins?.length > 0 && (
+            <>
+              <div className="admin-models-section-title">По источникам кандидатов</div>
+              <div className="admin-table-wrap">
+                <table className="admin-table">
+                  <thead>
+                    <tr>
+                      <th>Источник</th>
+                      <th>Юз.</th>
+                      <th>Показы</th>
+                      <th>Good</th>
+                      <th>Skip</th>
+                      <th>Fast</th>
+                      <th>Like</th>
+                      <th>Dislike</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.origins.map((row) => (
+                      <tr key={row.origin}>
+                        <td><span className="admin-table-model">{row.origin}</span></td>
+                        <td>{row.users}</td>
+                        <td>{row.visible}</td>
+                        <td className="is-good-text">{formatPct(row.good_rate)}</td>
+                        <td>{formatPct(row.skip_rate)}</td>
+                        <td>{formatPct(row.fast_skip_rate)}</td>
+                        <td>{formatPct(row.like_rate)}</td>
+                        <td>{formatPct(row.dislike_rate)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 
 function readOpenPanels() {
   try {
@@ -87,6 +327,7 @@ function decodePathPart(part) {
 function playContextLabel(context) {
   if (!context) return null
   const { kind, path = '', title } = context
+  if (kind === 'track_flow') return title ? `в потоке по треку «${title}»` : 'в потоке по треку'
   if (kind === 'flow') return 'в волне'
   if (path === '/liked' || context.liked) return 'из «Понравившихся»'
   if (path.startsWith('/playlists/')) return title ? `из плейлиста «${title}»` : 'из плейлиста'
@@ -551,6 +792,8 @@ function Admin() {
   const [unreadMessages, setUnreadMessages] = useState(0)
   const [pendingCensor, setPendingCensor] = useState(0)
   const [ratingSummary, setRatingSummary] = useState(null)
+  const [modelSummary, setModelSummary] = useState(null)
+  const [modelsRefresh, setModelsRefresh] = useState(0)
 
   const togglePanel = (id) => {
     setOpenPanels((prev) => {
@@ -722,6 +965,7 @@ function Admin() {
         <button type="button" className="admin-refresh" onClick={() => {
           fetchAdminData()
           fetchNowPlaying()
+          setModelsRefresh((value) => value + 1)
           if (tracksRequested.current) fetchTracks()
         }}>
           Обновить
@@ -777,6 +1021,16 @@ function Admin() {
             {loadingMore ? 'Загрузка...' : `Показать ещё (${usersTotal - users.length})`}
           </button>
         )}
+      </AdminPanel>
+
+      <AdminPanel
+        title="Метрики моделей"
+        subtitle="Офлайн-качество, статус весов и онлайн-исходы потока"
+        badge={modelSummary?.total_visible != null ? `${modelSummary.total_visible}` : null}
+        open={openPanels.includes('models')}
+        onToggle={() => togglePanel('models')}
+      >
+        <ModelMetrics refreshSignal={modelsRefresh} onSummary={setModelSummary} />
       </AdminPanel>
 
       <AdminPanel

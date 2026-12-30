@@ -50,7 +50,7 @@ function loadCoverImage(src) {
 // выбирает отдельные пиксели, и тон фона зависел от случайных мазков.
 // Canvas один на модуль: разбор идёт на каждой смене трека, и заводить под
 // него новый элемент с буфером каждый раз незачем.
-const SOURCE_MAX = 128
+const SOURCE_MAX = 48
 let sampleCanvas = null
 
 function samplePixels(img) {

@@ -16,7 +16,7 @@ function environment({ mobile = false, rotated = false, reduced = false } = {}) 
     softwareRendering: false, powerSave: false, reduced: { matches: reduced },
     view: { theta: rotated ? 0.3 : 0, phi: Math.PI / 2 },
     initialView: { theta: 0, phi: Math.PI / 2 }, viewMotion: null,
-    viewAlignmentWaiters: waiters, canRender: () => true,
+    viewAlignmentWaiters: waiters, canRender: () => true, isViewAligned: () => !rotated,
     stopReaction() {}, restoreCarousel() {}, softwareFrames: { stop() {} },
     playbackMotion: { reset: (...args) => resets.push(args), whenAligned: () => aligned },
     resetView() { context.viewMotion = {} }, snapView() {}, updateDiscOverlay() {},

@@ -728,6 +728,8 @@ def _serve_growing(video_id: str, part: str, total: int, request: Request) -> Re
     if start > end:
         has_range = False
         start, end = 0, total - 1
+    if has_range:
+        end = storage.playback_range_end(request, "audio/mpeg", start, end, total)
     dest = part.rsplit(".", 2)[0]  # {dest}.{pid}-{uuid}.part
     try:
         # Открываем сразу: дескриптор переживает os.replace в готовый файл.

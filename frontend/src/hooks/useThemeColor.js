@@ -40,6 +40,9 @@ function tint(r, g, b) {
   return `rgb(${c(r)}, ${c(g)}, ${c(b)})`
 }
 
+let themeSampleCanvas = null
+let themeSampleCtx = null
+
 async function extractDominantColor(src) {
   return new Promise((resolve) => {
     const img = new Image()
@@ -47,14 +50,16 @@ async function extractDominantColor(src) {
     img.decoding = 'async'
     img.onload = () => {
       try {
-        const canvas = document.createElement('canvas')
-        canvas.width = 1
-        canvas.height = 1
-        const ctx = canvas.getContext('2d', { willReadFrequently: true })
-        if (!ctx) return resolve(null)
-        ctx.imageSmoothingEnabled = true
-        ctx.drawImage(img, 0, 0, 1, 1)
-        const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+        if (!themeSampleCanvas) {
+          themeSampleCanvas = document.createElement('canvas')
+          themeSampleCanvas.width = 1
+          themeSampleCanvas.height = 1
+          themeSampleCtx = themeSampleCanvas.getContext('2d', { willReadFrequently: true })
+        }
+        if (!themeSampleCtx) return resolve(null)
+        themeSampleCtx.imageSmoothingEnabled = true
+        themeSampleCtx.drawImage(img, 0, 0, 1, 1)
+        const [r, g, b] = themeSampleCtx.getImageData(0, 0, 1, 1).data
         resolve(tint(r, g, b))
       } catch {
         // tainted canvas / пустые данные — молча остаёмся на дефолте

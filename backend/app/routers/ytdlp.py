@@ -2267,6 +2267,8 @@ async def _serve_file(
         # отвечать ошибкой. Раньше здесь был отрицательный Content-Length.
         has_range = False
         start, end = 0, size - 1
+    if has_range:
+        end = await storage.cached_playback_range_end(request, media_type, start, end, size, path, etag)
 
     async def gen():
         async with aiofiles.open(path, "rb") as fh:
