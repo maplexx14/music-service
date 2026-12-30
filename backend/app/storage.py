@@ -28,6 +28,7 @@ import tempfile
 import time
 from collections import OrderedDict
 from datetime import timedelta
+from functools import lru_cache
 from typing import AsyncIterator, Iterator, Optional
 from urllib.parse import urlsplit
 
@@ -851,6 +852,78 @@ def if_range_allows_206(request: Request, etag: str) -> bool:
     if header is None:
         return True
     return bool(etag) and header.strip() == etag
+
+
+# На Windows перед playing Edge читает около минуты MP3 плюс ID3 (до
+# 3 МиБ), Chrome с крупным ID3 — до 1 МиБ. На одном длинном ответе после
+# первых 256 КиБ nginx ограничивает поток до 160 КиБ/с. Увеличение разовой
+# порции до 3 МиБ блокирует соседние HTTP/2-запросы. Вместо этого даём
+# браузеру запрашивать продолжение по мере чтения, сохраняя размер и ETag.
+_MP3_START_CHUNK = 256 * 1024
+
+
+def playback_range_end(request: Request, media_type: str, start: int, end: int, size: int) -> int:
+    """Конец стартовой порции 206 для локально доступного внешнего MP3."""
+    if end != size - 1 or start % _MP3_START_CHUNK or start >= 3 * 1024 * 1024:
+        return end
+    headers = request.headers
+    if headers.get("sec-fetch-dest") != "audio" or headers.get("save-data", "").lower() == "on":
+        return end
+    if (media_type or "").split(";", 1)[0].lower() not in ("audio/mpeg", "audio/mp3"):
+        return end
+    if not request.scope["path"].startswith(("/api/ytdlp/stream/", "/api/soundcloud/stream/")):
+        return end
+    agent = headers.get("user-agent", "")
+    if "Windows NT" not in agent or "Chrome/" not in agent:
+        return end
+    if "Edg/" not in agent and start >= 1024 * 1024:
+        return end
+
+    # Chromium чередует открытые Range с запросами до конца по If-Range.
+    # Не дробим явно выбранные интервалы, суффиксы и одиночные пробы.
+    raw = headers.get("range", "").strip()
+    if raw != f"bytes={start}-" and not (
+        start and headers.get("if-range") and raw == f"bytes={start}-{end}"
+    ):
+        return end
+    return min(end, start + _MP3_START_CHUNK - 1)
+
+
+@lru_cache(maxsize=1024)
+def _mp3_layout(path: str, etag: str) -> Optional[tuple[int, int]]:
+    """Смещение первого кадра и постоянный битрейт. ETag обновляет ключ при замене файла."""
+    from mutagen.mp3 import BitrateMode, MPEGInfo
+
+    try:
+        with open(path, "rb") as stream:
+            info = MPEGInfo(stream)
+        return info.frame_offset, info.bitrate if info.bitrate_mode == BitrateMode.CBR else 0
+    except Exception:  # Битый заголовок или вытесненный файл не должны срывать стрим.
+        return None
+
+
+async def cached_playback_range_end(
+    request: Request, media_type: str, start: int, end: int, size: int, path: str, etag: str
+) -> int:
+    """Сокращаем число запросов, если заголовок готового MP3 уже доступен."""
+    portion = playback_range_end(request, media_type, start, end, size)
+    if portion == end:
+        return end
+    layout = await asyncio.to_thread(_mp3_layout, path, etag)
+    if not layout:
+        return portion
+
+    offset, bitrate = layout
+    if "Edg/" not in request.headers["user-agent"]:
+        # При небольшом ID3 Chrome начинает играть с обычного длинного ответа.
+        return end if offset < _MP3_START_CHUNK // 2 else portion
+    if bitrate:
+        # Первые 256 КиБ длинного ответа тоже приходят без ограничения.
+        # Оставляем запас на границы кадров и округление битрейта.
+        needed = offset + bitrate * 60 // 8 + 64 * 1024
+        if start + _MP3_START_CHUNK >= needed:
+            return end
+    return portion
 
 
 def parse_range_header(range_header: str, file_size: int) -> Optional[tuple[int, int]]:
@@ -1692,6 +1765,12 @@ async def _disk_cached_response(
                 headers={**common_headers, "Content-Range": f"bytes */{size}"},
             )
         start, end = parsed
+        if source.download is None and source.foreign is None:
+            end = await cached_playback_range_end(
+                request, content_type, start, end, size, source.final, etag
+            )
+        else:
+            end = playback_range_end(request, content_type, start, end, size)
     else:
         start, end = 0, size - 1
 

@@ -50,6 +50,8 @@ STREAM_POLL_INTERVAL = 0.4
 # свободным слотом начинает отдавать за секунды, дольше — очередь, и пусть
 # стрим работает по idle-timeout.
 STREAM_START_TIMEOUT = 8.0
+# Для подмены есть запасной источник. Бюджет до первого байта включает очередь.
+STREAM_FALLBACK_START_TIMEOUT = 2.5
 # Фоновое ожидание завершения трансфера для архивации в MinIO (см.
 # _adopt_when_done): закачка живёт в slskd, а не в стриме, и может тянуться
 # дольше прослушивания.
@@ -654,6 +656,8 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
     ext = os.path.splitext(_basename(filename))[1].lower()
     media_type = MEDIA_TYPES.get(ext, "application/octet-stream")
 
+    fallback_vid = vid if re.fullmatch(r"[A-Za-z0-9_-]{5,20}", vid or "") else None
+
     # Архивная копия в MinIO (её кладёт _adopt_when_done после первой
     # закачки) быстрее пира и не зависит от того, ушёл ли раздающий в
     # оффлайн. Ключ — исходный идентификатор трека: ytmusic/{vid} для
@@ -662,11 +666,7 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
         try:
             from app.routers.ytdlp import archived_music_path
 
-            archive_key = (
-                f"ytmusic/{vid}"
-                if re.fullmatch(r"[A-Za-z0-9_-]{5,20}", vid or "")
-                else f"soulseek/{token}"
-            )
+            archive_key = f"ytmusic/{fallback_vid}" if fallback_vid else f"soulseek/{token}"
             archived = await archived_music_path(archive_key)
             if archived:
                 return await storage.minio_range_response_async(
@@ -680,8 +680,8 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
         """Уносит файл в MinIO, когда (и если) трансфер завершится."""
         if not storage.is_minio_backend() or filename in _adopt_inflight:
             return
-        if re.fullmatch(r"[A-Za-z0-9_-]{5,20}", vid or ""):
-            source, external_id = "ytmusic", vid
+        if fallback_vid:
+            source, external_id = "ytmusic", fallback_vid
         else:
             source, external_id = "soulseek", token
         _adopt_inflight.add(filename)
@@ -708,40 +708,37 @@ async def stream_soulseek(token: str, request: Request, vid: str = Query(default
     # он живёт на модуль и переиспользует соединения между стримами.
     client = _slskd_client
 
-    # slskd недоступен (предохранитель, см. _slskd_unreachable) — не тратим
-    # STREAM_START_TIMEOUT на поллинг мёртвого хоста, сразу отыгрываем
-    # фолбэк тем же кодом, что и отказ пира.
-    if not _slskd_available():
-        if re.fullmatch(r"[A-Za-z0-9_-]{5,20}", vid or ""):
+    def _start_failure(detail: str):
+        if fallback_vid:
             return RedirectResponse(
-                f"/api/ytdlp/stream/{vid}?slskfallback=1", status_code=307
+                f"/api/ytdlp/stream/{fallback_vid}?slskfallback=1", status_code=307
             )
-        raise HTTPException(status_code=502, detail="slskd недоступен")
+        raise HTTPException(status_code=502, detail=detail)
 
-    await _enqueue_download(client, username, filename, size)
+    if not _slskd_available():
+        return _start_failure("slskd недоступен")
 
-    # Ждём первых байт ДО ответа клиенту. Пока StreamingResponse не начат,
-    # отказ пира можно честно отыграть фолбэком: этот эндпоинт вызывается 307
-    # из /api/ytdlp/stream/{video_id} (см. vid), и по таймауту очереди мы
-    # возвращаем браузер туда же — с slskfallback=1 стрим уйдёт на SoundCloud.
-    # После старта стрима это уже невозможно: пустой 200 выглядит для плеера
-    # как «трек кончился», а не «истник отказал».
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + STREAM_START_TIMEOUT
-    while True:
-        path = await _find_local_path_async(filename)
-        if path and os.path.exists(path) and os.path.getsize(path) > 0:
-            break
-        finished = await _transfer_finished(client, username, filename)
-        if finished is False:
-            if re.fullmatch(r"[A-Za-z0-9_-]{5,20}", vid or ""):
-                return RedirectResponse(
-                    f"/api/ytdlp/stream/{vid}?slskfallback=1", status_code=307
-                )
-            raise HTTPException(status_code=502, detail="Пир не отдал файл")
-        if loop.time() >= deadline:
-            break  # очередь пира длинная — стримуем как получится, дальше idle-timeout
-        await asyncio.sleep(STREAM_POLL_INTERVAL)
+    # Отказ до заголовков ещё можно обработать. Пустой 200 уже привязал бы
+    # браузер к этому источнику на весь STREAM_IDLE_TIMEOUT. Ограничиваем и
+    # постановку в очередь, и опрос состояния (у самого клиента таймаут 15 с).
+    budget = STREAM_FALLBACK_START_TIMEOUT if fallback_vid else STREAM_START_TIMEOUT
+    try:
+        async with asyncio.timeout(budget):
+            await _enqueue_download(client, username, filename, size)
+            while True:
+                path = await _find_local_path_async(filename)
+                if path and os.path.exists(path) and os.path.getsize(path) > 0:
+                    break
+                if not _slskd_available():
+                    return _start_failure("slskd недоступен")
+                if await _transfer_finished(client, username, filename) is False:
+                    return _start_failure("Пир не отдал файл")
+                await asyncio.sleep(STREAM_POLL_INTERVAL)
+    except TimeoutError:
+        if fallback_vid:
+            return _start_failure("Источник не начал отдавать файл")
+        # Для явно выбранного файла нет запасного источника. Сохраняем
+        # прежнюю возможность дождаться очереди по STREAM_IDLE_TIMEOUT.
 
     # Архивация: пир уйдёт в оффлайн, а трек должен остаться. Трансфер живёт
     # в slskd независимо от нашего стрима, поэтому ждём его завершения

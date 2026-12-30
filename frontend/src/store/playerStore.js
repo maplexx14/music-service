@@ -15,19 +15,16 @@ function shuffleArray(arr) {
   return result
 }
 
-// Ключ прогрева резолва трека — зеркалит логику prefetchTracks. Нужен, чтобы
-// понять, завершился ли резолв трека (см. isTrackResolved).
-// Возвращает null для локальных/несписочных треков: им резолв не нужен, они
-// «готовы» всегда.
-function prefetchKeyFor(track) {
+// Для треков, которым не нужен прогрев на сервере, возвращаем null.
+function prefetchTarget(track) {
   if (!track) return null
   if (track.source === 'ytmusic') {
     const externalId = track.external_id ?? String(track.id).split(':').slice(1).join(':')
-    return externalId ? `yt:${externalId}` : null
+    return externalId ? { key: `yt:${externalId}`, path: `/ytdlp/prefetch/${externalId}` } : null
   }
   if (track.source === 'soundcloud') {
-    const token = (track.stream_url || '').split('/soundcloud/stream/')[1]
-    return token ? `sc:${token}` : null
+    const token = (track.stream_url || '').split('/soundcloud/stream/')[1]?.split(/[?#]/)[0]
+    return token ? { key: `sc:${token}`, path: `/soundcloud/prefetch/${token}` } : null
   }
   return null
 }
@@ -45,10 +42,12 @@ function trackLikeKey(track) {
 }
 
 // Готов ли трек к мгновенному старту: его резолв на бэке уже завершён, либо
-// резолв ему не нужен вовсе (локальный трек — prefetchKeyFor даёт null).
+// резолв ему не нужен вовсе (локальный трек).
 function isTrackResolved(track) {
-  const key = prefetchKeyFor(track)
-  return !key || resolvedPrefetchKeys.has(key)
+  const target = prefetchTarget(track)
+  if (!target) return true
+  const entry = requestedPrefetchIds.get(target.key)
+  return Boolean(entry?.ready && entry.expiresAt > Date.now())
 }
 
 // Кэш страницы «Понравившиеся» (services/pageCache) следует за лайками,
@@ -78,25 +77,31 @@ function syncLikedPageCache(trackId, liked, track = null) {
   })
 }
 
-// Трек-левел дедуп прогрева резолва (см. prefetchTracks) — переживает
-// ре-рендеры компонентов, но не персистится между перезагрузками страницы
-// (это нормально: кэш на бэке в Redis всё равно тёплый). Ключ → момент
-// запроса: повтор через PREFETCH_REPEAT_MS снова идёт на бэк — прогрев кладёт
-// архивный трек в дисковый кэш, а тот за часы прослушивания вытесняет давно
-// прогретое.
+// Дедуп на время жизни прогрева. Только подтверждение /ready разрешает
+// выбрать трек для быстрого старта. Короткий таймаут для отказов очереди
+// даёт повторить прогрев позднее, без шторма POST на каждом движении мыши.
 const requestedPrefetchIds = new Map()
 const PREFETCH_REPEAT_MS = 20 * 60 * 1000
+const PREFETCH_RETRY_MS = 30_000
 
-function claimPrefetch(key) {
-  const at = requestedPrefetchIds.get(key)
-  if (at && Date.now() - at < PREFETCH_REPEAT_MS) return false
-  requestedPrefetchIds.set(key, Date.now())
-  return true
+function requestPrefetch(key, path) {
+  const now = Date.now()
+  const existing = requestedPrefetchIds.get(key)
+  if (existing?.expiresAt > now) return existing
+  for (const [id, entry] of requestedPrefetchIds) {
+    if (entry.expiresAt <= now) requestedPrefetchIds.delete(id)
+  }
+  const entry = { expiresAt: now + PREFETCH_REPEAT_MS, ready: false }
+  requestedPrefetchIds.set(key, entry)
+  entry.queued = api.post(path)
+    .then(({ data }) => data?.status !== 'dropped')
+    .catch(() => false)
+    .then((accepted) => {
+      if (!accepted) entry.expiresAt = Date.now() + PREFETCH_RETRY_MS
+      return accepted
+    })
+  return entry
 }
-
-// Ключи треков, для которых прогрев резолва на бэке УЖЕ ЗАВЕРШИЛСЯ (POST
-// вернулся). Set держим на уровне модуля, чтобы переживал ре-рендеры.
-const resolvedPrefetchKeys = new Set()
 
 // Предзагрузка потока рекомендаций (см. preloadFlow/startFlow):
 // дедуп летящего запроса + TTL свежести предзагруженного списка.
@@ -754,82 +759,52 @@ const usePlayerStore = create((set, get) => ({
     return step ? state.queue[step.index] : null
   },
 
-  // Заранее прогревает резолв на бэке для первых `count` треков списка (не
-  // дожидаясь ответа) — чтобы к моменту, когда <audio> реально попросит
-  // поток, yt-dlp/Redis-кэш уже был тёплым. Бэк дедуплицирует параллельные
-  // резолвы одного video_id (см. _inflight_resolves в ytdlp.py), так что
-  // прогрев текущего трека не конкурирует с его же реальным стримом за
-  // отдельный yt-dlp вызов. requestedPrefetchIds — трек-левел дедуп на
-  // фронте, чтобы одно и то же не гонялось повторно при ре-рендерах.
-  //
-  // ВАЖНО: POST /prefetch — fire-and-forget (ставит фоновую задачу и сразу
-  // отвечает "queued", см. schedule_prefetch на бэке). Поэтому «POST вернулся»
-  // НЕ значит «трек готов». Готовность узнаём отдельным поллингом
-  // GET /prefetch/{id}/ready — только он даёт настоящий сигнал готовности
-  // (см. _pollPrefetchReady / isTrackResolved).
-  prefetchTracks: (tracks, count = 1) => {
+  // POST достаточно для обычной очереди, наведения и поиска. Ответ /ready
+  // нужен только при выборе первого трека ещё не показанного потока.
+  prefetchTracks: (tracks, count = 1, { checkReady = false } = {}) => {
     if (isOffline()) return
     const list = (tracks || []).filter(Boolean).slice(0, count)
     for (const track of list) {
-      if (track.source === 'ytmusic') {
-        const externalId = track.external_id ?? String(track.id).split(':').slice(1).join(':')
-        if (!externalId) continue
-        const key = `yt:${externalId}`
-        if (!claimPrefetch(key)) continue
-        api.post(`/ytdlp/prefetch/${externalId}`)
-          .then(() => get()._pollPrefetchReady(key, `/ytdlp/prefetch/${externalId}/ready`))
-          .catch(() => requestedPrefetchIds.delete(key))
-      } else if (track.source === 'soundcloud') {
-        // Токен резолва зашит в stream_url (.../soundcloud/stream/{token}).
-        const token = (track.stream_url || '').split('/soundcloud/stream/')[1]
-        if (!token) continue
-        const key = `sc:${token}`
-        if (!claimPrefetch(key)) continue
-        api.post(`/soundcloud/prefetch/${token}`)
-          .then(() => get()._pollPrefetchReady(key, `/soundcloud/prefetch/${token}/ready`))
-          .catch(() => requestedPrefetchIds.delete(key))
+      const target = prefetchTarget(track)
+      if (!target) continue
+      const { key, path } = target
+      const entry = requestPrefetch(key, path)
+      if (checkReady && !entry.ready && entry.pollingFor !== get().flowPreload) {
+        get()._pollPrefetchReady(key, `${path}/ready`, entry)
       }
     }
   },
 
-  // Поллит GET /prefetch/{id}/ready, пока бэк не подтвердит, что резолв трека
-  // реально готов (URL в Redis или кэш-файл на диске) — тогда помечает ключ
-  // готовым. Лёгкий запрос (без запуска работы на бэке), интервал ~600 мс,
-  // кап попыток, чтобы зависший резолв не поллился вечно. При исчерпании
-  // попыток ключ всё равно помечаем готовым.
-  _pollPrefetchReady: (key, readyUrl) => {
-    if (!key || resolvedPrefetchKeys.has(key)) return
-    const POLL_INTERVAL_MS = 600
-    const MAX_ATTEMPTS = 40 // ~24 c потолок
-    let attempts = 0
-    const tick = () => {
-      if (resolvedPrefetchKeys.has(key)) return
-      attempts += 1
-      api
-        .get(readyUrl, { skipErrorToast: true })
-        .then(({ data }) => {
-          if (data?.ready) {
-            get()._markPrefetchResolved(key)
-          } else if (attempts < MAX_ATTEMPTS) {
-            setTimeout(tick, POLL_INTERVAL_MS)
-          } else {
-            get()._markPrefetchResolved(key) // не запираем навсегда
-          }
-        })
-        .catch(() => {
-          if (attempts < MAX_ATTEMPTS) setTimeout(tick, POLL_INTERVAL_MS)
-          else get()._markPrefetchResolved(key)
-        })
+  // Останавливаем проверку, как только порядок зафиксирован или поток сменился.
+  // Таймаут и сетевые ошибки не означают, что у сервера уже есть данные.
+  _pollPrefetchReady: async (key, readyUrl, entry) => {
+    const batch = get().flowPreload
+    entry.pollingFor = batch
+    const needed = () => batch && get().flowPreload === batch && !get().flowPreview &&
+      !isOffline() && requestedPrefetchIds.get(key) === entry && entry.expiresAt > Date.now()
+    try {
+      if (!(await entry.queued)) return
+      const maxAttempts = 40
+      for (let attempt = 1; attempt <= maxAttempts && needed(); attempt++) {
+        const response = await api.get(readyUrl, { skipErrorToast: true }).catch(() => null)
+        if (!needed()) return
+        if (response?.data?.ready === true) {
+          get()._markPrefetchResolved(key)
+          return
+        }
+        if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, 600))
+      }
+      if (needed()) entry.expiresAt = Date.now() + PREFETCH_RETRY_MS
+    } finally {
+      if (entry.pollingFor === batch) entry.pollingFor = null
     }
-    tick()
   },
 
-  // Прогрев резолва трека реально завершён (ready=True с бэка) — помечаем ключ
-  // готовым. Local/несписочные треки резолва не требуют — их prefetchKeyFor
-  // даёт null, и isTrackResolved считает их готовыми и без этой записи.
   _markPrefetchResolved: (key) => {
     if (!key) return
-    resolvedPrefetchKeys.add(key)
+    const entry = requestedPrefetchIds.get(key) || { expiresAt: Date.now() + PREFETCH_REPEAT_MS }
+    entry.ready = true
+    requestedPrefetchIds.set(key, entry)
   },
 
   // Заранее прогревает резолв следующих в очереди треков на бэке, чтобы
@@ -940,7 +915,7 @@ const usePlayerStore = create((set, get) => ({
         if (generation === flowPreloadGeneration && data && data.length > 0) {
           set({ flowPreload: { tracks: data, ts: Date.now() } })
           // Греем резолв первых двух треков заранее — к клику Redis уже тёплый.
-          get().prefetchTracks(data.slice(0, 2), 2)
+          get().prefetchTracks(data.slice(0, 2), 2, { checkReady: true })
         }
       })
       .catch(() => {})

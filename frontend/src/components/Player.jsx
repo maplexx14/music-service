@@ -1067,6 +1067,15 @@ function PlayerInner() {
     const noteProgress = () => {
       lastProgressAt = Date.now()
     }
+    // Запас в 30 с часто набирается между двумя секундными тиками.
+    // Реагируем сразу, сохраняя прежний порог и приоритет играющего трека.
+    const handleBufferProgress = () => {
+      noteProgress()
+      if (!isLive() || document.hidden || audio.paused || audio.seeking || audio.error ||
+          audio.readyState < audio.HAVE_FUTURE_DATA || engine.getIdle()?.src) return
+      if (usePlayerStore.getState().currentTrack?.id !== currentTrack?.id) return
+      if (engine.bufferedAhead(audio) >= PRELOAD_MIN_BUFFER_SEC) maybePreloadNext(audio)
+    }
     // Внешнему треку на самом старте нужен более длинный запас: на бэке может
     // идти резолв/сборка HLS, и до первого байта событий progress просто нет.
     // Как только метаданные пришли (readyState ≥ HAVE_METADATA), это уже
@@ -1435,7 +1444,7 @@ function PlayerInner() {
     // progress/loadstart питают детектор зависания (см. isStalledStart):
     // пока браузер докладывает о новых байтах, загрузка живая — рвать её
     // load()'ом нельзя, даже если трек ещё не начал играть.
-    audio.addEventListener('progress', noteProgress)
+    audio.addEventListener('progress', handleBufferProgress)
     audio.addEventListener('loadstart', noteProgress)
     audio.addEventListener('canplay', noteProgress)
     document.addEventListener('visibilitychange', handleVisibility)
@@ -1496,7 +1505,7 @@ function PlayerInner() {
       document.removeEventListener('visibilitychange', logVisibility)
       clearInterval(watchdog)
       audio.removeEventListener('timeupdate', updateTime)
-      audio.removeEventListener('progress', noteProgress)
+      audio.removeEventListener('progress', handleBufferProgress)
       audio.removeEventListener('loadstart', noteProgress)
       audio.removeEventListener('canplay', noteProgress)
       document.removeEventListener('visibilitychange', handleVisibility)
@@ -1786,15 +1795,20 @@ function PlayerInner() {
       return false
     }
 
-    const audio = audioRef.current
-    if (!audio) return false
+    if (!audioRef.current) return false
     pendingAdvanceRef.current = false
-    diag('swap:start', { offset, ...snapshotAudio(audio) })
     dropHandoff()
-    audio.src = url
+    const loading = engine.takeLoading(url)
+    const audio = loading || audioRef.current
+    // Переход на ещё грузящийся элемент тоже ждёт данных. В телеметрии
+    // готовым swap остаётся только старт с HAVE_FUTURE_DATA.
+    diag('swap:start', { offset, reused: Boolean(loading), ...snapshotAudio(audio) })
     loadStartedAtRef.current = performance.now()
     swappedTrackIdRef.current = null
-    audio.load()
+    if (!loading) {
+      audio.src = url
+      audio.load()
+    }
     playWithDiag(audio, `swap:${offset > 0 ? 'next' : 'prev'}`)
     // Мост держал сессию, пока элемент перезагружался с нуля, и отпускаем мы его
     // только теперь — по той же причине, что и выше: любой промежуток без
