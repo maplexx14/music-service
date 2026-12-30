@@ -60,7 +60,7 @@ from typing import List, Optional
 import requests
 from app.identifiers import UUIDString, uuid_or_none
 from app.provider_work import provider_call
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import and_, desc, func, or_, select, tuple_
 from sqlalchemy.orm import Session
@@ -127,6 +127,7 @@ from app.rec_rollout import (
 )
 from app.rec_stats import (
     consume_rescue_anchor,
+    fetch_batch_features_state,
     get_fast_skip_artists,
     has_rescue_anchor,
     record_impression_session,
@@ -816,6 +817,39 @@ def flow_rejected_artist_keys(event_rows, collection_counts=None) -> set:
     }
 
 
+def severely_rejected_artist_keys(event_rows, collection_counts=None, min_bad: int = 5) -> set:
+    """Артисты, которых юзер стабильно отвергает в волне (минимум ``min_bad`` плохих песен)."""
+    by_song: dict[tuple, OutcomeTracker] = {}
+    for event_type, value, artist, title, source in event_rows:
+        if not artist or not title:
+            continue
+        effective_artist, effective_title = effective_artist_title(
+            title, artist, source=source or ""
+        )
+        if len(artist_part_keys(effective_artist)) != 1:
+            continue
+        song = _norm_key(effective_artist, effective_title)
+        if not all(song):
+            continue
+        by_song.setdefault(
+            (artist_key(effective_artist), song), OutcomeTracker()
+        ).add(event_type, value)
+    good: Counter = Counter(collection_counts or {})
+    bad: Counter = Counter()
+    for (key, _song), state in by_song.items():
+        if state.good:
+            good[key] += 1
+        elif state.bad:
+            bad[key] += 1
+    return {
+        key
+        for key, n_bad in bad.items()
+        if key
+        and n_bad >= int(min_bad)
+        and good[key] == 0
+    }
+
+
 def fresh_collection_artist_keys(db: Session, user_id: UUIDString, now=None) -> List[str]:
     """Артисты, чья первая песня в коллекции добавлена за _FRESH_CLUSTER_DAYS.
 
@@ -1163,15 +1197,25 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
     skipped_keys: set = set()
     skipped_video_ids: set = set()
     disliked_artist_keys: set = set()
+    seen_disliked_ids: set = set()
+    seen_disliked_keys: set = set()
+    active_disliked_songs_by_artist: dict[str, set] = {}
+    unbounded_dislike_entries: list[tuple[str, str, tuple, Optional[str]]] = []
     for track, skip_count, last_skipped, disliked in skipped:
         effective_artist, effective_title = effective_track_artist_title(track)
+        norm_k = _norm_key(effective_artist, effective_title)
         skipped_ids.add(track.id)
-        skipped_keys.add(_norm_key(effective_artist, effective_title))
+        skipped_keys.add(norm_k)
         if track.external_id:
             skipped_video_ids.add(track.external_id)
         key = artist_key(effective_artist)
         if disliked:
             disliked_artist_keys.add(key)
+            seen_disliked_ids.add(track.id)
+            if all(norm_k):
+                seen_disliked_keys.add(norm_k)
+            if len(artist_part_keys(effective_artist)) == 1 and key:
+                active_disliked_songs_by_artist.setdefault(key, set()).add(norm_k)
         # Явный дизлайк весомее случайного скипа и не затухает: пользователь
         # сказал «не хочу» осознанно. Вес подобран так, чтобы один дизлайк
         # перебивал один лайк (+3.0) и уводил артиста в banned_artists.
@@ -1302,6 +1346,7 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
         key = _norm_key(disliked_artist, disliked_title)
         if all(key):
             skipped_keys.add(key)
+        unbounded_dislike_entries.append((disliked_artist, disliked_title, key, track_id))
         if external_id:
             # Провайдерский id исключает трек и до материализации: тот же трек
             # приходит из радио/каталога снова именно под ним.
@@ -1353,6 +1398,7 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
             key = _norm_key(disliked_artist, disliked_title)
             if all(key):
                 skipped_keys.add(key)
+            unbounded_dislike_entries.append((disliked_artist, disliked_title, key, None))
 
     # --- Явные предпочтения пользователя (онбординг/настройки) ---
     # Встраиваем ПЕРЕД финализацией профиля как сильный позитивный
@@ -1502,15 +1548,46 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
     # из ~100 скипов мусорной волны перевесили 9 его треков в плейлисте, и
     # артист ушёл в banned_artists — пропал из волны целиком. Скипы по-прежнему
     # снижают вес (ротация) и исключают сами треки.
+    coll_counts = collection_song_counts(collection_rows)
     deep_keys = deep_catalog_artist_keys(collection_rows, preferred=pref_artists)
+    deep_keys_set = set(deep_keys)
+    # Unbounded active dislikes: prevent older dislikes evicted by the 300-row
+    # skipped window from resetting disliked artists back to novel (+discovery bonus).
+    unbounded_penalized_count: Counter = Counter()
+    for d_artist, d_title, norm_k, d_tid in unbounded_dislike_entries:
+        if d_tid is not None and d_tid in seen_disliked_ids:
+            continue
+        if all(norm_k) and norm_k in seen_disliked_keys:
+            continue
+        if len(artist_part_keys(d_artist)) != 1:
+            continue
+        akey = artist_key(d_artist)
+        pkey = primary_artist_key(d_artist)
+        if not akey or not pkey:
+            continue
+        if d_tid is not None:
+            seen_disliked_ids.add(d_tid)
+        if all(norm_k):
+            seen_disliked_keys.add(norm_k)
+        active_disliked_songs_by_artist.setdefault(akey, set()).add(norm_k)
+        if pkey not in deep_keys_set:
+            if unbounded_penalized_count[akey] < 3:
+                artist_weight[akey] = artist_weight.get(akey, 0.0) - _DISLIKE_ARTIST_PENALTY
+                artist_display.setdefault(akey, d_artist)
+                unbounded_penalized_count[akey] += 1
+            if len(active_disliked_songs_by_artist.get(akey, ())) >= 2 and coll_counts.get(pkey, 0) == 0:
+                disliked_artist_keys.add(akey)
     for key in deep_keys:
         if key not in disliked_artist_keys and artist_weight.get(key, 0.0) < _FAVORITE_SKIP_FLOOR:
             artist_weight[key] = _FAVORITE_SKIP_FLOOR
             artist_display.setdefault(key, key)
     # Любимых (deep catalog и выбранных в настройках) защищает пол выше.
     flow_rejected_artists = flow_rejected_artist_keys(
-        flow_outcome_rows, collection_song_counts(collection_rows)
-    ) - set(deep_keys)
+        flow_outcome_rows, coll_counts
+    ) - deep_keys_set
+    severely_rejected_artists = severely_rejected_artist_keys(
+        flow_outcome_rows, coll_counts, min_bad=5
+    ) - deep_keys_set
 
     has_own_signal = any(w > 0 for w in artist_weight.values())
     if not seeds and not curated_artist_keys and not has_own_signal:
@@ -1581,7 +1658,7 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
     banned_artists |= flow_rejected_artists
     hard_banned_artists = {
         a for a, w in artist_weight.items() if w <= -_RELAXED_BAN_WEIGHT
-    } | disliked_artist_keys
+    } | disliked_artist_keys | severely_rejected_artists
     catalog_artist_keys[:] = [a for a in catalog_artist_keys if a not in flow_rejected_artists]
     topartist_keys = [key for key in topartist_keys if key not in flow_rejected_artists]
     top_artists = [artist_display.get(key, key) for key in topartist_keys]
@@ -3255,10 +3332,12 @@ async def _soundcloud_pool(
 ) -> List[ExternalTrackResponse]:
     """SoundCloud-«разведка» по любимому артисту с кэшем в Redis.
 
-    Радио у SoundCloud нет — ближайший аналог «похожего» это поиск по имени
-    артиста. Кэшируем на артиста, чтобы не дёргать yt-dlp на каждую подгрузку.
+    Сначала пробуем нативное радио SoundCloud (``api-v2 /tracks/{id}/related``)
+    от лучшего совпадения артиста — оно отдаёт реально похожие треки и новых
+    исполнителей, а не только дубликаты самого артиста. Если ``related`` пусто,
+    падаем обратно на отфильтрованный поиск по имени артиста.
     """
-    key = f"flow:sc:{artist.lower()}"
+    key = f"flow:sc:rel:{artist_key(artist) or artist.lower()}"
     cached = await get_cache_async(key)
     if cached is not None:
         return _drop_service_unpopular(
@@ -3268,28 +3347,40 @@ async def _soundcloud_pool(
         return []
 
     try:
-        pool = await soundcloud.search_soundcloud(
-            request, artist, limit=_SC_EXPLORE_LIMIT
+        search_pool = await soundcloud.search_soundcloud(
+            request, artist, limit=max(5, _SC_EXPLORE_LIMIT)
         )
     except Exception:  # noqa: BLE001
         logger.warning("flow soundcloud failed for artist %s", artist)
         await set_cache_async(key, [], expire=600)
         return []
 
-    # SoundCloud "поиск по артисту" — это полнотекстовый поиск, а не радио: он
-    # с готовностью матчит запрос по словам в названии/описании чужих треков.
-    # На нетипичных именах (мемные ники, отдельные слова) это даёт кучу
-    # результатов вообще от других авторов, никак не похожих на исходного
-    # артиста. Оставляем только треки, где искомый артист реально фигурирует
-    # в поле artist (в любую сторону — с учётом сокращений/фичеринга).
     query_key = _norm_key(artist, "")[0]
-    if query_key:
-        pool = [
+    matched_artist_pool = (
+        [
             t
-            for t in pool
+            for t in search_pool
             if query_key in _norm_key(effective_track_artist_title(t)[0], "")[0]
             or _norm_key(effective_track_artist_title(t)[0], "")[0] in query_key
         ]
+        if query_key
+        else list(search_pool)
+    )
+
+    pool: List[ExternalTrackResponse] = []
+    seed = matched_artist_pool[0] if matched_artist_pool else (search_pool[0] if search_pool else None)
+    if seed is not None and seed.external_id:
+        try:
+            related = await soundcloud.related_soundcloud_tracks(
+                request, str(seed.external_id), limit=_SC_EXPLORE_LIMIT
+            )
+            if related:
+                pool = related
+        except Exception:  # noqa: BLE001
+            logger.debug("flow soundcloud related failed for seed %s", seed.external_id)
+
+    if not pool:
+        pool = matched_artist_pool
 
     await set_cache_async(key, [t.model_dump() for t in pool], expire=_SC_EXPLORE_TTL)
     return _drop_service_unpopular(pool)
@@ -3631,10 +3722,75 @@ def _genre_enabled(user_id):
 
 
 def _ranking_context(user_id: UUIDString, history: dict) -> str:
-    version = "genre-model1" if _genre_enabled(user_id) else "genres1"
+    version = "genre-model2" if _genre_enabled(user_id) else "genres2"
     return f"flow:{version}:{user_id}:" + "|".join(
         str(value) for value in list(history.get("ids") or [])[-50:]
     )
+
+
+_ACOUSTIC_VEC_KEYS = (
+    "tempo",
+    "loudness",
+    "dynamics",
+    "brightness",
+    "bass",
+    "zero_crossing",
+    "pulse_clarity",
+)
+
+
+def _extract_acoustic_vec(item) -> Optional[list[float]]:
+    raw = item.get("acoustic_features") if isinstance(item, dict) else getattr(item, "acoustic_features", None)
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s or s == "null":
+            return None
+        try:
+            raw = json.loads(s)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(raw, dict):
+        return None
+    vec = raw.get("vector")
+    if not isinstance(vec, dict):
+        return None
+    vals: list[float] = []
+    for k in _ACOUSTIC_VEC_KEYS:
+        v = vec.get(k)
+        if v is None:
+            return None
+        try:
+            vals.append(round(float(v), 4))
+        except (TypeError, ValueError):
+            return None
+    return vals
+
+
+def _flow_canonical_key(item) -> Optional[str]:
+    from app.rec_features import canonical_item_key
+
+    is_dict = isinstance(item, dict)
+    tid = item.get("id") if is_dict else getattr(item, "id", None)
+    src = item.get("source") if is_dict else getattr(item, "source", None)
+    ext = item.get("external_id") if is_dict else getattr(item, "external_id", None)
+    art, tit = _flow_item_artist_title(item)
+    key = canonical_item_key(
+        track_id=str(tid) if tid is not None else None,
+        source=src,
+        external_id=ext,
+        artist=art,
+        title=tit,
+    )
+    return key if key and key != "unknown" else None
+
+
+def _flow_yt_id(item) -> Optional[str]:
+    is_dict = isinstance(item, dict)
+    src = str((item.get("source") if is_dict else getattr(item, "source", None)) or "").lower()
+    ext = item.get("external_id") if is_dict else getattr(item, "external_id", None)
+    if src == "ytmusic" and ext:
+        return str(ext)
+    return None
 
 
 async def _load_flow_history(db: Session, user_id: UUIDString) -> dict:
@@ -4057,6 +4213,9 @@ async def _deliver_portion(
                             str(item.get("id")),
                             _flow_item_artist_title(item)[0],
                             features.get(_flow_item_identity(item)) or {},
+                            item_key=_flow_canonical_key(item),
+                            yt_id=_flow_yt_id(item),
+                            acoustic=_extract_acoustic_vec(item),
                         )
                         for item in mix
                         if item.get("id") is not None
@@ -4300,14 +4459,22 @@ async def _compute_flow(
     base_url = str(request.base_url).rstrip("/")
     excl_ids, client_yt_videos, external_exclude = _parse_exclude(exclude)
 
-    # Сначала сохраняем клиентские YT id как continuation-сиды, затем добавляем
-    # серверную историю к строгим исключениям. История не должна сама бесконечно
-    # раздувать список сетевых сидов.
-    continuation_seeds = client_yt_videos[-_CONTINUATION_SEEDS:]
-    # v2 сбрасывает чрезмерно строгую историю прошлой версии, из-за которой
-    # после нескольких запусков весь небольшой локальный пул оказывался исключён.
     if history is None:
         history = await _load_flow_history(db, user_id)
+    _hist_meta = history.get("meta") if isinstance(history.get("meta"), dict) else {}
+    _live_session_state = flow_session.SessionState(
+        flow_session.parse_session(session),
+        lambda item_id: _hist_meta.get(str(item_id)),
+    )
+    # Prefer YT tracks the listener actually accepted in this session over
+    # unplayed/skipped queue tail entries.
+    if _live_session_state.positive_yt_ids:
+        continuation_seeds = list(_live_session_state.positive_yt_ids[:2])
+    else:
+        neg_set = set(_live_session_state.negative_item_keys)
+        continuation_seeds = [
+            vid for vid in client_yt_videos if f"ytmusic:{vid}" not in neg_set
+        ][-_CONTINUATION_SEEDS:]
     delivered_ids = list(history.get("ids") or [])
     # A finite provider pool can be exhausted by the six-hour delivery window.
     # On the shortage pass retain the newest queue-sized window; actual plays,
@@ -4372,6 +4539,16 @@ async def _compute_flow(
     contextual_profile = await asyncio.to_thread(
         build_context_profile, db, user_id, hour_bucket(hour), now=ranking_now
     )
+    ua_history: dict = {}
+    try:
+        rec_u_profile, _sess_step, _sess_dt, _item_stats = await asyncio.to_thread(
+            fetch_batch_features_state, user_id, [], db=db
+        )
+        raw_ua = (rec_u_profile or {}).get("ua") if isinstance(rec_u_profile, dict) else None
+        if isinstance(raw_ua, dict):
+            ua_history = raw_ua
+    except Exception:  # noqa: BLE001
+        ua_history = {}
     # Дальше идут секунды сетевых ожиданий (radio YT Music + поиск SoundCloud),
     # а сессия всё это время держала бы соединение открытым в состоянии
     # `idle in transaction` — под нагрузкой пул исчерпывается на ожидании сети,
@@ -4463,10 +4640,22 @@ async def _compute_flow(
             # Мягкий штраф за нулевую популярность у полузнакомых локальных артистов
             score -= 0.25
         is_novel_artist = _artist_affinity(artist, profile.get("artist_weight") or {}) is None
+        ua_pair = ua_history.get(primary_artist_key(artist) or artist_key(artist))
+        ua_cnt = int(ua_pair[0]) if isinstance(ua_pair, (list, tuple)) and len(ua_pair) >= 2 else 0
+        ua_pos = float(ua_pair[1]) if isinstance(ua_pair, (list, tuple)) and len(ua_pair) >= 2 else 0.0
+        ua_rate = (ua_pos / float(ua_cnt)) if ua_cnt > 0 else None
+        pseudo_novel_rejected = (
+            is_novel_artist and ua_cnt >= 3 and ua_rate is not None and ua_rate < 0.30
+        )
         # Keep the score itself continuous. A higher discovery target is
         # enforced after ranking, so relevance still decides which new tracks
         # fill the requested new-artist portion.
-        discovery_term = (explore_ratio - 0.2) * (1.8 if is_novel_artist else -0.2)
+        if explore_ratio > 0.2:
+            discovery_term = (explore_ratio - 0.2) * (0.45 if is_novel_artist else -0.08)
+        else:
+            discovery_term = (explore_ratio - 0.2) * (1.8 if is_novel_artist else -0.2)
+        if pseudo_novel_rejected:
+            discovery_term = min(0.0, discovery_term) - 0.65 * (0.30 - float(ua_rate or 0.0)) / 0.30
         repeat_term = -min(
             _ARTIST_REPEAT_CAP * tuning.repeat_factor,
             _artist_repeat_penalty(
@@ -4483,25 +4672,27 @@ async def _compute_flow(
         # Ползунок «Хиты или редкое»: поправка к весу популярности в score
         # (на середине ноль). При «Только хиты» (hits_factor > 1) дополнительно
         # штрафуем новых кандидатов с hit=False и бустим подтверждённые хиты (hit=True).
-        hits_term = (
-            (tuning.hits_factor - 1.0) * POPULARITY_WEIGHT * score_inputs["popularity"]
+        hits_term = max(
+            -0.35,
+            min(0.35, (tuning.hits_factor - 1.0) * POPULARITY_WEIGHT * score_inputs["popularity"]),
         )
         if is_novel_artist and tuning.hits_factor > 1.05:
             h_flag = hit_by_identity.get(identity)
-            hf_excess = tuning.hits_factor - 1.0
+            hf_excess = min(1.5, tuning.hits_factor - 1.0)
             if h_flag is False:
-                hits_term -= 0.55 * hf_excess
-            elif h_flag is True:
+                hits_term -= 0.45 * hf_excess
+            elif h_flag is True and not pseudo_novel_rejected:
                 fans = fame_by_artist.get(artist_key(artist))
                 if fans is not None and fans > 0:
                     # Нормализация Deezer по языку: на Deezer RU-артисты имеют в ~9× меньше фанов,
                     # чем глобальные (Электрофорез 12k, Anacondaz 45k, Oxxxymiron 249k).
                     is_cyr = script_of(artist, title) == "cyr"
                     offset = 3.55 if is_cyr else 4.45
-                    fame_bonus = max(-0.08, min(0.50, (math.log10(float(fans)) - offset) * 0.20))
+                    fame_bonus = max(-0.06, min(0.20, (math.log10(float(fans)) - offset) * 0.20))
                     hits_term += (0.04 + fame_bonus) * hf_excess
                 else:
-                    hits_term += 0.14 * hf_excess
+                    hits_term += 0.10 * hf_excess
+        hits_term = max(-0.75, min(0.45, hits_term))
         score += discovery_term + repeat_term + origin_term + language_term + hits_term
         score_by_item[score_key] = score
         # Компоненты считаются только для отданных позиций (см. телеметрию
@@ -4546,6 +4737,12 @@ async def _compute_flow(
         script = script_of(artist, _title)
         if script:
             features["script"] = script
+        ikey = _flow_canonical_key(item)
+        if ikey:
+            features["item_key"] = ikey
+        acc_vec = _extract_acoustic_vec(item)
+        if acc_vec:
+            features["acoustic_vec"] = acc_vec
         proximity = proximity_by_artist.get(primary_artist_key(artist))
         if proximity:
             features["proximity"] = round(proximity, 3)
@@ -5025,12 +5222,14 @@ async def _compute_flow(
     # Плейлистные артисты идут первыми среди SC-запросов, но полученные треки
     # затем ранжируются вместе со всеми остальными источниками.
     sc_artists = plan["sc_artists"]
-    # SoundCloud — резервный источник. Не ждём его сетевые поиски, если YT уже
-    # дал достаточно широкий свежий пул.
-    if sc_artists and _needs_more_pools():
+    # Запрашиваем до 3 SoundCloud-пулов (нативное радио related_soundcloud_tracks)
+    # даже когда YT Music уже наполнил пул — чтобы волна не схлопывалась в моно-ytmusic.
+    # При недоступности SC защищает 5-минутный circuit-breaker в soundcloud.py.
+    if sc_artists:
+        sc_target_artists = sc_artists if _needs_more_pools() else sc_artists[:3]
         stage_started = loop.time()
         sc_pools = await _gather_within(
-            [_soundcloud_pool(request, a) for a in sc_artists], network_deadline
+            [_soundcloud_pool(request, a) for a in sc_target_artists], network_deadline
         )
         _mark_stage("soundcloud", stage_started)
         _add_explore(
@@ -5361,17 +5560,39 @@ async def _compute_flow(
         ak_limit = min(25, max(15, round(30 * float(explore_ratio))))
         ak_banned = set(profile["banned_artists"] or ()) | set(fskip_artists or ())
         ak_excl_ext = set(excl_videos or ()) | set(external_exclude or ())
+        ak_allowed_genres: Optional[set] = None
+        ak_genre_index = None
+        if style_profile is not None and getattr(style_profile, "index", None):
+            ak_genre_index = style_profile.index
+            active_moods = _live_session_state.active_mood_families()
+            if active_moods:
+                ak_allowed_genres = {str(g).lower() for g in active_moods if g}
+            elif getattr(style_profile, "interests", None):
+                top_interests = {
+                    str(g).lower()
+                    for g, cnt in style_profile.interests.items()
+                    if cnt >= 2 and g
+                }
+                if top_interests:
+                    ak_allowed_genres = top_interests - {
+                        str(g).lower() for g in _live_session_state.avoid_mood_families() if g
+                    }
         try:
             raw_ak, ak_sims = await asyncio.to_thread(
                 audio_knn_svc.retrieve_clean_tracks,
                 db,
                 user_id,
                 limit=ak_limit,
-                min_cos=0.40,
+                min_cos=None,
                 exclude_ids=excl_ids,
                 exclude_external_ids=ak_excl_ext,
                 banned_artists=ak_banned,
                 max_per_artist=min(2, tt_max_per_artist),
+                session_pos_keys=_live_session_state.positive_item_keys,
+                session_neg_keys=_live_session_state.negative_item_keys,
+                relevance_check=_matches_related,
+                allowed_genres=ak_allowed_genres,
+                genre_index=ak_genre_index,
             )
             two_tower_candidates = []
             for t in raw_ak:
@@ -5387,8 +5608,9 @@ async def _compute_flow(
                     sim_val = float(ak_sims[ident])
                     tt_score_by_identity[ident] = sim_val
                     # Компенсируем нулевой service_popularity у ORM Track, чтобы AudioKNN не вылетал до DER v2
+                    base_cos = 0.50 if getattr(audio_knn_svc, "_unwhitened", False) else 0.35
                     content_bonus_by_identity.setdefault(
-                        ident, 0.10 + 0.14 * min(1.0, max(0.0, (sim_val - 0.35) / 0.25))
+                        ident, 0.10 + 0.14 * min(1.0, max(0.0, (sim_val - base_cos) / 0.25))
                     )
         except Exception:  # noqa: BLE001
             try:
@@ -6251,6 +6473,27 @@ async def _session_select(
     tuning = _pool_flow_tuning(pool, features)
     style_arm = genre_policy.arm(user_id)
     preview = {}
+    active_moods = state.active_mood_families()
+    avoid_families = state.avoid_mood_families()
+    audio_sims = None
+    audio_knn_svc = get_audio_knn()
+    if audio_knn_svc is not None and (state.positive_item_keys or state.negative_item_keys):
+        cand_keys = [
+            str((features.get(_flow_item_identity(i)) or {}).get("item_key") or _flow_canonical_key(i) or "")
+            for i in pool
+        ]
+        cand_keys = [k for k in cand_keys if k]
+        if cand_keys:
+            raw_audio_sims = audio_knn_svc.score_session_vibe(
+                cand_keys, state.positive_item_keys, state.negative_item_keys
+            )
+            if raw_audio_sims:
+                audio_sims = dict(raw_audio_sims)
+                for item in pool:
+                    ident = _flow_item_identity(item)
+                    ckey = str((features.get(ident) or {}).get("item_key") or _flow_canonical_key(item) or "")
+                    if ckey and ckey in raw_audio_sims:
+                        audio_sims[ident] = raw_audio_sims[ckey]
 
     def style_order(ranked, kind):
         def row(item):
@@ -6263,6 +6506,7 @@ async def _session_select(
         order = genre_policy.rerank(
             ranked, row, history.get("styles") or (), kind=kind,
             diverse=diverse and style_arm != "negative", negative=style_arm != "spacing",
+            active_moods=active_moods, avoid_families=avoid_families,
         )
         original = {_flow_item_identity(i): j for j, i in enumerate(ranked)}
         for j, item in enumerate(order):
@@ -6293,6 +6537,7 @@ async def _session_select(
         rescue=rescue,
         hits=await _cached_hits(pool) if rescue else None,
         style_order=style_order,
+        audio_sims=audio_sims,
     )
     if holdout:
         for row in extra.values():
@@ -6561,6 +6806,31 @@ async def get_flow(
             min_familiar = limit - max(0, int(limit * flow_session.RESCUE_NOVEL_SHARE))
             if len(ready_items) < 2 * limit or familiar_count < min_familiar:
                 ready, ready_state = None, "rescue"
+        elif ready is not None and sess:
+            ready_items, _r_scores, ready_features, _r_matched, _r_payload = ready
+            _h_meta = history.get("meta") if isinstance(history.get("meta"), dict) else {}
+            _s_state = flow_session.SessionState(
+                flow_session.parse_session(sess), lambda item_id: _h_meta.get(str(item_id))
+            )
+            _active = _s_state.active_mood_families()
+            _avoid = _s_state.avoid_mood_families()
+            if _s_state.recent_skip_streak >= 2 and (_avoid or _s_state.last_family_negative):
+                _target_avoid = _avoid or ({_s_state.last_family_negative} if _s_state.last_family_negative else set())
+                _bad_in_ready = sum(
+                    1
+                    for item in ready_items
+                    if genre_policy.family(ready_features.get(_flow_item_identity(item)) or {}) in _target_avoid
+                )
+                if ready_items and _bad_in_ready >= max(2, len(ready_items) // 3):
+                    ready, ready_state = None, "mood_shift"
+            elif _active:
+                _match_in_ready = sum(
+                    1
+                    for item in ready_items
+                    if genre_policy.family(ready_features.get(_flow_item_identity(item)) or {}) in _active
+                )
+                if ready_items and _match_in_ready < max(2, limit // 3):
+                    ready, ready_state = None, "mood_shift"
         if ready is not None:
             pool, scores, features, matched, ready_payload = ready
             stage = time.perf_counter()
@@ -6647,4 +6917,567 @@ async def get_flow(
         if part
     )
     _log_served(user_id, "cache" if cache_only else "live", ready_state, mix, started)
+    return await _flow_response(mix, response, encoded=False)
+
+
+# ─── Поток по треку (Track Flow) ───
+_TRACK_YT_SEED_TTL = 7 * 24 * 3600
+_TRACK_FLOW_MODEL_VERSION = "track-flow-v1"
+
+
+async def _resolve_track_flow_yt_seed(
+    request: Request, artist: str, title: str
+) -> Optional[str]:
+    """Find and cache a YouTube Music videoId matching (artist, title)."""
+    if not artist and not title:
+        return None
+    norm_artist, norm_title = _norm_key(artist, title)
+    if not norm_artist and not norm_title:
+        return None
+    key = f"flow:track_yt_seed:{norm_artist}|{norm_title}"
+    cached = await get_cache_async(key)
+    if cached is not None:
+        return str(cached) if cached else None
+    query = " ".join(part for part in (artist.strip(), title.strip()) if part)
+    vid: Optional[str] = None
+    try:
+        results = await ytdlp.search_ytmusic(request, query, limit=3, schedule_matches=False)
+        for item in results or ():
+            ext = getattr(item, "external_id", None)
+            if not ext:
+                continue
+            cand_art, cand_tit = effective_track_artist_title(item)
+            na, nt = _norm_key(cand_art, cand_tit)
+            if norm_title and nt == norm_title and (not norm_artist or na == norm_artist or norm_artist in na or na in norm_artist):
+                vid = str(ext)
+                break
+        if vid is None and results:
+            first_ext = getattr(results[0], "external_id", None)
+            if first_ext:
+                vid = str(first_ext)
+    except Exception:  # noqa: BLE001
+        logger.warning("track_flow yt seed resolve failed for %s", query, exc_info=True)
+        return None
+    await set_cache_async(key, vid or "", expire=_TRACK_YT_SEED_TTL if vid else 600)
+    return vid
+
+
+def _load_track_flow_exclusions(db: Session, user_id: UUIDString) -> tuple[set, set, set, set]:
+    """Load durable explicit dislikes without building the full taste profile."""
+    disliked_ids: set = set()
+    disliked_keys: set = set()
+    disliked_external_ids: set = set()
+    disliked_songs_by_artist: dict[str, set] = {}
+
+    coll_rows = (
+        db.query(Track.artist, Track.title, Track.source, Track.album)
+        .join(playlist_tracks, playlist_tracks.c.track_id == Track.id)
+        .join(Playlist, Playlist.id == playlist_tracks.c.playlist_id)
+        .filter(Playlist.owner_id == user_id)
+        .all()
+    )
+    coll_counts: Counter = Counter()
+    for artist, title, source, album in coll_rows:
+        eff_art, _eff_tit = effective_artist_title(
+            title or "", artist or "", source=source or "", album=album or ""
+        )
+        pk = primary_artist_key(eff_art)
+        if pk:
+            coll_counts[pk] += 1
+
+    disliked_rows = (
+        db.query(
+            Track.id,
+            Track.artist,
+            Track.title,
+            Track.source,
+            Track.external_id,
+            Track.album,
+        )
+        .join(user_track_skips, user_track_skips.c.track_id == Track.id)
+        .filter(
+            user_track_skips.c.user_id == user_id,
+            user_track_skips.c.disliked.is_(True),
+        )
+        .all()
+    )
+    for track_id, artist, title, source, external_id, album in disliked_rows:
+        eff_art, eff_tit = effective_artist_title(
+            title or "", artist or "", source=source or "", album=album or ""
+        )
+        disliked_ids.add(track_id)
+        norm_k = _norm_key(eff_art, eff_tit)
+        if all(norm_k):
+            disliked_keys.add(norm_k)
+        if external_id:
+            disliked_external_ids.add(str(external_id))
+            if source:
+                disliked_external_ids.add(f"{source}:{external_id}")
+        if len(artist_part_keys(eff_art)) == 1:
+            ak = artist_key(eff_art)
+            if ak and all(norm_k):
+                disliked_songs_by_artist.setdefault(ak, set()).add(norm_k)
+
+    dislike_event_rows = db.execute(
+        select(
+            recommendation_events.c.source,
+            recommendation_events.c.external_id,
+            recommendation_events.c.artist,
+            recommendation_events.c.title,
+            recommendation_events.c.event_type,
+        )
+        .where(
+            recommendation_events.c.user_id == user_id,
+            recommendation_events.c.event_type.in_(("dislike", "undislike")),
+            recommendation_events.c.source.isnot(None),
+            recommendation_events.c.external_id.isnot(None),
+        )
+        .order_by(recommendation_events.c.occurred_at.desc())
+    ).all()
+    verdicts: dict[str, tuple] = {}
+    for source, external_id, artist, title, event_type in dislike_event_rows:
+        verdicts.setdefault(f"{source}:{external_id}", (event_type, source, external_id, artist, title))
+    for identity, (event_type, source, external_id, artist, title) in verdicts.items():
+        if event_type != "dislike":
+            continue
+        disliked_external_ids.add(identity)
+        disliked_external_ids.add(str(external_id))
+        if artist and title:
+            eff_art, eff_tit = effective_artist_title(title, artist, source=source or "")
+            norm_k = _norm_key(eff_art, eff_tit)
+            if all(norm_k):
+                disliked_keys.add(norm_k)
+            if len(artist_part_keys(eff_art)) == 1:
+                ak = artist_key(eff_art)
+                if ak and all(norm_k):
+                    disliked_songs_by_artist.setdefault(ak, set()).add(norm_k)
+
+    disliked_artist_keys = {
+        ak
+        for ak, songs in disliked_songs_by_artist.items()
+        if len(songs) >= 2 and coll_counts.get(primary_artist_key(ak), 0) == 0
+    }
+    return disliked_ids, disliked_keys, disliked_external_ids, disliked_artist_keys
+
+
+def _track_flow_is_playable(cand) -> bool:
+    if isinstance(cand, Track):
+        return _media_available(cand)
+    src = (cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)) or ""
+    ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
+    stream = cand.get("stream_url") if isinstance(cand, dict) else getattr(cand, "stream_url", None)
+    if src == "ytmusic":
+        return bool(ext)
+    if src == "soundcloud":
+        return bool(stream)
+    return bool(ext or stream)
+
+
+def _track_flow_candidate_payload(candidate, base_url: str = "") -> dict:
+    if isinstance(candidate, dict):
+        payload = dict(candidate)
+    elif isinstance(candidate, ExternalTrackResponse):
+        payload = candidate.model_dump()
+    else:
+        payload = TrackResponse.model_validate(candidate).model_dump(mode="json")
+
+    src = payload.get("source")
+    ext = payload.get("external_id")
+    stream = payload.get("stream_url")
+    if src == "ytmusic" and ext:
+        payload["stream_url"] = (
+            f"{base_url}/api/ytdlp/stream/{ext}" if base_url else f"/api/ytdlp/stream/{ext}"
+        )
+    elif src == "soundcloud" and isinstance(stream, str) and stream and base_url:
+        if stream.startswith(("http://", "https://")) and "/api/" in stream:
+            payload["stream_url"] = base_url + stream[stream.index("/api/"):]
+        elif stream.startswith("/api/"):
+            payload["stream_url"] = base_url + stream
+    return payload
+
+
+def _track_flow_retrieve_audio_knn(telemetry_bind, audio_knn_svc, seed_item_key, *, limit, exclude_ids, exclude_external_ids, banned_artists):
+    with Session(bind=telemetry_bind) as ak_db:
+        return audio_knn_svc.retrieve_similar_to_item(
+            ak_db,
+            seed_item_key,
+            limit=limit,
+            exclude_ids=exclude_ids,
+            exclude_external_ids=exclude_external_ids,
+            banned_artists=banned_artists,
+            max_per_artist=2,
+        )
+
+
+@router.get("/flow/track")
+async def get_track_flow(
+    request: Request,
+    response: Response,
+    track_id: Optional[str] = Query(None, max_length=128),
+    source: Optional[str] = Query(None, max_length=32),
+    external_id: Optional[str] = Query(None, max_length=256),
+    artist: Optional[str] = Query(None, max_length=256),
+    title: Optional[str] = Query(None, max_length=256),
+    limit: int = Query(10, ge=5, le=30),
+    exclude: str = Query("", max_length=4000),
+    sess: str = Query("", max_length=4000),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+):
+    """Stream of tracks anchored strictly to one seed track (independent of personal flow)."""
+    import hashlib
+    from app.rec_features import canonical_item_key
+
+    response.headers["Cache-Control"] = "no-store"
+    base_url = str(request.base_url).rstrip("/")
+    user_id = current_user.id
+    request_id = new_request_id()
+
+    seed_track_id = uuid_or_none(track_id)
+    seed_source = (source or "").strip().lower() or None
+    seed_ext = (external_id or "").strip() or None
+    seed_artist = (artist or "").strip()
+    seed_title = (title or "").strip()
+    seed_album = ""
+
+    # Enrich seed metadata from DB when available.
+    db_track: Optional[Track] = None
+    if seed_track_id is not None:
+        db_track = db.query(Track).filter(Track.id == seed_track_id).first()
+    elif seed_source and seed_ext:
+        db_track = (
+            db.query(Track)
+            .filter(Track.source == seed_source, Track.external_id == seed_ext)
+            .first()
+        )
+    if db_track is not None:
+        seed_track_id = db_track.id
+        seed_source = seed_source or (db_track.source or "").strip().lower() or None
+        seed_ext = seed_ext or (db_track.external_id or "").strip() or None
+        seed_artist = seed_artist or (db_track.artist or "").strip()
+        seed_title = seed_title or (db_track.title or "").strip()
+        seed_album = (db_track.album or "").strip()
+
+    seed_artist, seed_title = effective_artist_title(
+        seed_title, seed_artist, source=seed_source or "", album=seed_album
+    )
+    if not seed_artist and not seed_title and not (seed_source == "ytmusic" and seed_ext):
+        raise HTTPException(status_code=400, detail="Track seed is required")
+
+    seed_item_key = canonical_item_key(
+        track_id=str(seed_track_id) if seed_track_id else None,
+        source=seed_source,
+        external_id=seed_ext,
+        artist=seed_artist,
+        title=seed_title,
+    )
+    primary_seed_artist = primary_artist_key(seed_artist)
+    seed_norm_key = _norm_key(seed_artist, seed_title)
+    seed_is_junk = _is_junk_version(seed_title)
+    seed_script = script_of(seed_artist, seed_title)
+
+    genre_index = genre_policy.load_index()
+    seed_family: Optional[str] = None
+    seed_sub: Optional[str] = None
+    if genre_index:
+        seed_label = genre_policy.label(genre_index, seed_item_key, seed_artist)
+        if isinstance(seed_label, (list, tuple)) and len(seed_label) >= 4 and seed_label[3] >= genre_policy.MIN_CONF:
+            path = seed_label[0] or ()
+            if len(path) >= 1 and path[0]:
+                seed_family = str(path[0]).lower()
+            if len(path) >= 2 and path[1]:
+                seed_sub = str(path[1]).lower()
+
+    disliked_ids, disliked_keys, disliked_ext_ids, disliked_artist_keys = await asyncio.to_thread(
+        _load_track_flow_exclusions, db, user_id
+    )
+    telemetry_bind = db.get_bind()
+    db.close()
+
+    excl_ids, client_yt_videos, external_exclude = _parse_exclude(exclude)
+    excl_ids = set(excl_ids) | set(disliked_ids)
+    excl_ext = set(external_exclude) | set(disliked_ext_ids)
+    excl_keys = set(disliked_keys)
+    if seed_track_id is not None:
+        excl_ids.add(seed_track_id)
+    if seed_ext:
+        excl_ext.add(seed_ext)
+        if seed_source:
+            excl_ext.add(f"{seed_source}:{seed_ext}")
+    if all(seed_norm_key):
+        excl_keys.add(seed_norm_key)
+
+    # Identify skipped YT videoIds in current track-flow session so continuation uses only accepted/neutral ones.
+    skipped_yt_ids: set[str] = set()
+    for code, item_id in flow_session.parse_session(sess):
+        if code in ("n", "s", "d"):
+            raw_id = str(item_id)
+            if raw_id.startswith("ytmusic:"):
+                skipped_yt_ids.add(raw_id[8:])
+            else:
+                skipped_yt_ids.add(raw_id)
+
+    seed_yt_id = (
+        seed_ext
+        if (seed_source == "ytmusic" and seed_ext)
+        else await _resolve_track_flow_yt_seed(request, seed_artist, seed_title)
+    )
+    continuation_yt_ids = [
+        vid for vid in client_yt_videos
+        if vid and vid != seed_yt_id and vid not in skipped_yt_ids
+    ][-2:]
+
+    audio_knn_svc = get_audio_knn()
+    seed_vec = audio_knn_svc.get_vector(seed_item_key) if audio_knn_svc is not None else None
+
+    tasks: list[tuple[str, Any]] = []
+    if seed_yt_id:
+        tasks.append(("track_radio", _radio_pool(seed_yt_id)))
+    for cont_vid in continuation_yt_ids:
+        tasks.append(("continuation_radio", _radio_pool(cont_vid)))
+    if seed_artist and seed_title:
+        tasks.append(("track_lastfm", _lastfm_pool(request, seed_artist, seed_title)))
+    if primary_seed_artist:
+        tasks.append(("similar_artist_hit", _similar_hits_pool(request, primary_seed_artist)))
+    if audio_knn_svc is not None and seed_vec is not None:
+        tasks.append((
+            "track_audio_knn",
+            asyncio.to_thread(
+                _track_flow_retrieve_audio_knn,
+                telemetry_bind,
+                audio_knn_svc,
+                seed_item_key,
+                limit=max(20, limit * 2),
+                exclude_ids=excl_ids,
+                exclude_external_ids=excl_ext,
+                banned_artists=disliked_artist_keys,
+            ),
+        ))
+
+    gathered = await asyncio.gather(*(coro for _name, coro in tasks), return_exceptions=True)
+
+    candidates: list[tuple[str, int, Any, Optional[float]]] = []
+    seen_ident: set[str] = set()
+    for (origin, _coro), res in zip(tasks, gathered):
+        if isinstance(res, Exception) or not res:
+            continue
+        if origin == "track_audio_knn":
+            tracks_list, sims_map = res
+            items_iter = ((t, sims_map.get(_flow_item_identity(t))) for t in tracks_list)
+        else:
+            items_iter = ((t, None) for t in res)
+        for pos, (cand, knn_sim) in enumerate(items_iter):
+            if not _track_flow_is_playable(cand):
+                continue
+            ident = _flow_item_identity(cand)
+            if not ident or ident in seen_ident:
+                continue
+            c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
+            c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
+            c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
+            if c_id in excl_ids:
+                continue
+            if c_ext and (str(c_ext) in excl_ext or f"{c_src}:{c_ext}" in excl_ext):
+                continue
+            c_art, c_tit = _flow_item_artist_title(cand)
+            c_norm = _norm_key(c_art, c_tit)
+            if all(c_norm) and c_norm in excl_keys:
+                continue
+            if disliked_artist_keys and (set(artist_part_keys(c_art)) & disliked_artist_keys):
+                continue
+            if not seed_is_junk and _is_junk_version(c_tit):
+                continue
+            dur = float((cand.get("duration") if isinstance(cand, dict) else getattr(cand, "duration", 0)) or 0)
+            if dur > 0 and (dur < 60.0 or dur > 600.0):
+                continue
+            seen_ident.add(ident)
+            candidates.append((origin, pos, cand, knn_sim))
+
+    # Fallback: fill with seed artist catalog if too few candidates came back.
+    if len(candidates) < limit * 2 and primary_seed_artist:
+        try:
+            fallback_pool = await _favorite_artist_pool(request, primary_seed_artist)
+            for pos, cand in enumerate(fallback_pool or ()):
+                if not _track_flow_is_playable(cand):
+                    continue
+                ident = _flow_item_identity(cand)
+                if not ident or ident in seen_ident:
+                    continue
+                c_ext = getattr(cand, "external_id", None)
+                c_src = getattr(cand, "source", None)
+                if c_ext and (str(c_ext) in excl_ext or f"{c_src}:{c_ext}" in excl_ext):
+                    continue
+                c_art, c_tit = _flow_item_artist_title(cand)
+                c_norm = _norm_key(c_art, c_tit)
+                if all(c_norm) and c_norm in excl_keys:
+                    continue
+                if not seed_is_junk and _is_junk_version(c_tit):
+                    continue
+                seen_ident.add(ident)
+                candidates.append(("seed_artist", pos, cand, None))
+        except Exception:  # noqa: BLE001
+            logger.warning("track_flow fallback artist pool failed for %s", primary_seed_artist)
+
+    def _score_candidate(origin: str, pos: int, cand, knn_sim: Optional[float]) -> float:
+        c_art, c_tit = _flow_item_artist_title(cand)
+        if origin == "track_lastfm":
+            score = 1.25
+        elif origin == "track_radio":
+            score = 1.15 + max(0.0, 0.15 * (1.0 - pos / 25.0))
+        elif origin == "continuation_radio":
+            score = 0.95
+        elif origin == "track_audio_knn":
+            score = 0.85 + 0.85 * max(0.0, float(knn_sim or 0.0) - 0.50)
+        elif origin == "similar_artist_hit":
+            score = 0.75
+        else:
+            score = 0.30
+
+        c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
+        c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
+        c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
+        c_key = canonical_item_key(
+            track_id=str(c_id) if c_id is not None else None,
+            source=c_src,
+            external_id=c_ext,
+            artist=c_art,
+            title=c_tit,
+        )
+        if seed_vec is not None and audio_knn_svc is not None:
+            c_vec = audio_knn_svc.get_vector(c_key)
+            if c_vec is not None:
+                cos = float(seed_vec @ c_vec)
+                score += 1.20 * max(0.0, cos - 0.35)
+                if cos < 0.20:
+                    score -= 0.90 * (0.20 - cos)
+
+        if seed_family and genre_index:
+            c_lbl = genre_policy.label(genre_index, c_key, c_art)
+            if isinstance(c_lbl, (list, tuple)) and len(c_lbl) >= 4 and c_lbl[3] >= genre_policy.MIN_CONF:
+                c_path = c_lbl[0] or ()
+                c_fam = str(c_path[0]).lower() if len(c_path) >= 1 and c_path[0] else None
+                c_sub = str(c_path[1]).lower() if len(c_path) >= 2 and c_path[1] else None
+                if seed_sub and c_sub == seed_sub:
+                    score += 0.55
+                elif c_fam == seed_family:
+                    score += 0.30
+                elif c_fam:
+                    score -= 0.65
+
+        if seed_script and script_of(c_art, c_tit) == seed_script:
+            score += 0.15
+
+        play_cnt = (cand.get("play_count", 0) if isinstance(cand, dict) else getattr(cand, "play_count", 0)) or 0
+        is_ext = uuid_or_none(c_id) is None
+        pop = popularity_score(
+            play_cnt,
+            reference=SERVICE_POPULARITY_REFERENCE if is_ext else LOCAL_POPULARITY_REFERENCE,
+        )
+        score += 0.20 * pop
+
+        digest = hashlib.blake2b(f"{seed_item_key}:{c_key}".encode("utf-8"), digest_size=2).digest()
+        jitter = (int.from_bytes(digest, "big") / 65535.0 - 0.5) * 0.08
+        return score + jitter
+
+    scored = [
+        (_score_candidate(origin, pos, cand, knn_sim), origin, cand)
+        for origin, pos, cand, knn_sim in candidates
+    ]
+    scored.sort(key=lambda row: -row[0])
+
+    # Enforce artist diversity: max 1 track per artist (soft fallback to 2), max 1 seed artist and never slot 0.
+    chosen: list[tuple[float, str, Any]] = []
+    artist_counts: Counter = Counter()
+    chosen_ids: set[str] = set()
+    for max_cap in (1, 2):
+        for sc, origin, cand in scored:
+            if len(chosen) >= limit:
+                break
+            ident = _flow_item_identity(cand)
+            if ident in chosen_ids:
+                continue
+            pk = primary_artist_key(_flow_item_artist_title(cand)[0])
+            if pk and pk == primary_seed_artist:
+                if len(chosen) == 0 or artist_counts[pk] >= 1:
+                    continue
+            elif pk and artist_counts[pk] >= max_cap:
+                continue
+            chosen.append((sc, origin, cand))
+            chosen_ids.add(ident)
+            if pk:
+                artist_counts[pk] += 1
+        if len(chosen) >= limit:
+            break
+
+    # If slot 0 still empty because only seed artist remained, allow filling.
+    if len(chosen) < limit:
+        for sc, origin, cand in scored:
+            ident = _flow_item_identity(cand)
+            if ident in chosen_ids:
+                continue
+            chosen.append((sc, origin, cand))
+            chosen_ids.add(ident)
+            if len(chosen) >= limit:
+                break
+
+    chosen = flow_session.limit_artist_runs(
+        chosen,
+        lambda row: primary_artist_key(_flow_item_artist_title(row[2])[0]),
+        max_run=1,
+    )
+
+    mix: list[dict] = []
+    delivery_scores: dict = {}
+    delivery_features: dict = {}
+    for position, (sc, origin, cand) in enumerate(chosen):
+        payload = _track_flow_candidate_payload(cand, base_url=base_url)
+        c_art, c_tit = _flow_item_artist_title(payload)
+        rounded_score = round(float(sc), 4)
+        payload.update(
+            {
+                "recommendation_id": request_id,
+                "recommendation_surface": "track_flow",
+                "recommendation_position": position,
+                "recommendation_score": rounded_score,
+                "recommendation_model_version": _TRACK_FLOW_MODEL_VERSION,
+                "recommendation_reason": "track_flow",
+                "recommendation_track_key": "|".join(_norm_key(c_art, c_tit)),
+            }
+        )
+        mix.append(payload)
+        item_id = payload.get("id")
+        delivery_scores[item_id] = rounded_score
+        delivery_features[item_id] = {
+            "origin": origin,
+            "seed_item_key": seed_item_key,
+            "seed_artist": primary_seed_artist,
+        }
+
+    if mix:
+        ytdlp._schedule_audio_matches(mix[:4])
+        def _write_track_flow_delivery() -> None:
+            telemetry_db = Session(bind=telemetry_bind)
+            try:
+                record_delivery(
+                    telemetry_db,
+                    user_id=user_id,
+                    items=mix,
+                    surface="track_flow",
+                    request_id=request_id,
+                    scores=delivery_scores,
+                    features=delivery_features,
+                    algorithm_version=_TRACK_FLOW_MODEL_VERSION,
+                )
+                telemetry_db.commit()
+            except Exception:  # noqa: BLE001
+                telemetry_db.rollback()
+                logger.exception("track_flow delivery telemetry failed user=%s", user_id)
+            finally:
+                telemetry_db.close()
+
+        try:
+            await asyncio.to_thread(_write_track_flow_delivery)
+        except Exception:  # noqa: BLE001
+            logger.exception("track_flow delivery telemetry failed user=%s", user_id)
+
     return await _flow_response(mix, response, encoded=False)
