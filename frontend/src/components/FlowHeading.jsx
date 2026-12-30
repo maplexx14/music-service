@@ -72,11 +72,16 @@ export default function FlowHeading() {
     fit()
     const observer = new ResizeObserver(fit)
     observer.observe(hero)
+    const widget = heading.closest('.wave-widget')
+    if (widget) observer.observe(widget)
+    const classObserver = new MutationObserver(fit)
+    classObserver.observe(hero, { attributes: true, attributeFilter: ['class'] })
     document.fonts?.ready.then(fit)
     document.fonts?.addEventListener('loadingdone', fit)
     return () => {
       cancelled = true
       observer.disconnect()
+      classObserver.disconnect()
       document.fonts?.removeEventListener('loadingdone', fit)
     }
   }, [shown, active])
