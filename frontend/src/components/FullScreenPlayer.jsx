@@ -1,7 +1,7 @@
 import { getTrackDbId } from '../utils/identifiers'
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { ChevronDown, ThumbsDown, Share, Maximize2, Minimize2, Disc3 } from '@/components/icons'
+import { ChevronDown, ThumbsDown, Share, Maximize2, Minimize2, Disc3, Flow } from '@/components/icons'
 import { Download, SkipBack, SkipForward, Play, Pause, Shuffle, Repeat1, AlignLeft, ListPlus } from './icons/PlayerIcons'
 import LikeHeart from './LikeHeart'
 import OfflineDownloadButton from './OfflineDownloadButton'
@@ -252,6 +252,8 @@ function FullScreenPlayer() {
   const isRepeatOne = usePlayerStore((s) => s.isRepeatOne)
   const isShuffle = usePlayerStore((s) => s.isShuffle)
   const toggleRepeatOne = usePlayerStore((s) => s.toggleRepeatOne)
+  const flowSeedTrack = usePlayerStore((s) => s.flowSeedTrack)
+  const startTrackFlow = usePlayerStore((s) => s.startTrackFlow)
   const toggleShuffle = usePlayerStore((s) => s.toggleShuffle)
   const likedTrackIds = usePlayerStore((s) => s.likedTrackIds)
   const fetchLikedTracks = usePlayerStore((s) => s.fetchLikedTracks)
@@ -1039,6 +1041,16 @@ function FullScreenPlayer() {
           title="Добавить в плейлист"
         >
           <ListPlus size={22} />
+        </button>
+        <button
+          type="button"
+          className={`fullscreen-tool${flowSeedTrack ? ' active' : ''}`}
+          onClick={() => startTrackFlow(currentTrack, 'fullscreen_player')}
+          disabled={!canInteract}
+          aria-label="Поток по треку"
+          title="Поток по треку"
+        >
+          <Flow size={22} />
         </button>
         <OfflineDownloadButton track={currentTrack} className="fullscreen-tool" />
         {isExternalTrack && currentTrack.download_allowed && currentTrack.download_url && (

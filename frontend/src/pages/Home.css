@@ -409,6 +409,22 @@
 
 .wave-heading-text {
   display: inline-block;
+  font-size: 90%;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+  text-align: center;
+}
+
+.wave-heading-kind {
+  display: block;
+  opacity: 0.6;
+  margin-bottom: 0.2em;
+  font-size: clamp(13px, 0.44em, 24px);
+  font-weight: 500;
+  letter-spacing: normal;
+  line-height: 1.15;
 }
 
 .hero-section.has-cd .wave-heading {
@@ -430,10 +446,42 @@
   transition: translate 480ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.flow-lyrics-toggle.is-active {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.34);
-  color: var(--text-primary);
+.flow-toolbar {
+  display: flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 999px;
+  background: rgba(18, 16, 20, 0.48);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.hero-section .flow-controls .flow-toolbar > :is(button, a) {
+  width: 44px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: rgba(255, 255, 255, 0.75);
+  transition: color 160ms, background-color 160ms, transform 160ms;
+}
+
+.hero-section .flow-controls .flow-toolbar > :is(.is-active, :focus-visible) {
+  color: white;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hero-section .flow-controls .flow-toolbar > :hover:not(:disabled) {
+    color: white;
+    background: rgba(255, 255, 255, 0.1);
+  }
+}
+
+.hero-section .flow-controls .flow-toolbar > :is(button, a) svg {
+  width: 20px;
+  height: 20px;
 }
 
 .flow-lyrics-toggle:disabled {
@@ -572,11 +620,6 @@
     width: 16px;
     height: 16px;
   }
-}
-
-.flow-start-button span {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .flow-start-button:disabled {
@@ -1172,6 +1215,12 @@
     margin: calc(0px - var(--home-header-overlap)) calc(0px - var(--page-padding)) 0;
   }
 
+  .home-page .home-intro > .hero-section.is-tree-open {
+    height: max(var(--home-hero-min-height), calc(100vh - var(--home-intro-bottom) - var(--home-tabs-space)));
+    height: max(var(--home-hero-min-height), calc(100dvh - var(--home-intro-bottom) - var(--home-tabs-space)));
+    margin-top: calc(0px - var(--home-header-height));
+  }
+
   .home-page .home-intro > .mobile-header {
     background-color: transparent;
   }
@@ -1190,7 +1239,7 @@
     transition: background-color 900ms ease-in-out;
   }
 
-  .home-intro:not(:has(.hero-flow-ambient)) > .mobile-header::before {
+  .home-intro:not(:has(.hero-flow-ambient)):not(:has(.flow-tree-overlay)) > .mobile-header::before {
     content: '';
     position: absolute;
     inset: 0;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { Pause, Play } from '@/components/icons'
+import { Flow, Pause, Play } from '@/components/icons'
 import { usePlayerStore, trackLikeKey } from '../store/playerStore'
 import api from '../services/api'
 import Spinner from '../components/Spinner'
@@ -24,6 +24,7 @@ function Track() {
   const [loadError, setLoadError] = useState(false)
   const [retry, setRetry] = useState(0)
   const playTrack = usePlayerStore((s) => s.playTrack)
+  const startTrackFlow = usePlayerStore((s) => s.startTrackFlow)
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause)
   const currentTrack = usePlayerStore((s) => s.currentTrack)
   const isPlaying = usePlayerStore((s) => s.isPlaying)
@@ -125,6 +126,15 @@ function Track() {
                 <Play size={24} fill="currentColor" />
               )}
               <span className="round-actions__label">{isCurrent && isPlaying ? 'Пауза' : 'Слушать'}</span>
+            </button>
+            <button
+              className="btn btn--secondary btn--lg play-button-large round-actions__icon"
+              onClick={() => startTrackFlow(track, 'track_page')}
+              aria-label="Поток по треку"
+              title="Поток по треку"
+            >
+              <Flow size={20} />
+              <span className="round-actions__label">Поток</span>
             </button>
             <button
               className={`btn btn--secondary btn--lg play-button-large round-actions__icon${isLiked ? ' liked' : ''}`}

@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Play, Pause, Flow, Loader2, Home as HomeIcon, History, Settings, AlignLeft } from '@/components/icons'
 import {
@@ -27,6 +27,7 @@ import BoltLoader from '../components/BoltLoader'
 import ArtistLink from '../components/ArtistLink'
 import Carousel from '../components/Carousel'
 import FlowDiscArc from '../components/FlowDiscArc'
+import FlowTreeOverlay from '../components/FlowTreeOverlay'
 import DesktopCdPlayer from '../components/DesktopCdPlayer'
 import LyricsPanel from '../components/LyricsPanel'
 import FlowAmbient from '../components/FlowAmbient'
@@ -240,12 +241,16 @@ function Home({ guest = false } = {}) {
   }, [isPlaying])
   const source = usePlayerStore((s) => s.source)
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause)
+  const flowTreeOpen = usePlayerStore((s) => s.flowTreeOpen)
+  const setFlowTreeOpen = usePlayerStore((s) => s.setFlowTreeOpen)
+  const handleCloseFlowTree = useCallback(() => setFlowTreeOpen(false), [setFlowTreeOpen])
+  useEffect(() => () => setFlowTreeOpen(false), [setFlowTreeOpen])
   // Текущий трек нужен главной только ради цвета фона под его обложку. Берём
-  // лишь обложку и id: подписка на весь объект перерисовывала главную и
-  // тогда, когда трек тот же, а объект новый (материализация трека и т.п.).
-  const currentTrack = usePlayerStore((s) => s.currentTrack)
-  const currentCoverUrl = usePlayerStore((s) => s.currentTrack?.cover_url)
-  const currentTrackId = usePlayerStore((s) => s.currentTrack?.id)
+  // лишь обложку и id, и отключаем подписки пока открыто «Дерево», чтобы Home
+  // вообще не перерисовывалась при переключениях в дереве.
+  const currentTrack = usePlayerStore((s) => (flowTreeOpen ? null : s.currentTrack))
+  const currentCoverUrl = usePlayerStore((s) => (flowTreeOpen ? null : s.currentTrack?.cover_url))
+  const currentTrackId = usePlayerStore((s) => (flowTreeOpen ? null : s.currentTrack?.id))
   const hasCurrentTrack = usePlayerStore((s) => !!s.currentTrack)
   const liteMode = useUiSettingsStore((s) => s.liteMode)
   const powerSave = usePowerSave()
@@ -274,13 +279,15 @@ function Home({ guest = false } = {}) {
   const renderDeck = showHeroPlayer || (deckWarm && !mobileHero)
   const showCdPlayer = cdDisc && showHeroPlayer
   const { error: lyricsError } = useLyrics(
-    !guest && !mobileHero && showCdPlayer ? currentTrack : null
+    !flowTreeOpen && !guest && !mobileHero && showCdPlayer ? currentTrack : null
   )
   const mobileDeck = mobileHero && showCdPlayer
   const staticMobileBackdrop = mobileHero && ((!playerRevealed && !isPlaying) || (isIOS && isStandalone))
-  // Обложку разбираем и в облегчённом режиме: там фон — сердца (HeroHearts),
-  // и они тоже красятся в тон трека. Разбор — один thumb на трек, дёшево.
-  const coverColors = useCoverColors(currentCoverUrl)
+  // Freeze hero cover color sampling while Tree mode is open (prevents main-thread getImageData
+  // on every tree track switch AND avoids resetting --hero-c1/2/3 CSS transitions on toggle).
+  const frozenCoverUrlRef = useRef(currentCoverUrl)
+  if (!flowTreeOpen) frozenCoverUrlRef.current = currentCoverUrl
+  const coverColors = useCoverColors(frozenCoverUrlRef.current)
   // Пока цвет не разобран (серая обложка, трек без обложки, ошибка canvas) —
   // резервная фирменная палитра.
   // Для фона потока снижаем светлоту на 20%, сохраняя тон обложки.
@@ -309,9 +316,10 @@ function Home({ guest = false } = {}) {
   // из очереди, а кэш разбора общий с useCoverColors — так что в момент смены
   // трека палитра уже готова и берётся синхронно.
   useEffect(() => {
+    if (flowTreeOpen) return
     const next = usePlayerStore.getState().getNextTrack(1)
     prefetchCoverColors(next?.cover_url)
-  }, [currentTrackId])
+  }, [currentTrackId, flowTreeOpen])
 
   // Аватар в верхней шапке — вход в профиль и настройки на мобильных
   // (сайдбар скрыт, в нижней навигации профиля нет). Выход — там же.
@@ -472,7 +480,7 @@ function Home({ guest = false } = {}) {
   // будит модем (и считает рекомендации на бэке) зря — возврат на экран
   // освежит список сам.
   useEffect(() => {
-    if (guest || !screenActive) return undefined
+    if (guest || !screenActive || flowTreeOpen) return undefined
     const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 1500))
     const cancel = window.cancelIdleCallback ?? clearTimeout
     const preload = () => {
@@ -487,7 +495,7 @@ function Home({ guest = false } = {}) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', preload)
     }
-  }, [screenActive, hasCurrentTrack, guest, offline])
+  }, [screenActive, hasCurrentTrack, guest, offline, flowTreeOpen])
 
   // Полка плейлистов: при возврате на главную или в приложение, если с
   // прошлой загрузки прошло больше SOUNDCLOUD_PLAYLIST_REFRESH_MS, берём
@@ -577,6 +585,7 @@ function Home({ guest = false } = {}) {
       onClick={handleWaveClick}
       disabled={flowStarting}
       aria-busy={flowStarting || undefined}
+      title={flowLabel}
       aria-label={flowLabel.replace('поток', 'поток рекомендаций')}
       {...waveIntentHandlers}
     >
@@ -585,7 +594,6 @@ function Home({ guest = false } = {}) {
       ) : (
         <Flow size={18} strokeWidth={2.25} aria-hidden="true" />
       )}
-      <span>{flowLabel}</span>
     </button>
   )
 
@@ -594,210 +602,8 @@ function Home({ guest = false } = {}) {
   // хотя шапка, hero с кнопкой потока и вкладки не зависят от этого запроса
   // вообще. Теперь оболочка рисуется сразу (FCP не ждёт сеть), а ожидание
   // локализовано в той единственной полке, которой нужны данные.
-  return (
-    <div className="page-container home-page">
-      <PullToRefreshIndicator
-        onRefresh={() => fetchData(true)}
-        reachTop={() => screenActive && (scrollerRef?.current?.scrollTop ?? window.scrollY) <= 0}
-        root={() => scrollerRef?.current ?? null}
-      />
-      <div className={`home-intro${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}`}>
-        <div className="mobile-header" style={{ '--mobile-header-backdrop': heroColors[2] }}>
-          {/* Тап по логотипу — то же, что pull-to-refresh: шапка не липкая, и
-              логотип виден, только когда главная уже прокручена наверх. */}
-          <button type="button" className="mobile-logo-btn" onClick={() => fetchData(true)} aria-label="Обновить главную">
-            <img src={brandWordmark} alt="bolt" className="mobile-logo-img" />
-          </button>
-          <Link to="/settings" className="mobile-avatar" aria-label="Профиль и настройки">
-            <TasteAvatar user={user} className="mobile-avatar-img" />
-          </Link>
-        </div>
-        <div
-          ref={heroRef}
-          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${flowLyricsOpen && !mobileHero && showCdPlayer && hasCurrentTrack ? ' has-flow-lyrics' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}`}
-          style={showFlowGlow ? undefined : {
-            '--hero-c1': heroColors[0],
-            '--hero-c2': heroColors[1],
-            '--hero-c3': heroColors[2],
-          }}
-        >
-          <div className="hero-grainient">
-            {showFlowGlow ? (
-              <FlowAmbient
-                paused={!screenActive || liteMode || powerSave}
-                coverColor={coverColors?.[1]}
-                coverColors={coverColors}
-              />
-            ) : liteMode ? (
-              <HeroHearts />
-            ) : staticMobileBackdrop || isSoftwareRendering() || (hasCurrentTrack && isIOS && isStandalone) ? (
-              <div className="hero-grainient-static" />
-            ) : (
-              <Suspense fallback={<div className="hero-grainient-static" />}>
-                <Grainient
-                  color1={heroColors[0]}
-                  color2={heroColors[1]}
-                  color3={heroColors[2]}
-                  timeSpeed={5}
-                  colorBalance={-0.32}
-                  warpStrength={1.4}
-                  warpFrequency={5}
-                  warpSpeed={2}
-                  warpAmplitude={50}
-                  blendAngle={-49}
-                  blendSoftness={0.05}
-                  rotationAmount={500}
-                  noiseScale={1.95}
-                  grainAmount={0}
-                  grainScale={0.2}
-                  grainAnimated={false}
-                  contrast={1.5}
-                  gamma={1}
-                  saturation={1}
-                  centerX={0}
-                  centerY={0}
-                  zoom={0.9}
-                  renderScale={0.4}
-                  rippleFrom=".home-page .wave-center > button"
-                  rippleStrength={1.2}
-                  rippleOnly={!mobileHero}
-                  rippleKey={currentTrackId != null ? 1 : 0}
-                  active={screenActive && (isPlaying || (!mobileHero && !hasCurrentTrack))}
-                />
-              </Suspense>
-            )}
-          </div>
-          {cdDisc ? (
-            <div
-              className={`hero-deck-reveal${showHeroPlayer ? ' is-revealed' : ''}${restoredCdPlayer ? ' is-restored' : ''}`}
-              inert={showHeroPlayer ? undefined : ''}
-              aria-hidden={showHeroPlayer ? undefined : true}
-            >
-              {renderDeck && (
-                <DesktopCdPlayer
-                  presentation={mobileHero ? 'mobile' : 'default'}
-                  onPlay={handleCurrentPlayback}
-                  onStartFlow={handleWaveClick}
-                  busy={flowStarting}
-                  showAmbient={false}
-                  intentHandlers={!hasCurrentTrack ? waveIntentHandlers : undefined}
-                />
-              )}
-            </div>
-          ) : showHeroPlayer && (
-            <FlowDiscArc tracks={recommendations.tracks} playing={isPlaying} />
-          )}
-          <div className={`wave-widget ${isPlaying ? 'is-playing' : ''}`}>
-            <div className="wave-center">
-              <FlowHeading />
-              {waveGif ? (
-                <button
-                  type="button"
-                  onClick={handleCurrentPlayback}
-                  className={`wave-gif-button${isInitialPlayback ? ' wave-gif-button--initial' : ''}`}
-                  aria-label={playbackLabel}
-                  disabled={initialFlowStarting}
-                  aria-busy={initialFlowStarting || undefined}
-                  {...(!hasCurrentTrack ? waveIntentHandlers : {})}
-                >
-                  <img
-                    key={isPlaying ? 'playing' : 'paused'}
-                    src={isPlaying ? waveGif : `${waveGif}${waveGif.includes('#') ? '&' : '#'}paused`}
-                    alt=""
-                  />
-                  <span className="wave-gif-icon">
-                    {initialFlowStarting ? (
-                      <Loader2 size={20} className="wave-loading-icon" aria-hidden="true" />
-                    ) : isPlaying ? (
-                      <Pause size={20} />
-                    ) : (
-                      <Play size={20} />
-                    )}
-                  </span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleCurrentPlayback}
-                  className={`wave-title${isInitialPlayback ? ' wave-title--initial' : ''}`}
-                  aria-label={playbackLabel}
-                  disabled={initialFlowStarting}
-                  aria-busy={initialFlowStarting || undefined}
-                  {...(!hasCurrentTrack ? waveIntentHandlers : {})}
-                >
-                  {initialFlowStarting ? (
-                    <Loader2 size={38} className="wave-loading-icon" aria-hidden="true" />
-                  ) : isPlaying ? (
-                    <Pause size={38} fill="currentColor" strokeWidth={0} />
-                  ) : (
-                    <Play size={44} fill="currentColor" strokeWidth={0} />
-                  )}
-                </button>
-              )}
-            </div>
-          </div>
-          {hasCurrentTrack && <div className="flow-controls">
-            {isFlowSelected ? (
-              <Link to="/settings/wave" className="wave-settings-link" aria-label="Настроить поток">
-                <Settings size={18} strokeWidth={2.25} aria-hidden="true" />
-                <span>Настроить поток</span>
-              </Link>
-            ) : (
-              flowStartControl
-            )}
-            {!mobileHero && showCdPlayer && (
-              <button
-                type="button"
-                className={`wave-settings-link flow-lyrics-toggle${flowLyricsOpen ? ' is-active' : ''}`}
-                onClick={() => setFlowLyricsOpen((v) => !v)}
-                aria-pressed={flowLyricsOpen}
-                aria-label={flowLyricsOpen ? 'Скрыть текст' : 'Показать текст'}
-                title={lyricsError ? 'Повторить загрузку текста' : undefined}
-              >
-                <AlignLeft size={18} strokeWidth={2.25} aria-hidden="true" />
-                <span>{flowLyricsOpen ? 'Скрыть текст' : 'Текст'}</span>
-              </button>
-            )}
-          </div>}
-          {flowLyricsOpen && !mobileHero && showCdPlayer && hasCurrentTrack && (
-            <div className="hero-flow-lyrics">
-              <LyricsPanel />
-            </div>
-          )}
-        </div>
-
-        <div className="home-tabs" role="tablist" data-active={activeTab}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'home'}
-            className={`home-tab ${activeTab === 'home' ? 'active' : ''}`}
-            onClick={() => setActiveTab('home')}
-          >
-            <HomeIcon size={18} strokeWidth={2.25} />
-            Рекомендации
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'history'}
-            className={`home-tab ${activeTab === 'history' ? 'active' : ''}`}
-            onClick={() => {
-              setActiveTab('history')
-              if ((!historyRequestedRef.current || history.length === 0) && !historyLoading) {
-                fetchHistory()
-              }
-            }}
-          >
-            <History size={18} strokeWidth={2.25} />
-            История
-          </button>
-        </div>
-      </div>
-
-      {/* Обе вкладки остаются в DOM, неактивная скрыта. Условный рендер
-          размонтировал карточки на каждом переключении, и на iOS обложки
-          заново проходили lazy-загрузку и декод: мигали пустыми. */}
+  const homeShelvesNode = useMemo(() => (
+    <>
       <div hidden={activeTab !== 'home'}>
           <div className="content-section content-section--tab-fade">
             <h2 className="section-title">Рекомендуемые треки</h2>
@@ -930,38 +736,6 @@ function Home({ guest = false } = {}) {
               />
             </div>
           )}
-
-          {/* {recommendations.playlists.length > 0 && (
-            <div className="content-section">
-              <h2 className="section-title">Добавленные в сервис</h2>
-              <Carousel
-                items={recommendations.playlists}
-                label="Добавленные в сервис плейлисты"
-                renderItem={(playlist) => (
-                  <Link
-                    key={playlist.id}
-                    className="playlist-card"
-                    to={`/playlists/${playlist.id}`}
-                  >
-                    <img
-                      src={resolveCoverUrl(playlist.cover_url) || defaultCover}
-                      alt={playlist.name}
-                      className="playlist-cover"
-                      loading="lazy"
-                      decoding="async"
-                      onError={handleCoverError}
-                    />
-                    <div className="playlist-info">
-                      <div className="playlist-name" title={playlist.name}>{playlist.name}</div>
-                      {playlist.description && (
-                        <div className="playlist-description">{playlist.description}</div>
-                      )}
-                    </div>
-                  </Link>
-                )}
-              />
-            </div>
-          )} */}
       </div>
       <div hidden={activeTab !== 'history'}>
         <div className="content-section content-section--tab-fade">
@@ -979,6 +753,235 @@ function Home({ guest = false } = {}) {
           )}
         </div>
       </div>
+    </>
+  ), [activeTab, offline, loading, recommendations, offlineData, shelves, soundCloudPlaylists, history, historyLoading])
+
+  return (
+    <div className="page-container home-page">
+      <PullToRefreshIndicator
+        onRefresh={() => fetchData(true)}
+        reachTop={() => screenActive && (scrollerRef?.current?.scrollTop ?? window.scrollY) <= 0}
+        root={() => scrollerRef?.current ?? null}
+      />
+      <div className={`home-intro${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${mobileDeck ? ' has-mobile-deck' : ''}`}>
+        <div className="mobile-header" style={{ '--mobile-header-backdrop': heroColors[2] }}>
+          {/* Тап по логотипу — то же, что pull-to-refresh: шапка не липкая, и
+              логотип виден, только когда главная уже прокручена наверх. */}
+          <button type="button" className="mobile-logo-btn" onClick={() => fetchData(true)} aria-label="Обновить главную">
+            <img src={brandWordmark} alt="bolt" className="mobile-logo-img" />
+          </button>
+          <Link to="/settings" className="mobile-avatar" aria-label="Профиль и настройки">
+            <TasteAvatar user={user} className="mobile-avatar-img" />
+          </Link>
+        </div>
+        <div
+          ref={heroRef}
+          className={`hero-section${mobileHero ? ' is-mobile-hero' : ''}${showHeroPlayer ? ' has-hero-player' : ''}${showCdPlayer ? ' has-cd' : ''}${!mobileHero && showCdPlayer ? ' has-desktop-deck' : ''}${flowLyricsOpen && !mobileHero && showCdPlayer && hasCurrentTrack ? ' has-flow-lyrics' : ''}${mobileDeck ? ' has-mobile-deck' : ''}${mobileDeck && isFlowSelected ? ' is-mobile-flow' : ''}${flowTreeOpen ? ' is-tree-open' : ''}`}
+          style={showFlowGlow ? undefined : {
+            '--hero-c1': heroColors[0],
+            '--hero-c2': heroColors[1],
+            '--hero-c3': heroColors[2],
+          }}
+        >
+          {!flowTreeOpen && (
+            <div className="hero-grainient">
+              {showFlowGlow ? (
+                <FlowAmbient
+                  paused={!screenActive || liteMode || powerSave}
+                  coverColor={coverColors?.[1]}
+                  coverColors={coverColors}
+                />
+              ) : liteMode ? (
+                <HeroHearts />
+              ) : staticMobileBackdrop || isSoftwareRendering() || (hasCurrentTrack && isIOS && isStandalone) ? (
+                <div className="hero-grainient-static" />
+              ) : (
+                <Suspense fallback={<div className="hero-grainient-static" />}>
+                  <Grainient
+                    color1={heroColors[0]}
+                    color2={heroColors[1]}
+                    color3={heroColors[2]}
+                    timeSpeed={5}
+                    colorBalance={-0.32}
+                    warpStrength={1.4}
+                    warpFrequency={5}
+                    warpSpeed={2}
+                    warpAmplitude={50}
+                    blendAngle={-49}
+                    blendSoftness={0.05}
+                    rotationAmount={500}
+                    noiseScale={1.95}
+                    grainAmount={0}
+                    grainScale={0.2}
+                    grainAnimated={false}
+                    contrast={1.5}
+                    gamma={1}
+                    saturation={1}
+                    centerX={0}
+                    centerY={0}
+                    zoom={0.9}
+                    renderScale={0.4}
+                    rippleFrom=".home-page .wave-center > button"
+                    rippleStrength={1.2}
+                    rippleOnly={!mobileHero}
+                    rippleKey={currentTrackId != null ? 1 : 0}
+                    active={screenActive && (isPlaying || (!mobileHero && !hasCurrentTrack))}
+                  />
+                </Suspense>
+              )}
+            </div>
+          )}
+          {!flowTreeOpen && (cdDisc ? (
+            <div
+              className={`hero-deck-reveal${showHeroPlayer ? ' is-revealed' : ''}${restoredCdPlayer ? ' is-restored' : ''}`}
+              inert={showHeroPlayer ? undefined : ''}
+              aria-hidden={showHeroPlayer ? undefined : true}
+            >
+              {renderDeck && (
+                <DesktopCdPlayer
+                  presentation={mobileHero ? 'mobile' : 'default'}
+                  onPlay={handleCurrentPlayback}
+                  onStartFlow={handleWaveClick}
+                  busy={flowStarting}
+                  showAmbient={false}
+                  intentHandlers={!hasCurrentTrack ? waveIntentHandlers : undefined}
+                />
+              )}
+            </div>
+          ) : showHeroPlayer && (
+            <FlowDiscArc tracks={recommendations.tracks} playing={isPlaying} />
+          ))}
+          {!flowTreeOpen && (
+            <div className={`wave-widget ${isPlaying ? 'is-playing' : ''}`}>
+            <div className="wave-center">
+              <FlowHeading />
+              {waveGif ? (
+                <button
+                  type="button"
+                  onClick={handleCurrentPlayback}
+                  className={`wave-gif-button${isInitialPlayback ? ' wave-gif-button--initial' : ''}`}
+                  aria-label={playbackLabel}
+                  disabled={initialFlowStarting}
+                  aria-busy={initialFlowStarting || undefined}
+                  {...(!hasCurrentTrack ? waveIntentHandlers : {})}
+                >
+                  <img
+                    key={isPlaying ? 'playing' : 'paused'}
+                    src={isPlaying ? waveGif : `${waveGif}${waveGif.includes('#') ? '&' : '#'}paused`}
+                    alt=""
+                  />
+                  <span className="wave-gif-icon">
+                    {initialFlowStarting ? (
+                      <Loader2 size={20} className="wave-loading-icon" aria-hidden="true" />
+                    ) : isPlaying ? (
+                      <Pause size={20} />
+                    ) : (
+                      <Play size={20} />
+                    )}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCurrentPlayback}
+                  className={`wave-title${isInitialPlayback ? ' wave-title--initial' : ''}`}
+                  aria-label={playbackLabel}
+                  disabled={initialFlowStarting}
+                  aria-busy={initialFlowStarting || undefined}
+                  {...(!hasCurrentTrack ? waveIntentHandlers : {})}
+                >
+                  {initialFlowStarting ? (
+                    <Loader2 size={38} className="wave-loading-icon" aria-hidden="true" />
+                  ) : isPlaying ? (
+                    <Pause size={38} fill="currentColor" strokeWidth={0} />
+                  ) : (
+                    <Play size={44} fill="currentColor" strokeWidth={0} />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+          )}
+          {!flowTreeOpen && hasCurrentTrack && <div className="flow-controls">
+            <div className="flow-toolbar" role="group" aria-label="Управление потоком">
+              {isFlowSelected ? (
+                <Link to="/settings/wave" className="wave-settings-link" aria-label="Настроить поток" title="Настроить поток">
+                  <Settings size={18} strokeWidth={2.25} aria-hidden="true" />
+                </Link>
+              ) : (
+                flowStartControl
+              )}
+              <button
+                type="button"
+                className={`wave-settings-link${flowTreeOpen ? ' is-active' : ''}`}
+                onClick={() => setFlowTreeOpen(true)}
+                title="Открыть дерево потока"
+                aria-label="Открыть дерево потока"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <path d="M10.5 8 6.5 15M13.5 8l4 7" />
+                  <circle cx="12" cy="5.5" r="3" />
+                  <circle cx="5" cy="18" r="3" />
+                  <circle cx="19" cy="18" r="3" />
+                </svg>
+              </button>
+              {!mobileHero && showCdPlayer && (
+                <button
+                  type="button"
+                  className={`wave-settings-link flow-lyrics-toggle${flowLyricsOpen ? ' is-active' : ''}`}
+                  onClick={() => setFlowLyricsOpen((v) => !v)}
+                  aria-pressed={flowLyricsOpen}
+                  aria-label={flowLyricsOpen ? 'Скрыть текст' : 'Показать текст'}
+                  title={lyricsError ? 'Повторить загрузку текста' : flowLyricsOpen ? 'Скрыть текст' : 'Показать текст'}
+                >
+                  <AlignLeft size={18} strokeWidth={2.25} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>}
+          {!flowTreeOpen && flowLyricsOpen && !mobileHero && showCdPlayer && hasCurrentTrack && (
+            <div className="hero-flow-lyrics">
+              <LyricsPanel />
+            </div>
+          )}
+          {flowTreeOpen && (
+            <FlowTreeOverlay
+              seedTracks={recommendations.tracks}
+              onClose={handleCloseFlowTree}
+            />
+          )}
+        </div>
+
+        <div className="home-tabs" role="tablist" data-active={activeTab}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'home'}
+            className={`home-tab ${activeTab === 'home' ? 'active' : ''}`}
+            onClick={() => setActiveTab('home')}
+          >
+            <HomeIcon size={18} strokeWidth={2.25} />
+            Рекомендации
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
+            className={`home-tab ${activeTab === 'history' ? 'active' : ''}`}
+            onClick={() => {
+              setActiveTab('history')
+              if ((!historyRequestedRef.current || history.length === 0) && !historyLoading) {
+                fetchHistory()
+              }
+            }}
+          >
+            <History size={18} strokeWidth={2.25} />
+            История
+          </button>
+        </div>
+      </div>
+
+      {homeShelvesNode}
     </div>
   )
 }

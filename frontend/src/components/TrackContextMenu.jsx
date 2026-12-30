@@ -1,7 +1,7 @@
 import { getTrackDbId } from '../utils/identifiers'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ListPlus, ShieldCheck, X, Download, Trash2 } from '@/components/icons'
+import { Flow, ListPlus, ShieldCheck, X, Download, Trash2 } from '@/components/icons'
 import { useOfflineTracks, offlineTrackKey, downloadTrack, removeOfflineTrack, cancelDownload } from '../services/offlineTracks'
 import { toast } from '../store/toastStore'
 import LikeHeart from './LikeHeart'
@@ -13,6 +13,7 @@ import { useAuthStore } from '../store/authStore'
 import { usePresence } from '../hooks/usePresence'
 import { useSheetDrag } from '../hooks/useSheetDrag'
 import './TrackContextMenu.css'
+import './TrackDropdown.css'
 
 const LONG_PRESS_MS = 450
 const LONG_PRESS_MOVE_TOLERANCE = 10
@@ -134,11 +135,11 @@ export function useTrackContextMenu() {
 }
 
 // Само меню: fixed через портал, координаты у пальца/курсора с клампом
-// к краям вьюпорта. Ширина известна из CSS (230px), высота оценивается
+// к краям вьюпорта. Ширина известна из CSS (304px), высота оценивается
 // по числу пунктов — этого хватает, чтобы меню не вылезало за экран.
-const MENU_W = 230
-const MENU_H = 150
-const MENU_ITEM_H = 48
+const MENU_W = 304
+const MENU_ITEM_H = 40
+const MENU_H = 16 + 3 * MENU_ITEM_H
 
 // Уход — как track-ctx-*-out в CSS.
 const MENU_EXIT_MS = 160
@@ -189,7 +190,7 @@ export function TrackContextMenu({ menu: openMenu, menuRef, onClose }) {
   const vh = window.innerHeight
   const left = Math.min(Math.max(menu.x - MENU_W / 2, 12), vw - MENU_W - 12)
   const menuH = MENU_H + (canLinkOriginal ? MENU_ITEM_H : 0) + (authenticated ? MENU_ITEM_H : 0)
-  const top = Math.min(Math.max(menu.y - 16, 12), vh - menuH - 12)
+  const top = Math.max(12, Math.min(menu.y - 16, vh - menuH - 12))
   // Меню раскрывается из точки касания/курсора, а не из своего центра.
   const origin = `${menu.x - left}px ${menu.y - top}px`
 
@@ -219,6 +220,11 @@ export function TrackContextMenu({ menu: openMenu, menuRef, onClose }) {
     })
   }
 
+  const startTrackFlow = () => {
+    onClose()
+    usePlayerStore.getState().startTrackFlow(track, 'context_menu')
+  }
+
   const linkOriginal = () => {
     onClose()
     openCensorDialog(track)
@@ -233,7 +239,7 @@ export function TrackContextMenu({ menu: openMenu, menuRef, onClose }) {
     >
       <div
         ref={menuRef}
-        className={`track-ctx-menu${isSheet ? ' sheet' : ''}`}
+        className={`track-ctx-menu${isSheet ? ' sheet' : ' track-dropdown'}`}
         style={isSheet ? undefined : { left, top, transformOrigin: origin }}
         role="menu"
         aria-label={`Действия с треком ${track.title}`}
@@ -248,9 +254,13 @@ export function TrackContextMenu({ menu: openMenu, menuRef, onClose }) {
           <LikeHeart size={18} liked={!!isLiked} />
           <span>{isLiked ? 'Убрать из понравившихся' : 'В понравившиеся'}</span>
         </button>
-        <button type="button" className="track-ctx-item" role="menuitem" onClick={addToPlaylist}>
+        <button type="button" className="track-ctx-item opens-playlists" role="menuitem" onClick={addToPlaylist}>
           <ListPlus size={18} />
-          <span>Добавить в плейлист…</span>
+          <span>Добавить в плейлист</span>
+        </button>
+        <button type="button" className="track-ctx-item" role="menuitem" onClick={startTrackFlow}>
+          <Flow size={18} />
+          <span>Поток по треку</span>
         </button>
         {canLinkOriginal && (
           <button type="button" className="track-ctx-item" role="menuitem" onClick={linkOriginal}>

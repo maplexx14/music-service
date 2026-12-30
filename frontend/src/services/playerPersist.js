@@ -95,6 +95,7 @@ function snapshot() {
     source: state.source,
     playContext: state.playContext,
     flowActive: state.flowActive,
+    flowSeedTrack: state.flowSeedTrack,
     flowStartIndex: state.flowStartIndex != null && state.flowStartIndex >= start && state.flowStartIndex < end
       ? state.flowStartIndex - start : null,
     // Пейджер считает смещение по длине очереди — после обрезки оно неверное.
@@ -299,6 +300,7 @@ function applySnapshot(data) {
       source: data.source ?? null,
       playContext: data.playContext ?? null,
       flowActive: Boolean(data.flowActive),
+      flowSeedTrack: data.source === 'track_flow' ? data.flowSeedTrack ?? null : null,
       flowStartIndex: Number.isInteger(data.flowStartIndex) && data.flowStartIndex >= 0 && data.flowStartIndex < data.queue.length
         ? data.flowStartIndex : null,
       queuePager: data.queuePager ?? null,

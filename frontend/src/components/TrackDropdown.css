@@ -1,0 +1,88 @@
+/* Меню трека на ПК. Мобильная шторка оформляется отдельно. */
+.track-dropdown[role="menu"] {
+  box-sizing: border-box;
+  width: 304px;
+  min-width: 0;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  padding: 8px;
+  gap: 0;
+  border: none;
+  border-radius: 18px;
+  background: rgba(25, 25, 26, 0.97);
+  box-shadow: 0 10px 32px rgb(0 0 0 / 32%);
+}
+
+.player-track-menu.track-dropdown[role="menu"] {
+  max-height: calc(100dvh - 124px);
+}
+
+.track-dropdown .track-ctx-header,
+.track-dropdown .player-track-menu-divider {
+  display: none;
+}
+
+.track-dropdown > [role="menuitem"] {
+  box-sizing: border-box;
+  flex: none;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 12px;
+  gap: 12px;
+  border-radius: 10px;
+  color: #a4a4a6;
+  font: 500 15px/1.25 'Geologica', system-ui, sans-serif;
+  letter-spacing: -0.02em;
+}
+
+.track-dropdown > [role="menuitem"] > svg,
+.track-dropdown > [role="menuitem"] > .animate-icon svg {
+  justify-self: center;
+  width: 20px;
+  height: 20px;
+  color: inherit;
+}
+
+.track-dropdown .opens-playlists::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  margin-right: 2px;
+  border-top: 2px solid;
+  border-right: 2px solid;
+  transform: rotate(45deg);
+}
+
+.track-dropdown > [role="menuitem"]:is(:hover, :focus-visible):not(:disabled) {
+  color: #fff;
+  background: rgb(255 255 255 / 7%);
+}
+
+.track-dropdown > [role="menuitem"]:focus-visible {
+  outline: 2px solid #aaa;
+  outline-offset: -2px;
+}
+
+.track-dropdown > [role="menuitem"].player-track-menu-item--danger:is(.is-active, :hover):not(:disabled) {
+  color: var(--status-danger);
+}
+
+.track-dropdown .player-track-menu-item.is-downloaded svg {
+  color: var(--status-success);
+}
+
+@media (max-width: 1200px) {
+  .player-track-menu.track-dropdown {
+    left: 0;
+    right: auto;
+    transform-origin: bottom left;
+  }
+}

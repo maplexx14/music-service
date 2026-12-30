@@ -7,7 +7,20 @@ import { create } from 'zustand'
 import * as queueUtils from '../src/utils/playerQueue.js'
 import * as identifiers from '../src/utils/identifiers.js'
 import { uuid } from './helpers/identifiers.mjs'
-import { playbackLabel } from '../src/utils/playbackLabel.js'
+import { isTrackFlow, playbackLabel } from '../src/utils/playbackLabel.js'
+
+for (const path of ['/liked', '/playlists/42']) {
+  test(`track flow overrides playlist heading from ${path}`, () => {
+    const state = {
+      currentTrack: { title: 'Следующая песня' },
+      playContext: { path, kind: path === '/liked' ? 'liked' : 'playlist', title: 'Плейлист' },
+      flowActive: true, flowSeedTrack: { title: 'Исходный трек' },
+    }
+    assert.equal(isTrackFlow(state), true)
+    assert.equal(playbackLabel(state), 'Исходный трек')
+    assert.equal(isTrackFlow({ ...state, flowActive: false }), false)
+  })
+}
 
 const source = await readFile(new URL('../src/store/playerStore.js', import.meta.url), 'utf8')
 // Use ordinary scripts, as in uiSession.test.mjs: Node 20's experimental VM
@@ -40,6 +53,7 @@ async function mountStore(apiOverrides = {}, globals = {}) {
   const context = vm.createContext({ console, performance, Date, setTimeout, clearTimeout, ...globals })
   const imports = {
     zustand: { create }, '../services/api': { default: api },
+    './toastStore': { toast: { info: noop, success: noop } },
     '../services/pageCache': { invalidateCache: noop, patchCache: noop, peekCache: noop, LIKED_CACHE_KEY: 'liked' },
     '../utils/playerQueue': queueUtils,
     '../utils/identifiers': identifiers,
@@ -414,6 +428,84 @@ test('changing preferences invalidates the displayed flow before a new start', a
   assert.equal(store.getState().flowPreview, null)
   assert.equal(await store.getState().startFlow(), true)
   assert.equal(store.getState().currentTrack.id, uuid(99))
+})
+
+test('ordinary prefetch deduplicates both providers without polling every queue entry', async () => {
+  const posts = []
+  const checks = []
+  const store = await mountStore({
+    post: async path => { posts.push(path); return { data: { status: 'queued' } } },
+    get: async path => { checks.push(path); return { data: { ready: true } } },
+  })
+  const list = [track('one'), { source: 'soundcloud', stream_url: '/api/soundcloud/stream/token?quality=low' }]
+  store.getState().prefetchTracks(list, 2)
+  store.getState().prefetchTracks(list, 2)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(posts, ['/ytdlp/prefetch/one', '/soundcloud/prefetch/token'])
+  assert.deepEqual(checks, [])
+})
+
+test('flow reuses a queued request, skips dropped work and plays the confirmed entry', async () => {
+  const batch = [track('dropped'), track('ready'), track('later')]
+  const posts = []
+  const checks = []
+  const store = await mountStore({
+    post: async path => { posts.push(path); return { data: { status: path.endsWith('dropped') ? 'dropped' : 'queued' } } },
+    get: async path => {
+      if (path === '/recommendations/flow') return { data: batch }
+      checks.push(path)
+      return { data: { ready: true } }
+    },
+  })
+  store.getState().prefetchTracks([batch[1]])
+  store.getState().preloadFlow()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(posts, ['/ytdlp/prefetch/ready', '/ytdlp/prefetch/dropped'])
+  assert.deepEqual(checks, ['/ytdlp/prefetch/ready/ready'])
+  assert.equal(await store.getState().startFlow(), true)
+  assert.equal(store.getState().currentTrack.id, batch[1].id)
+})
+
+test('a timeout or a failed readiness check cannot outrank confirmed data', async () => {
+  const batch = [track('slow'), track('error'), track('ready')]
+  const counts = { slow: 0, error: 0 }
+  const store = await mountStore({
+    get: async path => {
+      if (path === '/recommendations/flow') return { data: batch }
+      if (path.includes('/error/')) { counts.error++; throw new Error('test network error') }
+      counts.slow++
+      return { data: { ready: false } }
+    },
+  }, { setTimeout: fn => queueMicrotask(fn) })
+  store.getState().preloadFlow()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(counts, { slow: 40, error: 40 })
+  store.getState()._markPrefetchResolved('yt:ready')
+  assert.equal(await store.getState().startFlow(), true)
+  assert.equal(store.getState().currentTrack.id, batch[2].id)
+})
+
+test('readiness expires and pending checks stop as soon as the preview fixes the order', async () => {
+  let now = 1000000
+  let checks = 0
+  const timers = []
+  const batch = [track('first'), track('second')]
+  const store = await mountStore({
+    get: async path => {
+      if (path === '/recommendations/flow') return { data: batch }
+      checks++
+      return { data: { ready: false } }
+    },
+  }, { Date: class extends Date { static now() { return now } }, setTimeout: fn => timers.push(fn) })
+  store.getState()._markPrefetchResolved('yt:first')
+  now += 21 * 60 * 1000
+  store.getState().preloadFlow()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(checks, 2)
+  store.getState().pinFlowPreview(store.getState().flowPreload)
+  for (const fn of timers.splice(0)) fn()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(checks, 2)
 })
 
 test('an unseen flow can still choose the already resolved first playable track', async () => {
@@ -824,4 +916,22 @@ test('shufflePlaylist fetches all pages of a 500+ track playlist instead of capp
   assert.equal(state.shuffledOrder.length, 250)
   assert.equal(new Set(state.shuffledOrder).size, 250)
   assert.equal(state.queuePager, null)
+})
+
+test('tree selection keeps the original track flow across artists and resets on playlist playback', async () => {
+  const store = await mountStore({}, { window: { location: { pathname: '/liked' } } })
+  const seed = { id: uuid(1), artist: 'First', title: 'Seed' }
+  const next = { id: uuid(2), artist: 'Second', title: 'Neighbor' }
+  const observed = []
+  store.subscribe(state => {
+    if (state.source === 'track_flow') observed.push(state.flowSeedTrack?.track_id)
+  })
+  await store.getState().startTrackFlow(seed)
+  const { playContext } = store.getState()
+  store.getState().playTrack(next, [next, seed], 'track_flow', { playContext, prefetchCount: 0 })
+  assert.equal(store.getState().flowSeedTrack.track_id, seed.id)
+  assert.ok(observed.length && observed.every(id => id === seed.id))
+  assert.equal(playbackLabel(store.getState()), seed.title)
+  store.getState().playPlaylist([next], 0, 'playlist')
+  assert.equal(store.getState().flowSeedTrack, null)
 })

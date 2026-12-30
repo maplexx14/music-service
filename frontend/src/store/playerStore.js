@@ -5,6 +5,7 @@ import { invalidateCache, patchCache, peekCache, LIKED_CACHE_KEY } from '../serv
 import { isDislikedTrack, queueStep, trackKeys } from '../utils/playerQueue'
 import { downloadedTracks, offlineTrackKey } from '../services/offlineTracks'
 import { isOffline } from '../services/connectivity'
+import { toast } from './toastStore'
 
 function shuffleArray(arr) {
   const result = [...arr]
@@ -15,19 +16,16 @@ function shuffleArray(arr) {
   return result
 }
 
-// Ключ прогрева резолва трека — зеркалит логику prefetchTracks. Нужен, чтобы
-// понять, завершился ли резолв трека (см. isTrackResolved).
-// Возвращает null для локальных/несписочных треков: им резолв не нужен, они
-// «готовы» всегда.
-function prefetchKeyFor(track) {
+// Для треков, которым не нужен прогрев на сервере, возвращаем null.
+function prefetchTarget(track) {
   if (!track) return null
   if (track.source === 'ytmusic') {
     const externalId = track.external_id ?? String(track.id).split(':').slice(1).join(':')
-    return externalId ? `yt:${externalId}` : null
+    return externalId ? { key: `yt:${externalId}`, path: `/ytdlp/prefetch/${externalId}` } : null
   }
   if (track.source === 'soundcloud') {
-    const token = (track.stream_url || '').split('/soundcloud/stream/')[1]
-    return token ? `sc:${token}` : null
+    const token = (track.stream_url || '').split('/soundcloud/stream/')[1]?.split(/[?#]/)[0]
+    return token ? { key: `sc:${token}`, path: `/soundcloud/prefetch/${token}` } : null
   }
   return null
 }
@@ -45,10 +43,12 @@ function trackLikeKey(track) {
 }
 
 // Готов ли трек к мгновенному старту: его резолв на бэке уже завершён, либо
-// резолв ему не нужен вовсе (локальный трек — prefetchKeyFor даёт null).
+// резолв ему не нужен вовсе (локальный трек).
 function isTrackResolved(track) {
-  const key = prefetchKeyFor(track)
-  return !key || resolvedPrefetchKeys.has(key)
+  const target = prefetchTarget(track)
+  if (!target) return true
+  const entry = requestedPrefetchIds.get(target.key)
+  return Boolean(entry?.ready && entry.expiresAt > Date.now())
 }
 
 // Кэш страницы «Понравившиеся» (services/pageCache) следует за лайками,
@@ -78,25 +78,31 @@ function syncLikedPageCache(trackId, liked, track = null) {
   })
 }
 
-// Трек-левел дедуп прогрева резолва (см. prefetchTracks) — переживает
-// ре-рендеры компонентов, но не персистится между перезагрузками страницы
-// (это нормально: кэш на бэке в Redis всё равно тёплый). Ключ → момент
-// запроса: повтор через PREFETCH_REPEAT_MS снова идёт на бэк — прогрев кладёт
-// архивный трек в дисковый кэш, а тот за часы прослушивания вытесняет давно
-// прогретое.
+// Дедуп на время жизни прогрева. Только подтверждение /ready разрешает
+// выбрать трек для быстрого старта. Короткий таймаут для отказов очереди
+// даёт повторить прогрев позднее, без шторма POST на каждом движении мыши.
 const requestedPrefetchIds = new Map()
 const PREFETCH_REPEAT_MS = 20 * 60 * 1000
+const PREFETCH_RETRY_MS = 30_000
 
-function claimPrefetch(key) {
-  const at = requestedPrefetchIds.get(key)
-  if (at && Date.now() - at < PREFETCH_REPEAT_MS) return false
-  requestedPrefetchIds.set(key, Date.now())
-  return true
+function requestPrefetch(key, path) {
+  const now = Date.now()
+  const existing = requestedPrefetchIds.get(key)
+  if (existing?.expiresAt > now) return existing
+  for (const [id, entry] of requestedPrefetchIds) {
+    if (entry.expiresAt <= now) requestedPrefetchIds.delete(id)
+  }
+  const entry = { expiresAt: now + PREFETCH_REPEAT_MS, ready: false }
+  requestedPrefetchIds.set(key, entry)
+  entry.queued = api.post(path)
+    .then(({ data }) => data?.status !== 'dropped')
+    .catch(() => false)
+    .then((accepted) => {
+      if (!accepted) entry.expiresAt = Date.now() + PREFETCH_RETRY_MS
+      return accepted
+    })
+  return entry
 }
-
-// Ключи треков, для которых прогрев резолва на бэке УЖЕ ЗАВЕРШИЛСЯ (POST
-// вернулся). Set держим на уровне модуля, чтобы переживал ре-рендеры.
-const resolvedPrefetchKeys = new Set()
 
 // Предзагрузка потока рекомендаций (см. preloadFlow/startFlow):
 // дедуп летящего запроса + TTL свежести предзагруженного списка.
@@ -198,10 +204,18 @@ function postRecommendationEvent(track, eventType, value = null, metadata = null
 // звука — осознанный отказ по названию и обложке, а не сбой: сохраняем его
 // отдельно, чтобы ранкер мог отличать «отказ по метаданным» от «послушал и
 // ушёл».
+let measuredSeconds = 0
+
+export function recordPlayedSeconds(seconds) {
+  measuredSeconds = seconds
+}
+
 function playbackMetadata(state) {
   const { currentTrack, currentTime, audibleTrackId, startup } = state
   const meta = {
-    played_ms: Math.max(0, Math.round((currentTime || 0) * 1000)),
+    played_ms: Math.round(measuredSeconds * 1000),
+    position_ms: Math.max(0, Math.round((currentTime || 0) * 1000)),
+    measurement: 'played_ranges_v1',
     audible: currentTrack?.id != null && audibleTrackId === currentTrack.id,
   }
   // Сколько трек ждал первого звука — замер скорости загрузки у живых
@@ -377,7 +391,11 @@ const usePlayerStore = create((set, get) => ({
   // Сигналы волны этой сессии: [{ code, id }] — n/s скип до/после звука,
   // c дослушал от 55%, f от 80%, l лайк, d дизлайк. Уходят на бэк параметром sess.
   flowSession: [],
+  flowSeedTrack: null,
+  trackFlowSession: [],
   isFullScreen: false,
+  flowTreeOpen: false,
+  setFlowTreeOpen: (open) => set({ flowTreeOpen: Boolean(open) }),
   isRepeatOne: false,
   isShuffle: false,
   likedTrackIds: [],
@@ -754,82 +772,52 @@ const usePlayerStore = create((set, get) => ({
     return step ? state.queue[step.index] : null
   },
 
-  // Заранее прогревает резолв на бэке для первых `count` треков списка (не
-  // дожидаясь ответа) — чтобы к моменту, когда <audio> реально попросит
-  // поток, yt-dlp/Redis-кэш уже был тёплым. Бэк дедуплицирует параллельные
-  // резолвы одного video_id (см. _inflight_resolves в ytdlp.py), так что
-  // прогрев текущего трека не конкурирует с его же реальным стримом за
-  // отдельный yt-dlp вызов. requestedPrefetchIds — трек-левел дедуп на
-  // фронте, чтобы одно и то же не гонялось повторно при ре-рендерах.
-  //
-  // ВАЖНО: POST /prefetch — fire-and-forget (ставит фоновую задачу и сразу
-  // отвечает "queued", см. schedule_prefetch на бэке). Поэтому «POST вернулся»
-  // НЕ значит «трек готов». Готовность узнаём отдельным поллингом
-  // GET /prefetch/{id}/ready — только он даёт настоящий сигнал готовности
-  // (см. _pollPrefetchReady / isTrackResolved).
-  prefetchTracks: (tracks, count = 1) => {
+  // POST достаточно для обычной очереди, наведения и поиска. Ответ /ready
+  // нужен только при выборе первого трека ещё не показанного потока.
+  prefetchTracks: (tracks, count = 1, { checkReady = false } = {}) => {
     if (isOffline()) return
     const list = (tracks || []).filter(Boolean).slice(0, count)
     for (const track of list) {
-      if (track.source === 'ytmusic') {
-        const externalId = track.external_id ?? String(track.id).split(':').slice(1).join(':')
-        if (!externalId) continue
-        const key = `yt:${externalId}`
-        if (!claimPrefetch(key)) continue
-        api.post(`/ytdlp/prefetch/${externalId}`)
-          .then(() => get()._pollPrefetchReady(key, `/ytdlp/prefetch/${externalId}/ready`))
-          .catch(() => requestedPrefetchIds.delete(key))
-      } else if (track.source === 'soundcloud') {
-        // Токен резолва зашит в stream_url (.../soundcloud/stream/{token}).
-        const token = (track.stream_url || '').split('/soundcloud/stream/')[1]
-        if (!token) continue
-        const key = `sc:${token}`
-        if (!claimPrefetch(key)) continue
-        api.post(`/soundcloud/prefetch/${token}`)
-          .then(() => get()._pollPrefetchReady(key, `/soundcloud/prefetch/${token}/ready`))
-          .catch(() => requestedPrefetchIds.delete(key))
+      const target = prefetchTarget(track)
+      if (!target) continue
+      const { key, path } = target
+      const entry = requestPrefetch(key, path)
+      if (checkReady && !entry.ready && entry.pollingFor !== get().flowPreload) {
+        get()._pollPrefetchReady(key, `${path}/ready`, entry)
       }
     }
   },
 
-  // Поллит GET /prefetch/{id}/ready, пока бэк не подтвердит, что резолв трека
-  // реально готов (URL в Redis или кэш-файл на диске) — тогда помечает ключ
-  // готовым. Лёгкий запрос (без запуска работы на бэке), интервал ~600 мс,
-  // кап попыток, чтобы зависший резолв не поллился вечно. При исчерпании
-  // попыток ключ всё равно помечаем готовым.
-  _pollPrefetchReady: (key, readyUrl) => {
-    if (!key || resolvedPrefetchKeys.has(key)) return
-    const POLL_INTERVAL_MS = 600
-    const MAX_ATTEMPTS = 40 // ~24 c потолок
-    let attempts = 0
-    const tick = () => {
-      if (resolvedPrefetchKeys.has(key)) return
-      attempts += 1
-      api
-        .get(readyUrl, { skipErrorToast: true })
-        .then(({ data }) => {
-          if (data?.ready) {
-            get()._markPrefetchResolved(key)
-          } else if (attempts < MAX_ATTEMPTS) {
-            setTimeout(tick, POLL_INTERVAL_MS)
-          } else {
-            get()._markPrefetchResolved(key) // не запираем навсегда
-          }
-        })
-        .catch(() => {
-          if (attempts < MAX_ATTEMPTS) setTimeout(tick, POLL_INTERVAL_MS)
-          else get()._markPrefetchResolved(key)
-        })
+  // Останавливаем проверку, как только порядок зафиксирован или поток сменился.
+  // Таймаут и сетевые ошибки не означают, что у сервера уже есть данные.
+  _pollPrefetchReady: async (key, readyUrl, entry) => {
+    const batch = get().flowPreload
+    entry.pollingFor = batch
+    const needed = () => batch && get().flowPreload === batch && !get().flowPreview &&
+      !isOffline() && requestedPrefetchIds.get(key) === entry && entry.expiresAt > Date.now()
+    try {
+      if (!(await entry.queued)) return
+      const maxAttempts = 40
+      for (let attempt = 1; attempt <= maxAttempts && needed(); attempt++) {
+        const response = await api.get(readyUrl, { skipErrorToast: true }).catch(() => null)
+        if (!needed()) return
+        if (response?.data?.ready === true) {
+          get()._markPrefetchResolved(key)
+          return
+        }
+        if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, 600))
+      }
+      if (needed()) entry.expiresAt = Date.now() + PREFETCH_RETRY_MS
+    } finally {
+      if (entry.pollingFor === batch) entry.pollingFor = null
     }
-    tick()
   },
 
-  // Прогрев резолва трека реально завершён (ready=True с бэка) — помечаем ключ
-  // готовым. Local/несписочные треки резолва не требуют — их prefetchKeyFor
-  // даёт null, и isTrackResolved считает их готовыми и без этой записи.
   _markPrefetchResolved: (key) => {
     if (!key) return
-    resolvedPrefetchKeys.add(key)
+    const entry = requestedPrefetchIds.get(key) || { expiresAt: Date.now() + PREFETCH_REPEAT_MS }
+    entry.ready = true
+    requestedPrefetchIds.set(key, entry)
   },
 
   // Заранее прогревает резолв следующих в очереди треков на бэке, чтобы
@@ -844,7 +832,7 @@ const usePlayerStore = create((set, get) => ({
     get().prefetchTracks(upcoming, upcoming.length)
   },
 
-  playTrack: (track, queue = [], source = null) => {
+  playTrack: (track, queue = [], source = null, { prefetchCount = 3, playContext = null } = {}) => {
     if (isOffline()) {
       const selected = downloadedTracks([track])[0]
       if (!selected) return
@@ -865,8 +853,10 @@ const usePlayerStore = create((set, get) => ({
       currentShuffleIndex: isShuffle ? shuffleIndex : -1,
       isPlaying: true,
       source,
-      playContext: capturePlayContext(source, track),
-      flowActive: source === 'flow',
+      playContext: playContext || capturePlayContext(source, track),
+      flowActive: source === 'flow' || source === 'track_flow',
+      flowSeedTrack: source === 'track_flow' ? get().flowSeedTrack : null,
+      trackFlowSession: source === 'track_flow' ? get().trackFlowSession : [],
       flowStartIndex: null,
       flowPreview: null,
       seekRequest: null,
@@ -879,8 +869,10 @@ const usePlayerStore = create((set, get) => ({
     // _resolve_cached) не даёт этому конкурировать с реальным <audio>-GET.
     // Заодно греем 2 следующих по очереди (с учётом шаффла) — переключение
     // вперёд стартует мгновенно даже сразу после клика.
-    const upcoming = [track, get().getNextTrack(1), get().getNextTrack(2)].filter(Boolean)
-    get().prefetchTracks(upcoming, upcoming.length)
+    if (prefetchCount > 0) {
+      const upcoming = [track, get().getNextTrack(1), get().getNextTrack(2)].filter(Boolean).slice(0, prefetchCount)
+      get().prefetchTracks(upcoming, upcoming.length)
+    }
   },
 
   // --- Персональный поток («Моя волна») ---
@@ -940,7 +932,7 @@ const usePlayerStore = create((set, get) => ({
         if (generation === flowPreloadGeneration && data && data.length > 0) {
           set({ flowPreload: { tracks: data, ts: Date.now() } })
           // Греем резолв первых двух треков заранее — к клику Redis уже тёплый.
-          get().prefetchTracks(data.slice(0, 2), 2)
+          get().prefetchTracks(data.slice(0, 2), 2, { checkReady: true })
         }
       })
       .catch(() => {})
@@ -1007,11 +999,59 @@ const usePlayerStore = create((set, get) => ({
       // ожидания резолва на каждом переключении — это основной сценарий,
       // где скорость важнее всего.
       get().prefetchTracks(data.slice(0, 3), 3)
-      set({ flowActive: true })
+      set({ flowActive: true, flowSeedTrack: null, trackFlowSession: [] })
       return true
     } finally {
       set({ flowLoading: false })
     }
+  },
+
+  startTrackFlow: async (track, via = 'track_flow') => {
+    if (!track) return false
+    if (!get().requireAccount()) return false
+    if (isOffline()) {
+      toast.info('Для потока по треку нужен интернет')
+      return false
+    }
+    const seedSpec = {
+      track_id: getTrackDbId(track) || null,
+      source: track.source || null,
+      external_id: track.external_id || null,
+      artist: track.artist || '',
+      title: track.title || '',
+    }
+    const ctx = capturePlayContext('track_flow', track, { kind: 'track_flow', title: track.title || null })
+    const cur = get().currentTrack
+    const sameAsCurrent = Boolean(cur) && (
+      (cur.id != null && track.id != null && String(cur.id) === String(track.id)) ||
+      (cur.source && track.source && cur.source === track.source && cur.external_id && cur.external_id === track.external_id)
+    )
+    get().recordPlayClick('flow', { track, source: 'track_flow', via })
+    if (sameAsCurrent) {
+      const isShuffle = get().isShuffle
+      set({
+        queue: [cur],
+        currentIndex: 0,
+        shuffledOrder: [0],
+        currentShuffleIndex: isShuffle ? 0 : -1,
+        isPlaying: true,
+        source: 'track_flow',
+        playContext: ctx,
+        flowActive: true,
+        flowSeedTrack: seedSpec,
+        trackFlowSession: [],
+        flowStartIndex: null,
+        flowPreview: null,
+        queuePager: null,
+      })
+    } else {
+      get().playPlaylist([track], 0, 'track_flow', null, { recordClick: false, context: ctx, flowSeedTrack: seedSpec })
+    }
+    if (track.title) {
+      toast.success(`Поток по треку «${track.title}»`)
+    }
+    void get().extendFlowIfNeeded()
+    return true
   },
 
   // В конце подборки готовит поток, затем пополняет его обычным образом.
@@ -1050,14 +1090,30 @@ const usePlayerStore = create((set, get) => ({
       try {
         // Исключаем последние прослушанные треки и весь предстоящий хвост.
         const exclude = flowExcludedTracks(get()).map((t) => t.id).join(',')
-        const { data } = await api.get('/recommendations/flow', {
-          params: {
+        const seedSpec = flowActive ? get().flowSeedTrack : null
+        let url = '/recommendations/flow'
+        let params = {
+          limit: FLOW_EXTEND_LIMIT,
+          exclude,
+          hour: new Date().getHours(),
+          sess: get()._flowSessionParam(),
+          ...(!flowActive ? { preload: 1 } : {}),
+        }
+        if (seedSpec) {
+          url = '/recommendations/flow/track'
+          params = {
+            ...(seedSpec.track_id ? { track_id: seedSpec.track_id } : {}),
+            ...(seedSpec.source ? { source: seedSpec.source } : {}),
+            ...(seedSpec.external_id ? { external_id: seedSpec.external_id } : {}),
+            ...(seedSpec.artist ? { artist: seedSpec.artist } : {}),
+            ...(seedSpec.title ? { title: seedSpec.title } : {}),
             limit: FLOW_EXTEND_LIMIT,
             exclude,
-            hour: new Date().getHours(),
-            sess: get()._flowSessionParam(),
-            ...(!flowActive ? { preload: 1 } : {}),
-          },
+            sess: get()._trackFlowSessionParam(),
+          }
+        }
+        const { data } = await api.get(url, {
+          params,
           skipErrorToast: true,
         })
         const state = get()
@@ -1229,7 +1285,7 @@ const usePlayerStore = create((set, get) => ({
   },
 
   playPlaylist: (tracks, startIndex = 0, source = null, pager = null, {
-    recordClick = true, context, shufflePrefixLength = 0,
+    recordClick = true, context, shufflePrefixLength = 0, flowSeedTrack = null,
   } = {}) => {
     if (isOffline()) {
       const selected = tracks[startIndex]
@@ -1257,7 +1313,9 @@ const usePlayerStore = create((set, get) => ({
       isPlaying: true,
       source,
       playContext: capturePlayContext(source, tracks[actualIndex], context),
-      flowActive: source === 'flow',
+      flowActive: source === 'flow' || source === 'track_flow',
+      flowSeedTrack,
+      trackFlowSession: [],
       flowStartIndex: null,
       flowPreview: null,
       seekRequest: null,
@@ -1426,7 +1484,8 @@ const usePlayerStore = create((set, get) => ({
   // сколько треков вперёд уходит очередь (advanceBy).
   _recordSkipIfNeeded: (via = 'unknown', offset = 1) => {
     if (get().guestMode) return
-    const { currentTrack, currentTime, duration, isPlaying } = get()
+    const { currentTrack, duration, isPlaying } = get()
+    const currentTime = measuredSeconds
     if (!currentTrack || !isPlaying) return
     const durationKnown = duration && !isNaN(duration) && duration > 0
     if (durationKnown && currentTime / duration >= 0.25) return
@@ -1461,7 +1520,8 @@ const usePlayerStore = create((set, get) => ({
   // трек, регулярно бросаемый на трети, — мягкий негатив для рекомендаций.
   _recordListenProgress: () => {
     if (get().guestMode) return
-    const { currentTrack, currentTime, duration } = get()
+    const { currentTrack, duration } = get()
+    const currentTime = measuredSeconds
     if (!currentTrack) return
     const durationKnown = duration && !isNaN(duration) && duration > 0
     if (!durationKnown || currentTime <= 0) return // не успел начаться — не событие
@@ -1490,7 +1550,9 @@ const usePlayerStore = create((set, get) => ({
   // _maybeRescueFlow); offset — сколько треков вперёд плеер уже запускает
   // (их _dropRejectedArtist не трогает).
   _noteFlowSignal: (track, code, { fast = false, offset = 1 } = {}) => {
-    if (!track || track.recommendation_surface !== 'flow' || track.id == null) return
+    if (!track || track.id == null) return
+    const surf = track.recommendation_surface
+    if (surf !== 'flow' && surf !== 'track_flow') return
     const entry = {
       code,
       id: String(track.id),
@@ -1499,6 +1561,18 @@ const usePlayerStore = create((set, get) => ({
       at: Date.now(),
       fast: fast || code === 'n' || code === 'd',
       protected: !!track.recommendation_protected_artist,
+    }
+    if (surf === 'track_flow') {
+      set((state) => ({
+        trackFlowSession: [...state.trackFlowSession, entry].slice(-FLOW_SESSION_MAX),
+        ...(code === 'd' ? {
+          dislikedTrackKeys: [...new Set([...state.dislikedTrackKeys, ...trackKeys(track)])],
+        } : {}),
+      }))
+      if (FLOW_NEGATIVE_CODES.has(code)) {
+        get()._dropRejectedArtist(entry.artist, offset)
+      }
+      return
     }
     set((state) => ({
       flowSession: [...state.flowSession, entry].slice(-FLOW_SESSION_MAX),
@@ -1528,6 +1602,13 @@ const usePlayerStore = create((set, get) => ({
   _flowSessionParam: () =>
     get()
       ._flowSessionEntries()
+      .map(({ code, id }) => `${code}${id}`)
+      .join(','),
+
+  _trackFlowSessionParam: () =>
+    get()
+      .trackFlowSession
+      .slice(-FLOW_SESSION_MAX)
       .map(({ code, id }) => `${code}${id}`)
       .join(','),
 
@@ -1565,8 +1646,8 @@ const usePlayerStore = create((set, get) => ({
   // доказанного. Прод, 2026-10-20: после 5+ промахов подряд следующий трек
   // нравился в 6.5% случаев, и такие серии чаще всего кончались уходом из волны.
   _maybeRescueFlow: () => {
-    const { flowActive, flowRescueAt } = get()
-    if (!flowActive) return
+    const { flowActive, flowRescueAt, flowSeedTrack } = get()
+    if (!flowActive || flowSeedTrack) return
     const session = get()._flowSessionEntries()
     let streak = 0
     for (let i = session.length - 1; i >= 0; i -= 1) {
@@ -1748,6 +1829,7 @@ const usePlayerStore = create((set, get) => ({
 usePlayerStore.subscribe((state, prev) => {
   const id = state.currentTrack?.id ?? null
   if (id === (prev.currentTrack?.id ?? null)) return
+  measuredSeconds = 0
   trackSwitch = { id, at: performance.now(), playing: state.isPlaying }
 })
 

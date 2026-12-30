@@ -526,16 +526,14 @@ if (typeof document !== 'undefined') {
   }
 }
 
-// Докачан ли элемент до конца: буфер покрывает длительность. Нужен в двух
-// местах — решить, можно ли начинать прогрев следующего трека (не отбираем
-// канал у играющего), и решить судьбу элемента после подмены (см. swapTo).
+// После перемотки конец файла может лежать в отдельном диапазоне.
+// Прогреву можно отдать полосу, только если до конца нет дыр.
 export function isFullyBuffered(el) {
   if (!el) return false
   const duration = el.duration
   if (!Number.isFinite(duration) || duration <= 0) return false
-  const buffered = el.buffered
-  if (!buffered || buffered.length === 0) return false
-  return buffered.end(buffered.length - 1) >= duration - 1
+  const ahead = bufferedAhead(el)
+  return ahead > 0 && el.currentTime + ahead >= duration - 1
 }
 
 // Сколько секунд непрерывного буфера есть впереди текущей позиции. Мера
@@ -706,7 +704,7 @@ export function hasPrimedSrc(url) {
 export function isReady(url) {
   const abs = absolutize(url)
   const idle = getIdle()
-  if (!abs || !idle || idle.src !== abs) return false
+  if (!abs || !idle || idle.error || idle.src !== abs) return false
   return idle.readyState >= idle.HAVE_FUTURE_DATA
 }
 
@@ -754,6 +752,43 @@ export function reconcile() {
   finishSwap()
 }
 
+function promoteIdle() {
+  activeIndex = 1 - activeIndex
+  // Отложенный переход, если был, состоялся: заряжаемый стал активным.
+  awaitingNext = false
+  detachPreloadWatch?.()
+}
+
+function notifySwap() {
+  swapListeners.forEach((cb) => {
+    try {
+      cb()
+    } catch {
+      /* noop */
+    }
+  })
+}
+
+// При быстром скипе запрос следующего трека уже идёт, но canplay ещё нет.
+// Сохраняем и запрос, и прочитанные байты. Ждать старта с двумя звучащими
+// слотами здесь нельзя, он может занять секунды. В фоне нужен готовый буфер.
+export function takeLoading(url) {
+  if (document.hidden || pendingRelease) return null
+  const abs = absolutize(url)
+  const idle = getIdle()
+  if (!abs || !idle || idle.src !== abs || idle.error) return null
+  if (idle.networkState !== idle.NETWORK_LOADING || idle.readyState >= idle.HAVE_FUTURE_DATA ||
+      !idle.paused || idle.seeking || idle.currentTime !== 0) return null
+
+  const previous = getActive()
+  promoteIdle()
+  idle.volume = sharedVolume
+  release(previous)
+  notifySwap()
+  diag('engine:takeLoading', { url: shortUrl(abs), ...snapshotAudio(idle) })
+  return idle
+}
+
 // Подмена активного элемента на заряженный. Возвращает элемент, который зовущей
 // стороне остаётся только play() — СИНХРОННО, в том же жесте (ended / кнопка
 // виджета). Возвращает null, если заряженного буфера нет: тогда вызывающий код
@@ -769,7 +804,7 @@ export function swapTo(url) {
     return null
   }
   const idle = getIdle()
-  if (!abs || !idle || idle.src !== abs) return null
+  if (!abs || !idle || idle.error || idle.src !== abs) return null
   // Тот же порог, что в isReady: HAVE_CURRENT_DATA означает лишь «первый кадр
   // есть» — стартовав на нём, элемент немедленно уходит в waiting, а в фоне
   // waiting неотличим от тишины. Нужен запас вперёд.
@@ -777,10 +812,7 @@ export function swapTo(url) {
 
   const swapStarted = performance.now()
   const previous = getActive()
-  activeIndex = 1 - activeIndex
-  // Отложенный переход, если был, состоялся: заряжаемый стал активным.
-  awaitingNext = false
-  detachPreloadWatch?.()
+  promoteIdle()
 
   // Старый элемент не глушим здесь и вообще не глушим, пока новый не запоёт.
   // Между play() и реальным началом воспроизведения проходит до ~170 мс (лог с
@@ -819,13 +851,7 @@ export function swapTo(url) {
   swapStartedAt = Date.now()
   watchSwapHandoff(idle)
   diag('engine:swap', { url: shortUrl(abs), ...snapshotAudio(idle) })
-  swapListeners.forEach((cb) => {
-    try {
-      cb()
-    } catch {
-      /* noop */
-    }
-  })
+  notifySwap()
   noteSpan('аудио: подмена элемента', performance.now() - swapStarted)
   return idle
 }

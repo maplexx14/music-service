@@ -1,3 +1,4 @@
+import { playedSeconds } from '../utils/listened'
 import { getTrackDbId } from '../utils/identifiers'
 import { onlineTrackUrl, retryTrackUrl } from '../services/trackSource'
 import { offlineAudioUrl, useOfflineTracks, offlineTrackKey, downloadTrack, removeOfflineTrack, cancelDownload } from '../services/offlineTracks'
@@ -6,12 +7,13 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   invalidateFlowPreload,
   noteTrackAudible,
+  recordPlayedSeconds,
   postRecommendationEvent,
   recordRecommendationImpression,
   trackLikeKey,
   usePlayerStore,
 } from '../store/playerStore'
-import { Volume2, ThumbsDown, ShieldCheck, MoreHorizontal, Check, X } from '@/components/icons'
+import { Flow, Volume2, ThumbsDown, ShieldCheck, MoreHorizontal, Check, X } from '@/components/icons'
 import { Play, Pause, SkipBack, SkipForward, Shuffle, Repeat1, ListPlus, Download, AlignLeft } from './icons/PlayerIcons'
 import LikeHeart from './LikeHeart'
 import DownloadProgress from './DownloadProgress'
@@ -35,6 +37,7 @@ import { splitArtists } from '../utils/artists'
 import BoltLoader from './BoltLoader'
 import { toast } from '../store/toastStore'
 import './Player.css'
+import './TrackDropdown.css'
 import { useLyrics } from '../hooks/useLyrics'
 import { warmThemeColor } from '../hooks/useThemeColor'
 import { useCoverColors } from '../hooks/useCoverColors'
@@ -375,6 +378,7 @@ function PlayerTrackMenu({
   isExternalTrack,
   onDislike,
   onAddToPlaylist,
+  onStartTrackFlow,
   onOpenCensor,
   onClose,
 }) {
@@ -423,7 +427,7 @@ function PlayerTrackMenu({
 
   return (
     <div
-      className="player-track-menu"
+      className="player-track-menu track-dropdown"
       role="menu"
       aria-label="Действия с треком"
       onClick={(event) => event.stopPropagation()}
@@ -432,7 +436,7 @@ function PlayerTrackMenu({
       <button
         type="button"
         role="menuitem"
-        className="player-track-menu-item"
+        className="player-track-menu-item opens-playlists"
         onClick={(event) => {
           event.stopPropagation()
           onClose()
@@ -442,6 +446,21 @@ function PlayerTrackMenu({
         <ListPlus size={17} />
         <span className="player-track-menu-label">Добавить в плейлист</span>
       </button>
+      {onStartTrackFlow && (
+        <button
+          type="button"
+          role="menuitem"
+          className="player-track-menu-item"
+          onClick={(event) => {
+            event.stopPropagation()
+            onClose()
+            onStartTrackFlow()
+          }}
+        >
+          <Flow size={17} />
+          <span className="player-track-menu-label">Поток по треку</span>
+        </button>
+      )}
       {canOfflineDownload && (
         <button
           type="button"
@@ -587,8 +606,9 @@ function PlayerInner() {
   const prefetchNext = usePlayerStore((s) => s.prefetchNext)
 
   const isMobile = useCompactLayout()
+  const flowTreeOpen = usePlayerStore((s) => s.flowTreeOpen)
   const { syncedLines, plainText, loading: lyricsLoading, error: lyricsError } = useLyrics(
-    isAuthenticated && !isMobile ? currentTrack : null,
+    isAuthenticated && !isMobile && !flowTreeOpen ? currentTrack : null,
   )
   const hasLyrics = syncedLines.length > 0 || plainText.length > 0
   const seekRequest = usePlayerStore((s) => s.seekRequest)
@@ -924,13 +944,14 @@ function PlayerInner() {
 
   // Цвет заранее нужен только полноэкранному плееру; мини-плеер нейтральный.
   useEffect(() => {
+    if (flowTreeOpen) return undefined
     const thumb = resolveCoverUrl(currentTrack?.cover_url, 'thumb')
     if (!thumb || isFullScreen) return undefined
     const idle = window.requestIdleCallback ?? ((fn) => setTimeout(fn, 1200))
     const cancel = window.cancelIdleCallback ?? clearTimeout
     const handle = idle(() => warmThemeColor(thumb))
     return () => cancel(handle)
-  }, [currentTrack?.cover_url, isFullScreen])
+  }, [currentTrack?.cover_url, isFullScreen, flowTreeOpen])
 
   useEffect(() => {
     const audio = audioRef.current
@@ -994,7 +1015,10 @@ function PlayerInner() {
         retryCountRef.current = 0
         cancelAudioRetry(audioRetryRef)
       }
-      maybeRecordPlay(audio)
+      if (usePlayerStore.getState().currentTrack?.id !== currentTrack?.id) return
+      const played = playedSeconds(audio)
+      recordPlayedSeconds(played)
+      maybeRecordPlay(audio, played)
       const sec = Math.floor(audio.currentTime)
       if (sec === lastTickSecond) return
       lastTickSecond = sec
@@ -1066,6 +1090,15 @@ function PlayerInner() {
     let lastProgressAt = Date.now()
     const noteProgress = () => {
       lastProgressAt = Date.now()
+    }
+    // Запас в 30 с часто набирается между двумя секундными тиками.
+    // Реагируем сразу, сохраняя прежний порог и приоритет играющего трека.
+    const handleBufferProgress = () => {
+      noteProgress()
+      if (!isLive() || document.hidden || audio.paused || audio.seeking || audio.error ||
+          audio.readyState < audio.HAVE_FUTURE_DATA || engine.getIdle()?.src) return
+      if (usePlayerStore.getState().currentTrack?.id !== currentTrack?.id) return
+      if (engine.bufferedAhead(audio) >= PRELOAD_MIN_BUFFER_SEC) maybePreloadNext(audio)
     }
     // Внешнему треку на самом старте нужен более длинный запас: на бэке может
     // идти резолв/сборка HLS, и до первого байта событий progress просто нет.
@@ -1246,6 +1279,8 @@ function PlayerInner() {
       // трек») тоже шлёт ended — но очередь по нему двигать нельзя, иначе один
       // переход промотал бы сразу два трека.
       if (!isLive()) return
+      if (usePlayerStore.getState().currentTrack?.id !== currentTrack?.id) return
+      recordPlayedSeconds(playedSeconds(audio))
       if (usePlayerStore.getState().isRepeatOne) {
         audio.currentTime = 0
         playWithDiag(audio, 'repeatOne')
@@ -1435,7 +1470,7 @@ function PlayerInner() {
     // progress/loadstart питают детектор зависания (см. isStalledStart):
     // пока браузер докладывает о новых байтах, загрузка живая — рвать её
     // load()'ом нельзя, даже если трек ещё не начал играть.
-    audio.addEventListener('progress', noteProgress)
+    audio.addEventListener('progress', handleBufferProgress)
     audio.addEventListener('loadstart', noteProgress)
     audio.addEventListener('canplay', noteProgress)
     document.addEventListener('visibilitychange', handleVisibility)
@@ -1496,7 +1531,7 @@ function PlayerInner() {
       document.removeEventListener('visibilitychange', logVisibility)
       clearInterval(watchdog)
       audio.removeEventListener('timeupdate', updateTime)
-      audio.removeEventListener('progress', noteProgress)
+      audio.removeEventListener('progress', handleBufferProgress)
       audio.removeEventListener('loadstart', noteProgress)
       audio.removeEventListener('canplay', noteProgress)
       document.removeEventListener('visibilitychange', handleVisibility)
@@ -1786,15 +1821,20 @@ function PlayerInner() {
       return false
     }
 
-    const audio = audioRef.current
-    if (!audio) return false
+    if (!audioRef.current) return false
     pendingAdvanceRef.current = false
-    diag('swap:start', { offset, ...snapshotAudio(audio) })
     dropHandoff()
-    audio.src = url
+    const loading = engine.takeLoading(url)
+    const audio = loading || audioRef.current
+    // Переход на ещё грузящийся элемент тоже ждёт данных. В телеметрии
+    // готовым swap остаётся только старт с HAVE_FUTURE_DATA.
+    diag('swap:start', { offset, reused: Boolean(loading), ...snapshotAudio(audio) })
     loadStartedAtRef.current = performance.now()
     swappedTrackIdRef.current = null
-    audio.load()
+    if (!loading) {
+      audio.src = url
+      audio.load()
+    }
     playWithDiag(audio, `swap:${offset > 0 ? 'next' : 'prev'}`)
     // Мост держал сессию, пока элемент перезагружался с нуля, и отпускаем мы его
     // только теперь — по той же причине, что и выше: любой промежуток без
@@ -2176,7 +2216,7 @@ function PlayerInner() {
   // не подписан на currentTime и не перерисовывается 4 раза/сек.
   // Состояние читаем императивно из store и самого <audio>; guard по ref
   // гарантирует одну запись на трек.
-  const maybeRecordPlay = (audio) => {
+  const maybeRecordPlay = (audio, played) => {
     const state = usePlayerStore.getState()
     if (state.guestMode) return
     const track = state.currentTrack
@@ -2186,14 +2226,16 @@ function PlayerInner() {
     if (dbId === null && !external) return
     const dur = audio.duration
     const listenedEnough =
-      audio.currentTime >= PLAY_RECORD_MIN_SEC ||
-      (Number.isFinite(dur) && dur > 0 && audio.currentTime / dur >= PLAY_RECORD_RATIO)
+      played >= PLAY_RECORD_MIN_SEC ||
+      (Number.isFinite(dur) && dur > 0 && played / dur >= PLAY_RECORD_RATIO)
     if (!listenedEnough) return
     // Стабильный ключ: у внешних трек id меняется после материализации.
     const playKey = track.external_id ?? track.id
     if (lastRecordedTrackIdRef.current === playKey) return
     lastRecordedTrackIdRef.current = playKey
-    postRecommendationEvent(track, 'play', Math.max(0, Math.min(1, audio.currentTime / (dur || track.duration || 1))))
+    postRecommendationEvent(track, 'play', Math.max(0, Math.min(1, played / (dur || track.duration || 1))), {
+      played_ms: Math.round(played * 1000), measurement: 'played_ranges_v1',
+    })
     invalidateFlowPreload()
     ;(async () => {
       try {
@@ -2209,7 +2251,7 @@ function PlayerInner() {
   // server delivery alone is not an impression: confirm it only when the
   // player actually switches to that track.
   useEffect(() => {
-    if (!currentTrack?.recommendation_id || currentTrack.recommendation_surface !== 'flow') return
+    if (!currentTrack?.recommendation_id || (currentTrack.recommendation_surface !== 'flow' && currentTrack.recommendation_surface !== 'track_flow')) return
     const key = `${currentTrack.recommendation_id}:${currentTrack.recommendation_position}:${currentTrack.id}`
     if (recommendationImpressionRef.current === key) return
     recommendationImpressionRef.current = key
@@ -2882,6 +2924,21 @@ function PlayerInner() {
             >
               <LikeHeart size={18} liked={!!isLiked} />
             </button>
+            {!isMobile && (
+              <button
+                type="button"
+                className="add-btn"
+                title="Поток по треку"
+                aria-label="Поток по треку"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setTrackMenuOpen(false)
+                  usePlayerStore.getState().startTrackFlow(currentTrack, 'mini_player')
+                }}
+              >
+                <Flow size={18} />
+              </button>
+            )}
             <button
               type="button"
               className={`add-btn player-track-more${trackMenuOpen ? ' is-open' : ''}`}
@@ -2905,6 +2962,7 @@ function PlayerInner() {
                 isExternalTrack={isExternalTrack}
                 onDislike={handleDislike}
                 onAddToPlaylist={handleOpenAddToPlaylist}
+                onStartTrackFlow={() => usePlayerStore.getState().startTrackFlow(currentTrack, 'player_menu')}
                 onOpenCensor={() => openCensorDialog(currentTrack)}
                 onClose={() => setTrackMenuOpen(false)}
               />
@@ -2972,13 +3030,13 @@ function PlayerInner() {
           </button>
           <button
             type="button"
-            className={`lyrics-btn${hasLyrics || lyricsError || lyricsLoading ? '' : ' disabled'}`}
+            className={`lyrics-btn${hasLyrics || lyricsError || lyricsLoading || flowTreeOpen ? '' : ' disabled'}`}
             onClick={(event) => {
               event.stopPropagation()
-              if (hasLyrics || lyricsError || lyricsLoading) openFullScreenWithTransition(true)
+              if (hasLyrics || lyricsError || lyricsLoading || flowTreeOpen) openFullScreenWithTransition(true)
             }}
-            disabled={!hasLyrics && !lyricsError && !lyricsLoading}
-            title={lyricsError ? 'Повторить загрузку текста' : hasLyrics || lyricsLoading ? 'Текст песни' : 'Текст не найден'}
+            disabled={!hasLyrics && !lyricsError && !lyricsLoading && !flowTreeOpen}
+            title={lyricsError ? 'Повторить загрузку текста' : hasLyrics || lyricsLoading || flowTreeOpen ? 'Текст песни' : 'Текст не найден'}
           >
             <AlignLeft size={18} />
           </button>

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePlayerStore } from '../store/playerStore'
-import { playbackLabel } from '../utils/playbackLabel'
+import { isTrackFlow, playbackLabel } from '../utils/playbackLabel'
 import { useScreen } from '../hooks/useScreen'
 import { usePowerSave } from '../hooks/usePowerSave'
 import api from '../services/api'
@@ -9,6 +9,7 @@ import { peekCache } from '../services/pageCache'
 export default function FlowHeading() {
   const label = usePlayerStore(playbackLabel)
   const context = usePlayerStore((state) => state.currentTrack ? state.playContext : null)
+  const trackFlow = usePlayerStore(isTrackFlow)
   const headingRef = useRef(null)
   const textRef = useRef(null)
   const lastDeckRef = useRef(false)
@@ -16,13 +17,13 @@ export default function FlowHeading() {
   const moveAnimationRef = useRef(null)
   // Текст, который сейчас виден. Новое название сначала уходит вверх и только
   // потом подменяет старое, поэтому показанный текст может отставать от label.
-  const [shownLabel, setShownLabel] = useState(label)
+  const [shown, setShown] = useState({ label, trackFlow })
   const enteringRef = useRef(false)
   const { active } = useScreen()
   const powerSave = usePowerSave()
 
   useEffect(() => {
-    if (!active || !context || context.title || context.kind === 'flow') return undefined
+    if (!active || !context || context.title || trackFlow || context.kind === 'flow') return undefined
     // У очередей из старых версий было сохранено только местоположение
     // плейлиста. Восстанавливаем имя, не требуя запускать музыку заново.
     const local = /^\/playlists\/([0-9a-f-]{36})\/?$/.exec(context.path || '')
@@ -44,7 +45,7 @@ export default function FlowHeading() {
       skipErrorToast: true,
     }).then(({ data }) => setTitle(local ? data.name : data.playlist?.title)).catch(() => {})
     return () => { cancelled = true }
-  }, [context, active])
+  }, [context, active, trackFlow])
 
   useLayoutEffect(() => {
     if (!active) return undefined
@@ -78,7 +79,7 @@ export default function FlowHeading() {
       observer.disconnect()
       document.fonts?.removeEventListener('loadingdone', fit)
     }
-  }, [shownLabel, active])
+  }, [shown, active])
 
   // Смена названия: старое уезжает вверх, новое приходит снизу. Движение идёт
   // через свойство translate, а не transform: transform уже держит scale из CSS.
@@ -87,9 +88,9 @@ export default function FlowHeading() {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
     const canMove = Boolean(text) && active && !powerSave && !document.hidden &&
       !reduced.matches && typeof text.animate === 'function'
-    if (label !== shownLabel) {
+    if (label !== shown.label || trackFlow !== shown.trackFlow) {
       if (!canMove) {
-        setShownLabel(label)
+        setShown({ label, trackFlow })
         return undefined
       }
       const leave = text.animate([
@@ -98,7 +99,7 @@ export default function FlowHeading() {
       ], { duration: 300, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' })
       leave.finished.then(() => {
         enteringRef.current = true
-        setShownLabel(label)
+        setShown({ label, trackFlow })
       }, () => {})
       // Если название сменилось ещё раз, уходящее движение отменяется здесь.
       return () => leave.cancel()
@@ -111,7 +112,7 @@ export default function FlowHeading() {
       { opacity: 1, translate: '0 0' },
     ], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' })
     return () => enter.cancel()
-  }, [label, shownLabel, active, powerSave])
+  }, [label, trackFlow, shown, active, powerSave])
 
   // После появления проигрывателя подпись уезжает наверх и уменьшается.
   // Раньше класс плеера менял layout скачком; FLIP-анимация переносит
@@ -146,7 +147,10 @@ export default function FlowHeading() {
 
   return (
     <div ref={headingRef} className="wave-heading">
-      <span ref={textRef} className="wave-heading-text">{shownLabel}</span>
+      <span ref={textRef} className="wave-heading-text">
+        {shown.trackFlow && <span className="wave-heading-kind">Поток по треку</span>}
+        {shown.label}
+      </span>
     </div>
   )
 }
