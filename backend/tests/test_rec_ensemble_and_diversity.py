@@ -373,6 +373,12 @@ def test_backfill_populates_postgres_and_warms_redis(sqlite_db):
     assert stats["redis_items"] == 1
     assert stats["redis_users"] == 1
 
+    from app.rec_stats import get_recent_positive_items
+    expected = [canonical_item_key(source="ytmusic", external_id="ext_x")]
+    assert get_recent_positive_items(uid, client=redis) == expected
+    run_backfill(sqlite_db, warm_redis=True, redis_client=redis)
+    assert get_recent_positive_items(uid, client=redis) == expected
+
     # Проверяем прогретый Redis одним pipeline-чтением
     before_pipes = redis.pipeline_calls
     prof, _step, _dt, items = fetch_batch_features_state(

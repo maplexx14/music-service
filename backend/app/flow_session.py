@@ -64,6 +64,12 @@ ORIGIN_TERM = 1.2
 NOVELTY_TERM = 1.0
 SCRIPT_TERM = 0.6
 LEARNED_TERM = 0.6
+FAMILY_TERM = 0.9
+SUBGENRE_TERM = 1.1
+VIBE_POS_TERM = 1.0
+VIBE_NEG_TERM = 2.4
+VIBE_NEG_THRESHOLD = 0.35
+ACOUSTIC_TERM = 0.55
 # Исходный порядок пула — уже результат ранжирования, поэтому без
 # свидетельств сессии он и остаётся: соседние места отличаются на шаг.
 _BASE_STEP = 0.08
@@ -119,18 +125,35 @@ class SessionState:
         self.novel_neg = Counter()
         self.script_pos = Counter()
         self.script_neg = Counter()
+        self.family_pos = Counter()
+        self.family_neg = Counter()
+        self.sub_pos = Counter()
+        self.sub_neg = Counter()
         self.positive_artists: list[str] = []
+        self.positive_item_keys: list[str] = []
+        self.negative_item_keys: list[str] = []
+        self.positive_yt_ids: list[str] = []
+        self.recent_acoustics_pos: list[list[float]] = []
+        self.recent_acoustics_neg: list[list[float]] = []
+        self.recent_skip_streak = 0
+        self.last_family_negative: Optional[str] = None
         positive_counts = Counter()
         strong_artists = set()
         recent_positive: list[str] = []
         self.pos = 0.0
         self.neg = 0.0
         self.count = 0
+        streak_open = True
         weight = 1.0
         for code, item_id in reversed(list(events)):
             meta = meta_of(item_id) or {}
             artist = meta.get("artist") or ""
             good = code in ("l", "c", "f")
+            if streak_open:
+                if good:
+                    streak_open = False
+                else:
+                    self.recent_skip_streak += 1
             if artist:
                 self.artist[artist] += _ARTIST_WEIGHTS[code] * weight
                 (self.artist_pos if good else self.artist_neg)[artist] += 1
@@ -149,8 +172,29 @@ class SessionState:
                 target[1][bool(meta["novel"])] += weight
             if meta.get("script"):
                 target[2][meta["script"]] += weight
+            s_fam = meta.get("style_family")
+            if s_fam:
+                (self.family_pos if good else self.family_neg)[s_fam] += weight
+                if not good and self.last_family_negative is None:
+                    self.last_family_negative = s_fam
+            s_sub = meta.get("style_sub")
+            if s_sub:
+                (self.sub_pos if good else self.sub_neg)[s_sub] += weight
+            ikey = meta.get("item_key")
+            if ikey:
+                bucket_keys = self.positive_item_keys if good else self.negative_item_keys
+                if ikey not in bucket_keys and len(bucket_keys) < 8:
+                    bucket_keys.append(str(ikey))
+            acoustic = meta.get("acoustic")
+            if isinstance(acoustic, (list, tuple)) and len(acoustic) >= 3:
+                acc_bucket = self.recent_acoustics_pos if good else self.recent_acoustics_neg
+                if len(acc_bucket) < 6:
+                    acc_bucket.append([float(x) for x in acoustic[:7]])
             if good:
                 self.pos += weight
+                yt_id = meta.get("yt_id")
+                if yt_id and yt_id not in self.positive_yt_ids and len(self.positive_yt_ids) < 4:
+                    self.positive_yt_ids.append(str(yt_id))
                 if artist:
                     positive_counts[artist] += 1
                     if code in STRONG_POSITIVE_CODES:
@@ -194,10 +238,31 @@ class SessionState:
         """Артисты, которых в этой сессии принимали не реже, чем отвергали."""
         return {artist for artist, n in self.artist_pos.items() if n >= self.artist_neg[artist]}
 
+    def active_mood_families(self) -> set[str]:
+        """Genre families the user is currently enjoying in this session."""
+        return {
+            fam for fam, p in self.family_pos.items()
+            if p >= 1.2 and p > 1.3 * self.family_neg.get(fam, 0.0)
+        }
+
+    def avoid_mood_families(self) -> set[str]:
+        """Genre families repeatedly rejected in this session."""
+        return {
+            fam for fam, n in self.family_neg.items()
+            if n >= 1.6 and n >= 1.5 * self.family_pos.get(fam, 0.0)
+        }
+
     def _base(self) -> float:
         return (self.pos + 1.0) / (self.pos + self.neg + 2.0)
 
-    def terms(self, artist: str, features: dict, neighbours: set) -> dict:
+    def terms(
+        self,
+        artist: str,
+        features: dict,
+        neighbours: set,
+        *,
+        audio_sim: Optional[tuple[float, float]] = None,
+    ) -> dict:
         base = self._base()
         out = {}
         if artist and self.artist.get(artist):
@@ -219,6 +284,46 @@ class SessionState:
             out["script"] = SCRIPT_TERM * _shrunk(
                 self.script_pos[script], self.script_neg[script], base
             )
+        style_info = features.get("style_v1")
+        if isinstance(style_info, (list, tuple)) and len(style_info) >= 4 and style_info[3] >= 0.65:
+            path = style_info[0] or ()
+            s_fam = path[0] if len(path) >= 1 else None
+            s_sub = path[1] if len(path) >= 2 else None
+            if s_fam and (self.family_pos[s_fam] or self.family_neg[s_fam]):
+                out["family"] = FAMILY_TERM * _shrunk(
+                    self.family_pos[s_fam], self.family_neg[s_fam], base, strength=1.5
+                )
+            if s_sub and (self.sub_pos[s_sub] or self.sub_neg[s_sub]):
+                out["subgenre"] = SUBGENRE_TERM * _shrunk(
+                    self.sub_pos[s_sub], self.sub_neg[s_sub], base, strength=1.5
+                )
+        if audio_sim is not None:
+            pos_sim, neg_sim = audio_sim
+            if pos_sim > 0.0:
+                out["vibe_pos"] = VIBE_POS_TERM * min(1.0, pos_sim)
+            if neg_sim >= VIBE_NEG_THRESHOLD:
+                excess = (neg_sim - VIBE_NEG_THRESHOLD) / max(1e-6, 1.0 - VIBE_NEG_THRESHOLD)
+                out["vibe_neg"] = -VIBE_NEG_TERM * min(1.0, excess)
+        cand_acc = features.get("acoustic_vec")
+        if isinstance(cand_acc, (list, tuple)) and len(cand_acc) >= 3:
+            acc_delta = 0.0
+            if self.recent_acoustics_pos:
+                pos_mean = [
+                    sum(row[i] for row in self.recent_acoustics_pos if i < len(row)) / len(self.recent_acoustics_pos)
+                    for i in range(len(cand_acc))
+                ]
+                pos_dist = sum((float(cand_acc[i]) - pos_mean[i]) ** 2 for i in range(len(cand_acc))) ** 0.5
+                acc_delta += max(-0.5, min(0.5, 0.35 - pos_dist))
+            if self.recent_acoustics_neg:
+                neg_mean = [
+                    sum(row[i] for row in self.recent_acoustics_neg if i < len(row)) / len(self.recent_acoustics_neg)
+                    for i in range(len(cand_acc))
+                ]
+                neg_dist = sum((float(cand_acc[i]) - neg_mean[i]) ** 2 for i in range(len(cand_acc))) ** 0.5
+                if neg_dist < 0.30:
+                    acc_delta -= (0.30 - neg_dist)
+            if abs(acc_delta) > 1e-4:
+                out["acoustic"] = ACOUSTIC_TERM * max(-1.0, min(1.0, acc_delta))
         return {name: round(value, 4) for name, value in out.items() if value}
 
 
@@ -460,6 +565,7 @@ def select(
     rescue: bool = False,
     hits: Optional[set] = None,
     style_order: Optional[Callable] = None,
+    audio_sims: Optional[dict[str, tuple[float, float]]] = None,
 ) -> tuple[list, dict]:
     """Порция из пула для варианта ``arm``: (items, {identity: доп. признаки}).
 
@@ -612,8 +718,15 @@ def select(
         identity = identity_of(item)
         item_features = features.get(identity) or {}
         artist = primary_artist_key(artist_of(item))
+        item_key = item_features.get("item_key")
+        a_sim = None
+        if audio_sims:
+            if item_key and str(item_key) in audio_sims:
+                a_sim = audio_sims[str(item_key)]
+            elif identity in audio_sims:
+                a_sim = audio_sims[identity]
         terms = (
-            session.terms(artist, item_features, neighbours)
+            session.terms(artist, item_features, neighbours, audio_sim=a_sim)
             if session is not None and not session.empty
             else {}
         )
@@ -686,12 +799,33 @@ def artist_meta_key(artist: str) -> str:
     return primary_artist_key(artist) or artist_key(artist)
 
 
-def history_meta(item_id: str, artist: str, features: dict) -> dict:
+def history_meta(
+    item_id: str,
+    artist: str,
+    features: dict,
+    *,
+    item_key: Optional[str] = None,
+    yt_id: Optional[str] = None,
+    acoustic: Optional[list[float]] = None,
+) -> dict:
     """Что помнить об отданном треке для разбора сессии (history["meta"])."""
     row = {"artist": artist_meta_key(artist)}
     for name in ("origin", "novel", "script", "protected_artist", "track_key"):
         if features.get(name) is not None:
             row[name] = features[name]
+    if item_key:
+        row["item_key"] = str(item_key)
+    if yt_id:
+        row["yt_id"] = str(yt_id)
+    style_info = features.get("style_v1")
+    if isinstance(style_info, (list, tuple)) and len(style_info) >= 4 and style_info[3] >= 0.65:
+        path = style_info[0] or ()
+        if len(path) >= 1 and path[0]:
+            row["style_family"] = str(path[0])
+        if len(path) >= 2 and path[1]:
+            row["style_sub"] = str(path[1])
+    if acoustic:
+        row["acoustic"] = [round(float(x), 4) for x in acoustic[:7]]
     return row
 
 

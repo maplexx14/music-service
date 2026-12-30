@@ -104,3 +104,14 @@ def test_genre_rollout_is_exact_and_changes_only_target_cache(monkeypatch):
     assert not flow._genre_enabled("target2")
     assert flow._ranking_context("target", {}) != initial[0]
     assert flow._ranking_context("other", {}) == initial[1]
+
+
+def test_rerank_respects_active_mood_and_avoid_families():
+    rows = [row("rock"), row("rock"), row("pop"), row("electronic")]
+    # Without active mood, rock streak is broken by pop.
+    assert gp.rerank(range(4), rows.__getitem__, ["rock", "rock"]) == [2, 0, 1, 3]
+    # With active mood on rock, streak is preserved.
+    assert gp.rerank(range(4), rows.__getitem__, ["rock", "rock"], active_moods=("rock",)) == [0, 1, 2, 3]
+    # With avoid_families on rock, pop/electronic move ahead of rock.
+    avoided = gp.rerank(range(4), rows.__getitem__, (), avoid_families=("rock",))
+    assert avoided[:2] == [2, 3]

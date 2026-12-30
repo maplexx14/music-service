@@ -41,7 +41,7 @@ from app.schemas import (
     PlaylistResponse,
     RecommendationEventPayload,
 )
-from app.dependencies import get_current_active_user
+from app.dependencies import get_current_active_user, get_current_admin_user
 from app.genre_keywords import (
     build_keyword_filters,
     infer_genre_from_text,
@@ -97,7 +97,7 @@ from app.recommendation_telemetry import (
     record_event,
     record_impression,
 )
-from app.recommendation_evaluation import user_metrics
+from app.recommendation_evaluation import admin_model_metrics, user_metrics
 from app.neutral_recommendations import NEUTRAL_GENRES, neutral_tier
 from app.routers import flow as flow_router
 
@@ -1976,9 +1976,10 @@ def _compute_recommendations(
                     )
                 }
                 if rec_v2_mode == "active":
-                    batch_pool.sort(key=lambda track: -ens_score_by_id[id(track)])
+                    # Баллы в ens_res остаются в исходном порядке batch_pool.
+                    ordered_pool = sorted(batch_pool, key=lambda track: -ens_score_by_id[id(track)])
                     recommended_tracks = diversity_rerank(
-                        batch_pool,
+                        ordered_pool,
                         lambda track: ens_score_by_id[id(track)],
                         artist_of=lambda track: effective_track_artist_title(track)[0],
                         is_exploration=lambda track: exp_by_id.get(id(track), False),
@@ -2319,6 +2320,16 @@ def get_recommendation_metrics(
 ):
     """Return recommendation funnel metrics for the current user."""
     return user_metrics(db, current_user.id, days=days)
+
+
+@router.get("/admin/model-metrics")
+def get_admin_model_metrics(
+    days: int = Query(7, ge=1, le=90),
+    current_user: User = Depends(get_current_admin_user),
+    db: Session = Depends(get_db),
+):
+    """Return loaded recommendation model metadata and online flow metrics for admins."""
+    return admin_model_metrics(db, days=days)
 
 
 @router.get("/tracks", response_model=List[TrackResponse | ExternalTrackResponse])

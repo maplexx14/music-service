@@ -70,11 +70,42 @@ def score_batch(flow_z, ranker_raw, hazard, *, beta: float, gamma: float):
     return np.asarray(flow_z, np.float32) + beta * residual - penalty, residual
 
 
+def load_audio_embeddings_128d(
+    npz_path,
+    *,
+    unwhiten_power: float = 0.75,
+) -> tuple[list[str], np.ndarray, float, float, bool]:
+    """Load 128d audio embeddings, softly un-whitening PCA tail amplification when present."""
+    with np.load(str(npz_path), allow_pickle=True) as data:
+        raw_keys = [str(k) for k in data["item_keys"]]
+        mat = np.asarray(data["audio_embs"], dtype=np.float32)
+        if mat.ndim != 2 or len(raw_keys) == 0 or mat.shape[0] != len(raw_keys):
+            return [], np.zeros((0, 0), dtype=np.float32), 0.18, 0.14, False
+        pca_proj = np.asarray(data["pca_proj"], dtype=np.float32) if "pca_proj" in data.files else None
+
+    pos_center, neg_center, unwhitened = 0.18, 0.14, False
+    if pca_proj is not None and pca_proj.ndim == 2 and pca_proj.shape[1] == mat.shape[1] and unwhiten_power > 0.0:
+        col_norms = np.linalg.norm(pca_proj, axis=0)
+        min_norm = float(np.min(col_norms))
+        max_norm = float(np.max(col_norms))
+        if min_norm > 1e-6 and (max_norm / min_norm) > 2.0:
+            inv_scale = (1.0 / np.maximum(col_norms, 1e-6)) ** float(unwhiten_power)
+            mat = mat * inv_scale[None, :]
+            pos_center, neg_center, unwhitened = 0.44, 0.39, True
+
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    mat = np.divide(mat, np.maximum(norms, 1e-6)).astype(np.float32)
+    return raw_keys, mat, pos_center, neg_center, unwhitened
+
+
 def centered_audio(
     item_keys: Sequence[str],
     pos_keys: Iterable[str],
     neg_keys: Iterable[str],
     get_vector: Callable[[str], np.ndarray | None],
+    *,
+    pos_center: float = 0.18,
+    neg_center: float = 0.14,
 ) -> dict[str, tuple[float, float, float, bool]]:
     pos_vecs = [v for ik in pos_keys if (v := get_vector(ik)) is not None][:15]
     if not pos_vecs:
@@ -91,9 +122,9 @@ def centered_audio(
         if v is None:
             out[ik] = (0.0, 0.0, 0.0, False)
             continue
-        a_pos = float(np.max(p_mat @ v)) - 0.18
+        a_pos = float(np.max(p_mat @ v)) - pos_center
         a_prev = float(np.dot(prev_vec, v))
-        a_neg = (max(0.0, float(np.max(neg_mat @ v))) - 0.14) if neg_mat is not None else 0.0
+        a_neg = (max(0.0, float(np.max(neg_mat @ v))) - neg_center) if neg_mat is not None else 0.0
         out[ik] = (a_pos, a_neg, a_prev, True)
     return out
 

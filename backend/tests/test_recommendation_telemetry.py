@@ -7,7 +7,7 @@ from app.models import (
     recommendation_impressions,
 )
 from app.recommendation_scoring import ALGORITHM_VERSION
-from app.recommendation_telemetry import record_delivery
+from app.recommendation_telemetry import lookup_delivery_features, record_delivery
 from app.schemas import TrackResponse
 from tests.conftest import auth_headers, create_user
 
@@ -25,6 +25,19 @@ def _local_track(db, title="candidate"):
     db.commit()
     db.refresh(track)
     return track
+
+
+def test_delivery_features_require_matching_identity_at_position(db):
+    user = create_user(db, username="slot-metadata")
+    first = _local_track(db, "first")
+    second = _local_track(db, "second")
+    req = record_delivery(db, user_id=user.id, items=[first, second], surface="flow",
+                          features={first.id: {"origin": "liked"}, second.id: {"origin": "local"}})
+    args = dict(user_id=user.id, request_id=req, surface="flow")
+    assert lookup_delivery_features(db, **args, position=0, track_id=second.id) is None
+    assert lookup_delivery_features(db, **args, position=0, track_id=first.id) == {"origin": "liked"}
+    assert lookup_delivery_features(db, **args, track_id=second.id) == {"origin": "local"}
+    assert lookup_delivery_features(db, **args, position=0) == {"origin": "liked"}
 
 
 def _patch_cached_recs(db, monkeypatch, cached_score=1.2345):

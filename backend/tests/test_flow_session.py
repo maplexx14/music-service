@@ -848,3 +848,51 @@ def test_rescue_prioritizes_previously_completed_tracks():
         hits=set(),
     )
     assert [item["id"] for item in ordered] == [1, 2, 0]
+
+
+def test_session_mood_vibe_and_audio_repulsion():
+    meta = {
+        "1": flow_session.history_meta(
+            "1", "band1",
+            {"style_v1": [["metal", "nu-metal"], "metal", "artist", 0.9]},
+            item_key="ytmusic:m1", yt_id="m1", acoustic=[0.8, 0.9, 0.7],
+        ),
+        "2": flow_session.history_meta(
+            "2", "band2",
+            {"style_v1": [["metal", "nu-metal"], "metal", "artist", 0.9]},
+            item_key="ytmusic:m2", yt_id="m2", acoustic=[0.8, 0.85, 0.7],
+        ),
+        "3": flow_session.history_meta(
+            "3", "pop1",
+            {"style_v1": [["pop", "dance-pop"], "pop", "artist", 0.9]},
+            item_key="ytmusic:p1", yt_id="p1", acoustic=[0.2, 0.3, 0.2],
+        ),
+        "4": flow_session.history_meta(
+            "4", "pop2",
+            {"style_v1": [["pop", "dance-pop"], "pop", "artist", 0.9]},
+            item_key="ytmusic:p2", yt_id="p2", acoustic=[0.2, 0.3, 0.2],
+        ),
+    }
+    state = flow_session.SessionState(flow_session.parse_session("l1,f2,s3,n4"), meta.get)
+    assert "metal" in state.active_mood_families()
+    assert "pop" in state.avoid_mood_families()
+    assert state.positive_item_keys == ["ytmusic:m2", "ytmusic:m1"]
+    assert state.negative_item_keys == ["ytmusic:p2", "ytmusic:p1"]
+    assert state.positive_yt_ids == ["m2", "m1"]
+    assert state.recent_skip_streak == 2
+
+    metal_terms = state.terms(
+        "band3",
+        {"style_v1": [["metal", "nu-metal"], "metal", "artist", 0.9], "item_key": "ytmusic:m3", "acoustic_vec": [0.8, 0.9, 0.7]},
+        set(),
+        audio_sim=(0.8, 0.0),
+    )
+    pop_terms = state.terms(
+        "pop3",
+        {"style_v1": [["pop", "dance-pop"], "pop", "artist", 0.9], "item_key": "ytmusic:p3", "acoustic_vec": [0.2, 0.3, 0.2]},
+        set(),
+        audio_sim=(0.0, 0.9),
+    )
+    assert metal_terms.get("vibe_pos", 0.0) > 0.0
+    assert pop_terms.get("vibe_neg", 0.0) < -1.5
+    assert sum(metal_terms.values()) > sum(pop_terms.values())

@@ -58,6 +58,15 @@ def _load_audio_128d(npz_path: Path | None) -> dict[str, np.ndarray]:
     return dict(zip(map(str, keys), embs, strict=True))
 
 
+def _load_audio_128d_with_centers(npz_path: Path | None) -> tuple[dict[str, np.ndarray], float, float]:
+    if not npz_path or not npz_path.is_file():
+        return {}, 0.18, 0.14
+    from app.der_v2_features import load_audio_embeddings_128d
+
+    keys, embs, pos_center, neg_center, _unwhitened = load_audio_embeddings_128d(npz_path)
+    return dict(zip(keys, embs, strict=True)), pos_center, neg_center
+
+
 def _fast(event_type, value):
     return event_type == "skip" and (value is None or value < 0.15)
 
@@ -109,11 +118,13 @@ class _History:
             self.negative[uid].appendleft(item)
             self.neg_expiry[uid] = ts + RECENT_NEG_TTL
 
-    def audio(self, ts, uid, items, vectors):
+    def audio(self, ts, uid, items, vectors, *, pos_center: float = 0.18, neg_center: float = 0.14):
         if not vectors or ts >= self.pos_expiry[uid]:
             return {}
         neg = self.negative[uid] if ts < self.neg_expiry[uid] else ()
-        return centered_audio(items, self.positive[uid], neg, vectors.get)
+        return centered_audio(
+            items, self.positive[uid], neg, vectors.get, pos_center=pos_center, neg_center=neg_center,
+        )
 
 
 def _legacy_z(detail: dict) -> float | None:
@@ -253,7 +264,7 @@ def build_der_v2_dataset(
     """Normalize on the entire request before any outcome/visibility filter."""
     style_events = []
     batches, timeline = _read_batches(exports_dir, extra, style_events if genre_index else None)
-    vectors = _load_audio_128d(audio_128d_npz)
+    vectors, pos_center, neg_center = _load_audio_128d_with_centers(audio_128d_npz)
     order = sorted((min(row[0]["shown_ts"] for row in rows), uid, req)
                    for (uid, req), rows in batches.items())
     state = _History()
@@ -269,7 +280,7 @@ def build_der_v2_dataset(
             cursor += 1
         rows = sorted(batches.pop((uid, req)), key=lambda row: row[0]["position"])
         z = normalize_batch([row[6] for row in rows])
-        sounds = state.audio(ts, uid, [row[2] for row in rows], vectors)
+        sounds = state.audio(ts, uid, [row[2] for row in rows], vectors, pos_center=pos_center, neg_center=neg_center)
         for i, (m, candidate, item, artist, origin, script, _, logged, legacy_z) in enumerate(rows):
             if m["rel"] is None and not include_unlabelled:
                 continue

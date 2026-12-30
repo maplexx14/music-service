@@ -83,3 +83,119 @@ def test_audio_knn_strict_floor_junk_filter_and_nan_unembedded(sqlite_db, tmp_pa
     feats = svc.score_candidates_audio(uid, ["ytmusic:ak_good", "ytmusic:unembedded_radio"], redis_client=r)
     assert not math.isnan(feats["ytmusic:ak_good"]["audio_sim_pos_z"])
     assert math.isnan(feats["ytmusic:unembedded_radio"]["audio_sim_pos_z"])
+
+
+def test_load_audio_embeddings_unwhitens_and_scores_session_vibe(tmp_path: Path):
+    from app.audio_knn import load_audio_embeddings_128d
+
+    # Synthetic PCA projection where PC0 had 10x larger natural variance than PC3
+    # (so whitening amplified PC3 by 10x).
+    proj = np.zeros((4, 4), dtype=np.float32)
+    proj[0, 0] = 1.0
+    proj[1, 1] = 2.0
+    proj[2, 2] = 5.0
+    proj[3, 3] = 10.0
+
+    # Two tracks matching on PC0 (main musical axis) and differing on noisy PC3.
+    v_a = np.array([0.7, 0.0, 0.0, 0.7], dtype=np.float32)
+    v_b = np.array([0.7, 0.0, 0.0, -0.7], dtype=np.float32)
+    v_neg = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+    npz = tmp_path / "whitened_4d.npz"
+    np.savez_compressed(
+        str(npz),
+        item_keys=np.array(["a", "b", "neg"], dtype=object),
+        audio_embs=np.vstack([v_a, v_b, v_neg]),
+        pca_proj=proj,
+    )
+    keys, mat, pos_c, neg_c, unwhitened = load_audio_embeddings_128d(npz)
+    assert unwhitened is True
+    assert pos_c == 0.44 and neg_c == 0.39
+    assert float(np.dot(mat[0], mat[1])) > 0.90  # PC0 dominates after un-whitening
+
+    svc = AudioKNNService(npz_path=npz)
+    assert svc.load() and svc._unwhitened is True
+    vibe = svc.score_session_vibe(["a", "b", "neg", "missing"], pos_keys=["a"], neg_keys=["neg"])
+    assert "missing" not in vibe
+    assert vibe["b"][0] > 0.85 and vibe["b"][1] == 0.0
+    assert vibe["neg"][1] > 0.85
+
+
+def test_retrieve_clean_tracks_filters_allowed_genres_with_list_tags(sqlite_db, tmp_path: Path):
+    v = np.zeros(128, dtype=np.float32)
+    v[0] = 1.0
+    t_seed = Track(id=new_uuid(), title="Seed", artist="RockSeed", duration=200, source="ytmusic", external_id="g_seed")
+    t_rock = Track(id=new_uuid(), title="Guitar", artist="RockBand", duration=200, source="ytmusic", external_id="g_rock")
+    t_pop = Track(id=new_uuid(), title="Synth", artist="PopBand", duration=200, source="ytmusic", external_id="g_pop")
+    sqlite_db.add_all([t_seed, t_rock, t_pop])
+    sqlite_db.commit()
+
+    npz = tmp_path / "genre_audio.npz"
+    np.savez_compressed(
+        str(npz),
+        item_keys=np.array(["ytmusic:g_seed", "ytmusic:g_rock", "ytmusic:g_pop"], dtype=object),
+        audio_embs=np.vstack([v, v, v]),
+    )
+    svc = AudioKNNService(npz_path=npz)
+    assert svc.load()
+
+    uid = new_uuid()
+    r = _FakeRedis()
+    r.lists[f"rec:user:recent_pos:{uid}"] = ["ytmusic:g_seed"]
+    genre_index = {
+        "tracks": {
+            "ytmusic:g_rock": [["rock", "alt"], "rock", "artist", 0.9],
+            "ytmusic:g_pop": [["pop", "dance-pop"], "pop", "artist", 0.9],
+        },
+        "artists": {},
+    }
+    tracks, _sims = svc.retrieve_clean_tracks(
+        sqlite_db,
+        uid,
+        limit=10,
+        exclude_ids={t_seed.id},
+        allowed_genres={"rock"},
+        genre_index=genre_index,
+        redis_client=r,
+    )
+    assert [t.external_id for t in tracks] == ["g_rock"]
+
+
+def test_retrieve_similar_to_item_filters_seed_and_genre(sqlite_db, tmp_path: Path):
+    v_rock = np.zeros(128, dtype=np.float32)
+    v_rock[0] = 1.0
+    v_near = np.zeros(128, dtype=np.float32)
+    v_near[0] = 0.90
+    v_near[1] = 0.435
+
+    t_seed = Track(id=new_uuid(), title="Seed Rock", artist="RockSeed", duration=200, source="ytmusic", external_id="sim_seed")
+    t_rock = Track(id=new_uuid(), title="Near Rock", artist="RockB", duration=200, source="ytmusic", external_id="sim_rock")
+    t_pop = Track(id=new_uuid(), title="Near Pop", artist="PopB", duration=200, source="ytmusic", external_id="sim_pop")
+    t_junk = Track(id=new_uuid(), title="Near Rock (Slowed)", artist="RockC", duration=200, source="ytmusic", external_id="sim_junk")
+    sqlite_db.add_all([t_seed, t_rock, t_pop, t_junk])
+    sqlite_db.commit()
+
+    npz = tmp_path / "sim_audio.npz"
+    np.savez_compressed(
+        str(npz),
+        item_keys=np.array(["ytmusic:sim_seed", "ytmusic:sim_rock", "ytmusic:sim_pop", "ytmusic:sim_junk"], dtype=object),
+        audio_embs=np.vstack([v_rock, v_near, v_near, v_near]),
+    )
+    svc = AudioKNNService(npz_path=npz)
+    assert svc.load()
+
+    genre_index = {
+        "tracks": {
+            "ytmusic:sim_rock": [["rock", "alt"], "rock", "artist", 0.9],
+            "ytmusic:sim_pop": [["pop", "dance"], "pop", "artist", 0.9],
+        },
+        "artists": {},
+    }
+    tracks, sims = svc.retrieve_similar_to_item(
+        sqlite_db,
+        "ytmusic:sim_seed",
+        limit=10,
+        allowed_genres={"rock"},
+        genre_index=genre_index,
+    )
+    assert [t.external_id for t in tracks] == ["sim_rock"]
+    assert sims["ytmusic:sim_rock"] > 0.85

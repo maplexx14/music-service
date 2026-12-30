@@ -258,7 +258,18 @@ def passes_gate(new, baseline):
             and new["hazard_at_5"] <= baseline["hazard_at_5"] + 0.005)
 
 
-def train_candidate(X, meta, *, out_dir, founder_uid, test_from=None, beta=0.35, gamma=1.0):
+def train_candidate(
+    X,
+    meta,
+    *,
+    out_dir,
+    founder_uid,
+    test_from=None,
+    beta=0.35,
+    gamma=1.0,
+    tune_blend=False,
+    unwhitened_audio=False,
+):
     splits, dates = temporal_split(meta, test_from)
     sizes = {k: len(v) for k, v in splits.items()}
     for key in ("train", "validation", "calibration", "test"):
@@ -282,17 +293,66 @@ def train_candidate(X, meta, *, out_dir, founder_uid, test_from=None, beta=0.35,
     logits = hazard.predict(_pool([X[i] for i in cal]), prediction_type="RawFormulaVal")
     scale, bias = fit_calibration(logits, [meta[i]["hazard"] for i in cal])
 
+    # Store calibration in the CBM. Serving predict_proba needs no second transform.
+    old_scale, old_bias = hazard.get_scale_and_bias()
+    hazard.set_scale_and_bias(old_scale * scale, old_bias * scale + bias)
+
     # The test set is isolated from model selection, fitting and calibration.
     first = _parse_ts(dates["test"])
     offset = next(i for i, m in enumerate(meta) if m["batch_ts"] >= first)
+
+    if tune_blend:
+        cal_start = _parse_ts(dates["calibration"])
+        cal_offset = next(i for i, m in enumerate(meta) if m["batch_ts"] >= cal_start)
+        cal_slice_x = X[cal_offset:offset]
+        cal_slice_meta = meta[cal_offset:offset]
+        cal_ix = [i - cal_offset for i in cal]
+        cal_rows = [cal_slice_meta[i] for i in cal_ix]
+        cal_base_scores = np.asarray([m["flow_z"] for m in cal_rows], dtype=np.float32)
+        cal_base = evaluate_predictions(cal_rows, cal_base_scores, founder_uid=founder_uid)
+        best_passing_obj = -1e9
+        best_passing_pair = None
+        best_any_obj = -1e9
+        best_any_pair = (beta, gamma)
+        for b_cand in (0.35, 0.45, 0.55):
+            for g_cand in (1.0, 1.25, 1.5):
+                cal_all_scores, _ = predict_requests(
+                    (ranker, hazard), cal_slice_x, cal_slice_meta, beta=b_cand, gamma=g_cand
+                )
+                cm = evaluate_predictions(cal_rows, cal_all_scores[cal_ix], founder_uid=founder_uid)
+                obj = (
+                    cm["non_founder_gauc"]
+                    + 0.35 * cm["founder_gauc"]
+                    + 0.5 * cm["ndcg_at_5"]
+                    - 0.5 * cm["hazard_at_5"]
+                )
+                if obj > best_any_obj:
+                    best_any_obj = obj
+                    best_any_pair = (b_cand, g_cand)
+                if passes_gate(cm, cal_base) and obj > best_passing_obj:
+                    best_passing_obj = obj
+                    best_passing_pair = (b_cand, g_cand)
+        if best_passing_pair is not None:
+            beta, gamma = best_passing_pair
+            logger.info(
+                "Tuned blend on calibration split (gate passed): beta=%.2f gamma=%.2f (obj=%.4f)",
+                beta, gamma, best_passing_obj,
+            )
+        else:
+            beta, gamma = best_any_pair
+            logger.info(
+                "Tuned blend on calibration split (fallback): beta=%.2f gamma=%.2f (obj=%.4f)",
+                beta, gamma, best_any_obj,
+            )
+
     test_x, test_meta = X[offset:], meta[offset:]
     ix = [i - offset for i in splits["test"]]
     rows = [test_meta[i] for i in ix]
     outcomes = [m["hazard"] for m in rows]
     base = np.asarray([m["flow_z"] for m in rows], dtype=np.float32)
+    # Compute pre-calibration scores with original scale/bias temporarily restored
+    hazard.set_scale_and_bias(old_scale, old_bias)
     raw_scores, raw_hazard = predict_requests((ranker, hazard), test_x, test_meta, beta=beta, gamma=gamma)
-    # Store calibration in the CBM. Serving predict_proba needs no second transform.
-    old_scale, old_bias = hazard.get_scale_and_bias()
     hazard.set_scale_and_bias(old_scale * scale, old_bias * scale + bias)
     scores, probs = predict_requests((ranker, hazard), test_x, test_meta, beta=beta, gamma=gamma)
     baseline = evaluate_predictions(rows, base, founder_uid=founder_uid)
@@ -304,7 +364,8 @@ def train_candidate(X, meta, *, out_dir, founder_uid, test_from=None, beta=0.35,
         "last_refit_outcome": _iso(max(meta[i]["outcome_ts"] for i in splits["refit"])),
         "last_calibration_outcome": _iso(max(meta[i]["outcome_ts"] for i in cal)),
         "ranker_trees": ranker.tree_count_, "hazard_trees": hazard.tree_count_,
-        "beta": beta, "gamma": gamma, "features": schema(X), "cat_features": DER_V2_CAT_FEATURES,
+        "beta": beta, "gamma": gamma, "unwhitened_audio": bool(unwhitened_audio),
+        "features": schema(X), "cat_features": DER_V2_CAT_FEATURES,
         "feature_sources": {k: dict(Counter(meta[i]["feature_source"] for i in splits[k]))
                             for k in ("refit", "calibration", "test")},
         "calibration": {"method": "platt", "embedded_in_cbm": True, "scale": scale, "bias": bias,
@@ -334,6 +395,7 @@ def main() -> None:
     parser.add_argument("--founder-uid", type=str, default=os.getenv("BOLT_GENRE_ACTIVE_ID") or None)
     parser.add_argument("--beta", type=float, default=0.35, help="Residual ranker blend weight")
     parser.add_argument("--gamma", type=float, default=1.0, help="Hazard penalty weight")
+    parser.add_argument("--tune-blend", action="store_true", help="Tune beta/gamma on calibration split")
     parser.add_argument("--test-from", type=_parse_ts, help="First test bucket in ISO 8601, e.g. 2026-12-27T14:00:00Z")
     parser.add_argument("--genre-index", type=Path)
     args = parser.parse_args()
@@ -355,8 +417,16 @@ def main() -> None:
         if args.genre_index and not index:
             raise ValueError("Missing genre index")
         X, meta = build_der_v2_dataset(exp_dir, audio_128d_npz=args.audio_npz, include_unlabelled=True, genre_index=index)
-        report = train_candidate(X, meta, out_dir=args.out_dir, founder_uid=args.founder_uid,
-                                 beta=args.beta, gamma=args.gamma, test_from=args.test_from)
+        unwhitened_audio = False
+        if args.audio_npz and args.audio_npz.is_file():
+            from app.der_v2_features import load_audio_embeddings_128d
+
+            unwhitened_audio = bool(load_audio_embeddings_128d(args.audio_npz)[4])
+        report = train_candidate(
+            X, meta, out_dir=args.out_dir, founder_uid=args.founder_uid,
+            beta=args.beta, gamma=args.gamma, test_from=args.test_from,
+            tune_blend=args.tune_blend, unwhitened_audio=unwhitened_audio,
+        )
         print(json.dumps(report, ensure_ascii=False, indent=2))
     finally:
         if tmp_ctx is not None:

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.artist_utils import artist_key
 from app.models import Track, recommendation_events
+from app.rec_features import canonical_item_key
 
 BUCKET_HOURS = {
     "morning": tuple(range(5, 11)),
@@ -77,14 +78,27 @@ def build_context_profile(
         return {"artist": {}, "genre": {}}
     now_utc = _utc(now, datetime.now(timezone.utc))
     cutoff = now_utc - timedelta(days=_WINDOW_DAYS)
+    genre_index = None
+    try:
+        from app import genre_policy
+
+        loaded = genre_policy.load_index()
+        genre_index = loaded if loaded else None
+    except Exception:  # noqa: BLE001
+        genre_index = None
     stmt = (
         select(
             recommendation_events.c.artist,
             recommendation_events.c.event_type,
             recommendation_events.c.value,
             recommendation_events.c.occurred_at,
+            recommendation_events.c.track_id,
+            recommendation_events.c.source,
+            recommendation_events.c.external_id,
             Track.artist,
             Track.genre,
+            Track.source,
+            Track.external_id,
         )
         .select_from(
             recommendation_events.outerjoin(Track, Track.id == recommendation_events.c.track_id)
@@ -99,7 +113,19 @@ def build_context_profile(
     )
     artist_scores: dict[str, float] = {}
     genre_scores: dict[str, float] = {}
-    for event_artist, event_type, value, occurred_at, track_artist, genre in db.execute(stmt):
+    for (
+        event_artist,
+        event_type,
+        value,
+        occurred_at,
+        track_id,
+        ev_source,
+        ev_external_id,
+        track_artist,
+        genre,
+        track_source,
+        track_external_id,
+    ) in db.execute(stmt):
         et_norm = str(event_type or "").lower()
         weight = _EVENT_WEIGHTS.get(et_norm)
         if weight is None:
@@ -141,6 +167,21 @@ def build_context_profile(
         if key:
             artist_scores[key] = artist_scores.get(key, 0.0) + signal
         genre_key = _normalise(genre)
+        if not genre_key and genre_index is not None:
+            try:
+                from app import genre_policy
+
+                ikey = canonical_item_key(
+                    track_id=track_id,
+                    source=track_source or ev_source,
+                    external_id=track_external_id or ev_external_id,
+                )
+                info = genre_policy.label(genre_index, ikey, event_artist or track_artist or "")
+                fam = genre_policy.family({"style_v1": info})
+                if fam:
+                    genre_key = _normalise(fam)
+            except Exception:  # noqa: BLE001
+                pass
         if genre_key:
             genre_scores[genre_key] = genre_scores.get(genre_key, 0.0) + signal
 
@@ -153,8 +194,31 @@ def build_context_profile(
 
 def context_bonus(track: Any, profile: dict[str, dict[str, float]]) -> float:
     """Combine artist and genre context into a bounded ranking hint."""
-    artist = artist_key(getattr(track, "artist", None) if not isinstance(track, dict) else track.get("artist"))
-    genre = _normalise(getattr(track, "genre", None) if not isinstance(track, dict) else track.get("genre"))
+    is_dict = isinstance(track, dict)
+    artist = artist_key(track.get("artist") if is_dict else getattr(track, "artist", None))
+    genre = _normalise(track.get("genre") if is_dict else getattr(track, "genre", None))
+    if not genre:
+        genre_map = profile.get("genre") or {}
+        if genre_map:
+            try:
+                from app import genre_policy
+
+                style_v1 = track.get("style_v1") if is_dict else getattr(track, "style_v1", None)
+                fam = genre_policy.family({"style_v1": style_v1}) if style_v1 else None
+                if not fam:
+                    idx = genre_policy.load_index()
+                    if idx:
+                        ikey = canonical_item_key(
+                            track_id=track.get("id") if is_dict else getattr(track, "id", None),
+                            source=track.get("source") if is_dict else getattr(track, "source", None),
+                            external_id=track.get("external_id") if is_dict else getattr(track, "external_id", None),
+                        )
+                        info = genre_policy.label(idx, ikey, (track.get("artist") if is_dict else getattr(track, "artist", None)) or "")
+                        fam = genre_policy.family({"style_v1": info})
+                if fam:
+                    genre = _normalise(fam)
+            except Exception:  # noqa: BLE001
+                pass
     artist_score = (profile.get("artist") or {}).get(artist, 0.0)
     genre_score = (profile.get("genre") or {}).get(genre, 0.0)
     return max(-1.0, min(1.0, 0.7 * artist_score + 0.3 * genre_score))

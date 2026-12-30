@@ -73,3 +73,51 @@ def test_context_profile_uses_bucket_recency_and_feedback(db):
 def test_context_profile_is_empty_without_client_context(db):
     user = create_user(db, username="no-context-user")
     assert build_context_profile(db, user.id, None) == {"artist": {}, "genre": {}}
+
+
+def test_context_profile_falls_back_to_genre_policy_when_track_genre_empty(db, monkeypatch):
+    from app import genre_policy
+
+    fake_index = {
+        "tracks": {},
+        "artists": {
+            "riffband": [["rock", "alt"], "rock", "artist", 0.9],
+            "popstar": [["pop", "synthpop"], "pop", "artist", 0.9],
+        },
+    }
+    monkeypatch.setattr(genre_policy, "load_index", lambda *a, **kw: fake_index)
+
+    user = create_user(db, username="context-fallback-user")
+    t_rock = Track(title="Riff", artist="RiffBand", genre=None, duration=180)
+    t_pop = Track(title="Dance", artist="PopStar", genre="", duration=180)
+    db.add_all([t_rock, t_pop])
+    db.commit()
+    now = datetime.now(timezone.utc)
+    db.execute(
+        recommendation_events.insert(),
+        [
+            {
+                "user_id": user.id,
+                "track_id": t_rock.id,
+                "artist": t_rock.artist,
+                "event_type": "like",
+                "client_hour": 20,
+                "occurred_at": now,
+            },
+            {
+                "user_id": user.id,
+                "track_id": t_pop.id,
+                "artist": t_pop.artist,
+                "event_type": "dislike",
+                "client_hour": 20,
+                "occurred_at": now,
+            },
+        ],
+    )
+    db.commit()
+
+    profile = build_context_profile(db, user.id, "evening", now=now)
+    assert profile["genre"]["rock"] > 0
+    assert profile["genre"]["pop"] < 0
+    assert context_bonus({"artist": "OtherRock", "genre": "", "style_v1": [["rock"], "rock", "artist", 0.9]}, profile) > 0
+    assert context_bonus({"artist": "OtherPop", "genre": "", "style_v1": [["pop"], "pop", "artist", 0.9]}, profile) < 0

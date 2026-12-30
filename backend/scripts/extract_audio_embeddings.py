@@ -163,14 +163,20 @@ def _fetch_deezer_preview_bytes(artist: str, title: str, client) -> Optional[byt
     return None
 
 
-def _whitened_pca(mat: np.ndarray, out_dim: int = DEEP_AUDIO_DIM, eps: float = 1e-4) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Whitened PCA (N, D) -> (N, out_dim) + (mean, proj_matrix), с L2-нормировкой."""
+def _whitened_pca(
+    mat: np.ndarray,
+    out_dim: int = DEEP_AUDIO_DIM,
+    eps: float = 1e-4,
+    whiten_power: float = 0.25,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Softly whitened PCA (N, D) -> (N, out_dim) + (mean, proj_matrix), с L2-нормировкой."""
     n, d = mat.shape
     k = min(out_dim, d, max(1, n - 1))
     mean = mat.mean(axis=0, keepdims=True).astype(np.float32)
     centered = (mat - mean).astype(np.float32)
     _, s, vt = np.linalg.svd(centered, full_matrices=False)
-    scale = 1.0 / np.sqrt((s[:k] ** 2) / max(1, n - 1) + eps)
+    var = (s[:k] ** 2) / max(1, n - 1) + eps
+    scale = 1.0 / np.power(var, 0.5 * float(whiten_power))
     proj = (vt[:k].T * scale[None, :]).astype(np.float32)
     reduced = centered @ proj
     norms = np.linalg.norm(reduced, axis=1, keepdims=True)

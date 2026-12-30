@@ -112,20 +112,36 @@ def family(row):
     return info[0][0] if info and info[3] >= MIN_CONF else None
 
 
-def rerank(pool, get, previous=(), *, diverse=True, strength=1., lock_first=False, window=6, kind=None, negative=True):
+def rerank(
+    pool,
+    get,
+    previous=(),
+    *,
+    diverse=True,
+    strength=1.,
+    lock_first=False,
+    window=6,
+    kind=None,
+    negative=True,
+    active_moods=(),
+    avoid_families=(),
+):
     """Stable bounded rerank. Never inject unknown tracks as a diversity reward."""
     remaining = list(pool)
     result = []
     tail = list(previous)[-6:]
+    active_set = set(active_moods or ())
+    avoid_set = set(avoid_families or ())
     while remaining:
         def cost(i):
             row = get(remaining[i])
             g = family(row)
             penalty = (row.get("style_inputs") or [0])[-1]
             repeat = 0.
-            if diverse and g:
+            if diverse and g and g not in active_set:
                 repeat = 3.5 if tail[-2:] == [g, g] else 0
-            return i + strength*((4*penalty if negative else 0)+repeat)
+            session_avoid = 2.5 if (g and g in avoid_set) else 0.
+            return i + strength*((4*penalty if negative else 0)+repeat+session_avoid)
         best = 0
         if not (lock_first and not result) and family(get(remaining[0])):
             choices = [i for i in range(min(window,len(remaining))) if family(get(remaining[i]))

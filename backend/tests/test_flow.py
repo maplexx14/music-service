@@ -3322,6 +3322,14 @@ def test_flow_rejected_artist_keys_counts_collection_as_good():
     assert flow_router.flow_rejected_artist_keys(rows, {"a": 2}) == set()
 
 
+def test_severely_rejected_artist_keys():
+    rows_5 = [("skip", None, "BadArt", f"s{i}", "") for i in range(5)]
+    assert flow_router.severely_rejected_artist_keys(rows_5) == {"badart"}
+    assert flow_router.severely_rejected_artist_keys(rows_5, {"badart": 1}) == set()
+    rows_4 = [("skip", None, "BadArt", f"s{i}", "") for i in range(4)]
+    assert flow_router.severely_rejected_artist_keys(rows_4) == set()
+
+
 def test_artist_rejected_in_flow_loses_catalog_but_keeps_liked(db):
     """Один лайкнутый трек артиста, остальные его песни юзер скипает сразу.
     Штраф веса видит только последние 300 скипов и не видит внешних — артист
@@ -4651,3 +4659,115 @@ def test_refill_per_artist_follows_the_discovery_slider():
     assert flow_router._refill_per_artist(0.5) == 2
     assert flow_router._refill_per_artist(1.0) == 1
     assert flow_router._refill_per_artist(-1.0) == 4 and flow_router._refill_per_artist(2.0) == 1
+
+
+def test_track_flow_requires_seed(client, db):
+    user = create_user(db, username="track-flow-noseed")
+    headers = auth_headers(client, username=user.username)
+    resp = client.get("/api/recommendations/flow/track", headers=headers)
+    assert resp.status_code == 400
+
+
+def test_track_flow_excludes_seed_dislikes_junk_and_does_not_write_flow_history(client, db, monkeypatch):
+    from app.cache import get_cache
+
+    user = create_user(db, username="track-flow-user")
+    headers = auth_headers(client, username=user.username)
+    seed_track = Track(
+        title="Chop Suey!",
+        artist="System Of A Down",
+        duration=210,
+        source="ytmusic",
+        external_id="seed_vid_1",
+    )
+    disliked_track = Track(
+        title="Hated Song",
+        artist="DislikedBand",
+        duration=200,
+        source="ytmusic",
+        external_id="bad_vid_1",
+    )
+    db.add_all([seed_track, disliked_track])
+    db.flush()
+    db.execute(
+        user_track_skips.insert().values(
+            user_id=user.id, track_id=disliked_track.id, skip_count=1, disliked=True
+        )
+    )
+    db.commit()
+
+    async def fake_radio(vid):
+        assert vid == "seed_vid_1"
+        return [
+            _external("System Of A Down", "Toxicity", "soad_2"),
+            _external("System Of A Down", "Chop Suey!", "seed_vid_1"),
+            _external("DislikedBand", "Hated Song", "bad_vid_1"),
+            _external("Korn", "Freak On A Leash (Slowed)", "korn_junk"),
+            _external("Korn", "Freak On A Leash", "korn_1"),
+            _external("Deftones", "Change", "deftones_1"),
+            _external("Linkin Park", "Numb", "lp_1"),
+            _external("Rage Against The Machine", "Bulls On Parade", "ratm_1"),
+        ]
+
+    async def fake_lastfm(request, artist, title):
+        return [
+            _external("Slipknot", "Duality", "slip_1"),
+            ExternalTrackResponse(
+                id="soundcloud:sc_broken",
+                source="soundcloud",
+                external_id="sc_broken",
+                title="Broken Track",
+                artist="BrokenBand",
+                duration=180,
+                stream_url="",
+            ),
+            ExternalTrackResponse(
+                id="soundcloud:sc_ok",
+                source="soundcloud",
+                external_id="sc_ok",
+                title="Valid Track",
+                artist="ValidSCBand",
+                duration=180,
+                stream_url="http://localhost:8000/api/soundcloud/stream/tok-ok",
+            ),
+        ]
+
+    async def fake_hits(request, artist):
+        return [_external("Audioslave", "Like a Stone", "audio_1")]
+
+    async def empty_pool(*args, **kwargs):
+        return []
+
+    monkeypatch.setattr(flow_router, "_radio_pool", fake_radio)
+    monkeypatch.setattr(flow_router, "_lastfm_pool", fake_lastfm)
+    monkeypatch.setattr(flow_router, "_similar_hits_pool", fake_hits)
+    monkeypatch.setattr(flow_router, "_favorite_artist_pool", empty_pool)
+    monkeypatch.setattr(flow_router.ytdlp, "_schedule_audio_matches", lambda items: None)
+    monkeypatch.setattr(flow_router, "get_audio_knn", lambda: None)
+
+    resp = client.get(
+        f"/api/recommendations/flow/track?track_id={seed_track.id}&limit=6&exclude=ytmusic:lp_1",
+        headers=headers,
+    )
+    assert resp.status_code == 200, resp.text
+    items = resp.json()
+    assert len(items) == 6
+    ext_ids = {t["external_id"] for t in items}
+    assert "seed_vid_1" not in ext_ids
+    assert "bad_vid_1" not in ext_ids
+    assert "korn_junk" not in ext_ids
+    assert "lp_1" not in ext_ids
+    assert "sc_broken" not in ext_ids
+    for item in items:
+        assert item.get("stream_url"), f"missing stream_url for {item}"
+        if item["source"] == "ytmusic":
+            assert item["stream_url"].startswith("http://testserver/")
+            assert item["stream_url"].endswith(f"/api/ytdlp/stream/{item['external_id']}")
+        elif item["external_id"] == "sc_ok":
+            assert item["stream_url"] == "http://testserver/api/soundcloud/stream/tok-ok"
+    # Seed artist must not appear in slot 0.
+    assert items[0]["artist"] != "System Of A Down"
+    assert all(t["recommendation_surface"] == "track_flow" for t in items)
+    assert all(t["recommendation_reason"] == "track_flow" for t in items)
+    # Must NOT pollute personal flow history.
+    assert get_cache(flow_router._history_key(user.id)) is None

@@ -61,6 +61,7 @@ class DERV2Service:
         self.model_dir = Path(model_dir) if model_dir is not None else _DEFAULT_DER_V2_DIR
         self.ready = False
         self.with_genres = False
+        self.unwhitened_audio = False
         self.shadow = None
         self.version = "der-v2"
         self.beta = 0.35
@@ -86,23 +87,29 @@ class DERV2Service:
             beta = 0.35
             gamma = 1.0
             version = "der-v2-residual-pairwise-hazard"
+            unwhitened_audio = False
             if meta_path.is_file():
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 beta = float(meta.get("beta", beta))
                 gamma = float(meta.get("gamma", gamma))
                 version = str(meta.get("version", version))
+                unwhitened_audio = bool(meta.get("unwhitened_audio", False))
             if (ranker.feature_names_ != hazard.feature_names_ or
                     ranker.feature_names_ not in (DER_V2_FEATURES, DER_V2_FEATURES + genre_policy.FEATURES)):
                 raise ValueError("Incompatible DER feature schema")
             with self._lock:
                 self.with_genres = ranker.feature_names_ != DER_V2_FEATURES
+                self.unwhitened_audio = unwhitened_audio
                 self._ranker = ranker
                 self._hazard = hazard
                 self.beta = beta
                 self.gamma = gamma
                 self.version = version
                 self.ready = True
-            logger.info("der_v2 loaded (%s, beta=%.2f, gamma=%.2f) from %s", version, beta, gamma, self.model_dir)
+            logger.info(
+                "der_v2 loaded (%s, beta=%.2f, gamma=%.2f, unwhitened_audio=%s) from %s",
+                version, beta, gamma, unwhitened_audio, self.model_dir,
+            )
             return True
         except Exception:  # noqa: BLE001
             logger.warning("der_v2 load failed from %s", self.model_dir, exc_info=True)
@@ -179,9 +186,14 @@ class DERV2Service:
         audio_scores: dict[str, tuple[float, float, float, bool]] = {}
         if audio_svc is not None and getattr(audio_svc, "ready", False):
             try:
-                audio_scores = audio_svc.score_candidates_audio_centered(
-                    user_id, item_keys, redis_client=redis_client
-                )
+                try:
+                    audio_scores = audio_svc.score_candidates_audio_centered(
+                        user_id, item_keys, redis_client=redis_client, unwhitened=self.unwhitened_audio
+                    )
+                except TypeError:
+                    audio_scores = audio_svc.score_candidates_audio_centered(
+                        user_id, item_keys, redis_client=redis_client
+                    )
             except Exception:  # noqa: BLE001
                 logger.warning("der_v2 audio scoring failed user=%s", user_id, exc_info=True)
 
@@ -229,17 +241,53 @@ class DERV2Service:
             item_prev_cnt=item_cnts,
             audio_hits=audio_hits,
             feature_rows=rows,
-            shadow=self._shadow_scores(rows, candidates, flow_z_arr),
+            shadow=self._shadow_scores(
+                rows,
+                candidates,
+                flow_z_arr,
+                audio_svc=audio_svc,
+                user_id=user_id,
+                item_keys=item_keys,
+                redis_client=redis_client,
+            ),
         )
 
 
-    def _shadow_scores(self, rows, candidates, flow_z):
+    def _shadow_scores(
+        self,
+        rows,
+        candidates,
+        flow_z,
+        *,
+        audio_svc=None,
+        user_id=None,
+        item_keys=None,
+        redis_client=None,
+    ):
         model = self.shadow
         if model is None:
             return None
         try:
             from catboost import Pool
-            features = [row + c["features"]["style_inputs"] for row, c in zip(rows, candidates)]
+            base_rows = rows
+            if (
+                model.unwhitened_audio != self.unwhitened_audio
+                and audio_svc is not None
+                and getattr(audio_svc, "ready", False)
+                and user_id
+                and item_keys
+            ):
+                try:
+                    shadow_audio = audio_svc.score_candidates_audio_centered(
+                        user_id, item_keys, redis_client=redis_client, unwhitened=model.unwhitened_audio
+                    )
+                    base_rows = [
+                        row[:-3] + list(shadow_audio.get(ik, (0.0, 0.0, 0.0))[:3])
+                        for row, ik in zip(rows, item_keys)
+                    ]
+                except Exception:  # noqa: BLE001
+                    base_rows = rows
+            features = [row + c["features"]["style_inputs"] for row, c in zip(base_rows, candidates)]
             data = Pool(features, cat_features=DER_V2_CAT_IDX, thread_count=1)
             raw = model._ranker.predict(data, thread_count=1)
             risk = model._hazard.predict_proba(data, thread_count=1)[:, 1]

@@ -90,3 +90,52 @@ def test_train_der_v2_dataset_has_no_intra_request_future_leakage(tmp_path: Path
     assert X[2][ua_cnt_idx] > 0.0
     assert X[2][ua_fskip_idx] > 0.0
     assert meta[0]["hazard"] == 1
+
+
+def test_der_v2_isolates_whitened_base_from_unwhitened_shadow():
+    from unittest.mock import patch
+
+    def _make_stub(unwhitened_audio: bool, version: str):
+        s = DERV2Service(model_dir=Path("/nonexistent"))
+        s.ready = True
+        s.version = version
+        s.unwhitened_audio = unwhitened_audio
+        s.with_genres = unwhitened_audio
+        ranker = MagicMock()
+        ranker.predict.return_value = np.array([0.2, -0.2], dtype=np.float32)
+        hazard = MagicMock()
+        hazard.predict_proba.return_value = np.array([[0.8, 0.2], [0.6, 0.4]], dtype=np.float32)
+        s._ranker = ranker
+        s._hazard = hazard
+        return s
+
+    base = _make_stub(False, "base-whitened")
+    shadow = _make_stub(True, "shadow-unwhitened")
+    base.shadow = shadow
+
+    calls = []
+
+    class _StubAudio:
+        ready = True
+
+        def score_candidates_audio_centered(self, user_id, item_keys, *, redis_client=None, unwhitened=None):
+            calls.append(unwhitened)
+            val = 0.5 if unwhitened else 0.1
+            return {ik: (val, 0.0, val, True) for ik in item_keys}
+
+    candidates = [
+        {"track_id": "t1", "source": "local", "artist": "A", "title": "1", "features": {"origin": "radio", "style_inputs": [1, 0, 0, 0, 0]}},
+        {"track_id": "t2", "source": "local", "artist": "B", "title": "2", "features": {"origin": "radio", "style_inputs": [1, 0, 0, 0, 0]}},
+    ]
+    with patch("app.rec_stats.fetch_batch_features_state", return_value=({}, 0, 0, [(0, 0.0), (0, 0.0)])):
+        res_with = base.score_candidates_batch(
+            user_id="u1", candidates=candidates, flow_scores=[1.0, 0.5], audio_svc=_StubAudio()
+        )
+        assert calls == [False, True]
+        assert res_with.shadow and res_with.shadow[0]["version"] == "shadow-unwhitened"
+        base.shadow = None
+        res_without = base.score_candidates_batch(
+            user_id="u1", candidates=candidates, flow_scores=[1.0, 0.5], audio_svc=_StubAudio()
+        )
+        assert res_with.scores == res_without.scores
+        assert res_with.hazard_probs == res_without.hazard_probs

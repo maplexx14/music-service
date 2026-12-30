@@ -6926,7 +6926,7 @@ _TRACK_FLOW_MODEL_VERSION = "track-flow-v1"
 
 
 async def _resolve_track_flow_yt_seed(
-    request: Request, artist: str, title: str
+    request: Request, artist: str, title: str, *, strict: bool = False
 ) -> Optional[str]:
     """Find and cache a YouTube Music videoId matching (artist, title)."""
     if not artist and not title:
@@ -6934,7 +6934,8 @@ async def _resolve_track_flow_yt_seed(
     norm_artist, norm_title = _norm_key(artist, title)
     if not norm_artist and not norm_title:
         return None
-    key = f"flow:track_yt_seed:{norm_artist}|{norm_title}"
+    cache_mode = "strict" if strict else "loose"
+    key = f"flow:track_yt_seed:v2:{cache_mode}:{norm_artist}|{norm_title}"
     cached = await get_cache_async(key)
     if cached is not None:
         return str(cached) if cached else None
@@ -6948,18 +6949,68 @@ async def _resolve_track_flow_yt_seed(
                 continue
             cand_art, cand_tit = effective_track_artist_title(item)
             na, nt = _norm_key(cand_art, cand_tit)
-            if norm_title and nt == norm_title and (not norm_artist or na == norm_artist or norm_artist in na or na in norm_artist):
+            title_match = bool(norm_title) and (
+                nt == norm_title
+                or (
+                    len(norm_title) >= 5
+                    and len(nt) >= 5
+                    and (norm_title in nt or nt in norm_title)
+                )
+            )
+            artist_match = (
+                not norm_artist
+                or same_artist(artist, cand_art)
+                or norm_artist in na
+                or na in norm_artist
+            )
+            if title_match and artist_match:
                 vid = str(ext)
                 break
-        if vid is None and results:
-            first_ext = getattr(results[0], "external_id", None)
+        if vid is None and not strict and results:
+            first = results[0]
+            first_ext = getattr(first, "external_id", None)
             if first_ext:
-                vid = str(first_ext)
+                cand_art, cand_tit = effective_track_artist_title(first)
+                na, nt = _norm_key(cand_art, cand_tit)
+                seed_tokens = {
+                    tok for tok in f"{norm_artist} {norm_title}".split() if len(tok) >= 4
+                }
+                cand_tokens = {tok for tok in f"{na} {nt}".split() if len(tok) >= 4}
+                if seed_tokens and (seed_tokens & cand_tokens):
+                    vid = str(first_ext)
     except Exception:  # noqa: BLE001
         logger.warning("track_flow yt seed resolve failed for %s", query, exc_info=True)
         return None
     await set_cache_async(key, vid or "", expire=_TRACK_YT_SEED_TTL if vid else 600)
     return vid
+
+
+async def _sc_related_pool(
+    request: Request, track_id: str, limit: int = 25
+) -> List[ExternalTrackResponse]:
+    """Cached SoundCloud native track-to-track radio (api-v2 /tracks/{id}/related)."""
+    tid = str(track_id or "").strip()
+    if not tid:
+        return []
+    key = f"flow:track_sc_rel:{tid}"
+    cached = await get_cache_async(key)
+    if cached is not None:
+        return [ExternalTrackResponse(**t) for t in cached]
+
+    async def _fetch() -> List[ExternalTrackResponse]:
+        try:
+            tracks = await soundcloud.related_soundcloud_tracks(request, tid, limit=limit)
+        except Exception:  # noqa: BLE001
+            logger.warning("track_flow sc related failed for %s", tid, exc_info=True)
+            return []
+        await set_cache_async(
+            key,
+            [t.model_dump(mode="json") for t in tracks],
+            expire=_RADIO_TTL if tracks else 300,
+        )
+        return tracks
+
+    return await _pool_single_flight(key, _fetch)
 
 
 def _load_track_flow_exclusions(db: Session, user_id: UUIDString) -> tuple[set, set, set, set]:
@@ -7139,6 +7190,7 @@ async def get_track_flow(
     seed_artist = (artist or "").strip()
     seed_title = (title or "").strip()
     seed_album = ""
+    seed_duration = 0.0
 
     # Enrich seed metadata from DB when available.
     db_track: Optional[Track] = None
@@ -7157,6 +7209,7 @@ async def get_track_flow(
         seed_artist = seed_artist or (db_track.artist or "").strip()
         seed_title = seed_title or (db_track.title or "").strip()
         seed_album = (db_track.album or "").strip()
+        seed_duration = float(getattr(db_track, "duration", 0) or 0)
 
     seed_artist, seed_title = effective_artist_title(
         seed_title, seed_artist, source=seed_source or "", album=seed_album
@@ -7174,6 +7227,13 @@ async def get_track_flow(
     primary_seed_artist = primary_artist_key(seed_artist)
     seed_norm_key = _norm_key(seed_artist, seed_title)
     seed_is_junk = _is_junk_version(seed_title)
+    seed_is_mix_or_edit = seed_is_junk or bool(
+        re.search(
+            r"\b(?:mix|remix|edit|mashup|bootleg|flip|микс|ремикс)\b",
+            seed_title or "",
+            re.IGNORECASE,
+        )
+    )
     seed_script = script_of(seed_artist, seed_title)
 
     genre_index = genre_policy.load_index()
@@ -7207,36 +7267,93 @@ async def get_track_flow(
     if all(seed_norm_key):
         excl_keys.add(seed_norm_key)
 
-    # Identify skipped YT videoIds in current track-flow session so continuation uses only accepted/neutral ones.
+    # Parse ordered SoundCloud IDs from exclude for source-aware continuation.
+    client_sc_ids: list[str] = []
+    for part in (exclude or "").split(","):
+        part = part.strip()
+        if part.lower().startswith("soundcloud:") and ":" in part:
+            sc_id = part.split(":", 1)[1].strip()
+            if sc_id and sc_id not in client_sc_ids:
+                client_sc_ids.append(sc_id)
+
+    # Identify skipped and positive YT/SC IDs in current track-flow session.
     skipped_yt_ids: set[str] = set()
+    skipped_sc_ids: set[str] = set()
+    positive_yt_ids: list[str] = []
+    positive_sc_ids: list[str] = []
     for code, item_id in flow_session.parse_session(sess):
+        raw_id = str(item_id)
+        low_id = raw_id.lower()
         if code in ("n", "s", "d"):
-            raw_id = str(item_id)
-            if raw_id.startswith("ytmusic:"):
-                skipped_yt_ids.add(raw_id[8:])
+            if low_id.startswith("soundcloud:"):
+                skipped_sc_ids.add(raw_id.split(":", 1)[1])
+            elif low_id.startswith("ytmusic:"):
+                skipped_yt_ids.add(raw_id.split(":", 1)[1])
             else:
                 skipped_yt_ids.add(raw_id)
+                skipped_sc_ids.add(raw_id)
+        elif code in ("p", "l", "c"):
+            if low_id.startswith("soundcloud:"):
+                sc_val = raw_id.split(":", 1)[1]
+                if sc_val and sc_val not in positive_sc_ids:
+                    positive_sc_ids.append(sc_val)
+            elif low_id.startswith("ytmusic:"):
+                yt_val = raw_id.split(":", 1)[1]
+                if yt_val and yt_val not in positive_yt_ids:
+                    positive_yt_ids.append(yt_val)
+            elif raw_id and raw_id not in positive_yt_ids:
+                positive_yt_ids.append(raw_id)
 
+    seed_sc_id = seed_ext if (seed_source == "soundcloud" and seed_ext) else None
     seed_yt_id = (
         seed_ext
         if (seed_source == "ytmusic" and seed_ext)
-        else await _resolve_track_flow_yt_seed(request, seed_artist, seed_title)
+        else await _resolve_track_flow_yt_seed(
+            request, seed_artist, seed_title, strict=(seed_source == "soundcloud")
+        )
     )
-    continuation_yt_ids = [
-        vid for vid in client_yt_videos
-        if vid and vid != seed_yt_id and vid not in skipped_yt_ids
-    ][-2:]
+
+    continuation_sc_ids: list[str] = []
+    for sc_id in [*positive_sc_ids, *reversed(client_sc_ids)]:
+        if sc_id and sc_id != seed_sc_id and sc_id not in skipped_sc_ids and sc_id not in continuation_sc_ids:
+            continuation_sc_ids.append(sc_id)
+            if len(continuation_sc_ids) >= 2:
+                break
+
+    yt_cont_cap = 1 if seed_sc_id else 2
+    continuation_yt_ids: list[str] = []
+    for vid in [*positive_yt_ids, *reversed(client_yt_videos)]:
+        if vid and vid != seed_yt_id and vid not in skipped_yt_ids and vid not in continuation_yt_ids:
+            continuation_yt_ids.append(vid)
+            if len(continuation_yt_ids) >= yt_cont_cap:
+                break
 
     audio_knn_svc = get_audio_knn()
+    knn_seed_key = seed_item_key
     seed_vec = audio_knn_svc.get_vector(seed_item_key) if audio_knn_svc is not None else None
+    if seed_vec is None and audio_knn_svc is not None and seed_yt_id:
+        alt_key = f"ytmusic:{seed_yt_id}"
+        alt_vec = audio_knn_svc.get_vector(alt_key)
+        if alt_vec is not None:
+            knn_seed_key = alt_key
+            seed_vec = alt_vec
 
     tasks: list[tuple[str, Any]] = []
-    if seed_yt_id:
-        tasks.append(("track_radio", _radio_pool(seed_yt_id)))
-    for cont_vid in continuation_yt_ids:
-        tasks.append(("continuation_radio", _radio_pool(cont_vid)))
-    if seed_artist and seed_title:
-        tasks.append(("track_lastfm", _lastfm_pool(request, seed_artist, seed_title)))
+    if seed_sc_id:
+        tasks.append(("track_sc_radio", _sc_related_pool(request, seed_sc_id, limit=max(25, limit * 3))))
+        for cont_sc in continuation_sc_ids:
+            tasks.append(("continuation_sc_radio", _sc_related_pool(request, cont_sc, limit=20)))
+        if seed_yt_id:
+            tasks.append(("track_radio", _radio_pool(seed_yt_id)))
+            for cont_vid in continuation_yt_ids[:1]:
+                tasks.append(("continuation_radio", _radio_pool(cont_vid)))
+    else:
+        if seed_yt_id:
+            tasks.append(("track_radio", _radio_pool(seed_yt_id)))
+        for cont_vid in continuation_yt_ids:
+            tasks.append(("continuation_radio", _radio_pool(cont_vid)))
+        if seed_artist and seed_title:
+            tasks.append(("track_lastfm", _lastfm_pool(request, seed_artist, seed_title)))
     if primary_seed_artist:
         tasks.append(("similar_artist_hit", _similar_hits_pool(request, primary_seed_artist)))
     if audio_knn_svc is not None and seed_vec is not None:
@@ -7246,7 +7363,7 @@ async def get_track_flow(
                 _track_flow_retrieve_audio_knn,
                 telemetry_bind,
                 audio_knn_svc,
-                seed_item_key,
+                knn_seed_key,
                 limit=max(20, limit * 2),
                 exclude_ids=excl_ids,
                 exclude_external_ids=excl_ext,
@@ -7256,21 +7373,50 @@ async def get_track_flow(
 
     gathered = await asyncio.gather(*(coro for _name, coro in tasks), return_exceptions=True)
 
+    min_cand_dur = 25.0 if (0 < seed_duration < 75.0 or seed_source == "soundcloud") else 45.0
+    if seed_duration > 480.0:
+        max_cand_dur = max(600.0, min(7200.0, seed_duration * 3.0))
+    elif seed_source == "soundcloud" and seed_is_mix_or_edit:
+        max_cand_dur = 2400.0
+    else:
+        max_cand_dur = 600.0
+
     candidates: list[tuple[str, int, Any, Optional[float]]] = []
-    seen_ident: set[str] = set()
+    seen_ident: dict[str, int] = {}
+    origins_by_ident: dict[str, set[str]] = {}
     for (origin, _coro), res in zip(tasks, gathered):
         if isinstance(res, Exception) or not res:
             continue
         if origin == "track_audio_knn":
             tracks_list, sims_map = res
-            items_iter = ((t, sims_map.get(_flow_item_identity(t))) for t in tracks_list)
+            items_iter = []
+            for t in tracks_list:
+                t_key = canonical_item_key(
+                    track_id=str(t.id) if getattr(t, "id", None) is not None else None,
+                    source=getattr(t, "source", None),
+                    external_id=getattr(t, "external_id", None),
+                    artist=getattr(t, "artist", None),
+                    title=getattr(t, "title", None),
+                )
+                sim_val = sims_map.get(t_key)
+                if sim_val is None:
+                    sim_val = sims_map.get(_flow_item_identity(t))
+                items_iter.append((t, sim_val))
         else:
             items_iter = ((t, None) for t in res)
         for pos, (cand, knn_sim) in enumerate(items_iter):
             if not _track_flow_is_playable(cand):
                 continue
             ident = _flow_item_identity(cand)
-            if not ident or ident in seen_ident:
+            if not ident:
+                continue
+            if ident in seen_ident:
+                origins_by_ident.setdefault(ident, set()).add(origin)
+                if knn_sim is not None:
+                    c_idx = seen_ident[ident]
+                    prev_orig, prev_pos, prev_cand, prev_sim = candidates[c_idx]
+                    if prev_sim is None or float(knn_sim) > float(prev_sim):
+                        candidates[c_idx] = (prev_orig, prev_pos, prev_cand, knn_sim)
                 continue
             c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
             c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
@@ -7285,18 +7431,22 @@ async def get_track_flow(
                 continue
             if disliked_artist_keys and (set(artist_part_keys(c_art)) & disliked_artist_keys):
                 continue
-            if not seed_is_junk and _is_junk_version(c_tit):
+            if not seed_is_mix_or_edit and _is_junk_version(c_tit):
                 continue
             dur = float((cand.get("duration") if isinstance(cand, dict) else getattr(cand, "duration", 0)) or 0)
-            if dur > 0 and (dur < 60.0 or dur > 600.0):
+            if dur > 0 and (dur < min_cand_dur or dur > max_cand_dur):
                 continue
-            seen_ident.add(ident)
+            seen_ident[ident] = len(candidates)
+            origins_by_ident[ident] = {origin}
             candidates.append((origin, pos, cand, knn_sim))
 
-    # Fallback: fill with seed artist catalog if too few candidates came back.
+    # Fallback: fill with seed artist catalog (same source!) if too few candidates came back.
     if len(candidates) < limit * 2 and primary_seed_artist:
+        fallback_source = "soundcloud" if seed_source == "soundcloud" else "ytmusic"
         try:
-            fallback_pool = await _favorite_artist_pool(request, primary_seed_artist)
+            fallback_pool = await _favorite_artist_pool(
+                request, primary_seed_artist, source=fallback_source
+            )
             for pos, cand in enumerate(fallback_pool or ()):
                 if not _track_flow_is_playable(cand):
                     continue
@@ -7311,45 +7461,101 @@ async def get_track_flow(
                 c_norm = _norm_key(c_art, c_tit)
                 if all(c_norm) and c_norm in excl_keys:
                     continue
-                if not seed_is_junk and _is_junk_version(c_tit):
+                if not seed_is_mix_or_edit and _is_junk_version(c_tit):
                     continue
-                seen_ident.add(ident)
+                seen_ident[ident] = len(candidates)
+                origins_by_ident[ident] = {"seed_artist"}
                 candidates.append(("seed_artist", pos, cand, None))
         except Exception:  # noqa: BLE001
             logger.warning("track_flow fallback artist pool failed for %s", primary_seed_artist)
 
+    if seed_source == "soundcloud" and len(candidates) < limit and primary_seed_artist:
+        try:
+            sc_fb_pool = await _soundcloud_pool(request, primary_seed_artist)
+            for pos, cand in enumerate(sc_fb_pool or ()):
+                if not _track_flow_is_playable(cand):
+                    continue
+                ident = _flow_item_identity(cand)
+                if not ident or ident in seen_ident:
+                    continue
+                c_ext = getattr(cand, "external_id", None)
+                c_src = getattr(cand, "source", None)
+                if c_ext and (str(c_ext) in excl_ext or f"{c_src}:{c_ext}" in excl_ext):
+                    continue
+                c_art, c_tit = _flow_item_artist_title(cand)
+                c_norm = _norm_key(c_art, c_tit)
+                if all(c_norm) and c_norm in excl_keys:
+                    continue
+                if not seed_is_mix_or_edit and _is_junk_version(c_tit):
+                    continue
+                seen_ident[ident] = len(candidates)
+                origins_by_ident[ident] = {"seed_sc_artist"}
+                candidates.append(("seed_sc_artist", pos, cand, None))
+        except Exception:  # noqa: BLE001
+            logger.warning("track_flow fallback SC pool failed for %s", primary_seed_artist)
+
     def _score_candidate(origin: str, pos: int, cand, knn_sim: Optional[float]) -> float:
         c_art, c_tit = _flow_item_artist_title(cand)
-        if origin == "track_lastfm":
+        if origin == "track_sc_radio":
+            score = 1.30 + max(0.0, 0.18 * (1.0 - pos / 25.0))
+        elif origin == "continuation_sc_radio":
+            score = 1.05
+        elif origin == "track_lastfm":
             score = 1.25
         elif origin == "track_radio":
             score = 1.15 + max(0.0, 0.15 * (1.0 - pos / 25.0))
         elif origin == "continuation_radio":
             score = 0.95
         elif origin == "track_audio_knn":
-            score = 0.85 + 0.85 * max(0.0, float(knn_sim or 0.0) - 0.50)
+            score = 0.95
         elif origin == "similar_artist_hit":
-            score = 0.75
+            score = 0.55 if seed_source == "soundcloud" else 0.75
+        elif origin == "seed_sc_artist":
+            score = 0.40
         else:
             score = 0.30
 
+        ident = _flow_item_identity(cand)
         c_id = cand.get("id") if isinstance(cand, dict) else getattr(cand, "id", None)
-        c_src = cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)
+        c_src = ((cand.get("source") if isinstance(cand, dict) else getattr(cand, "source", None)) or "").strip().lower()
         c_ext = cand.get("external_id") if isinstance(cand, dict) else getattr(cand, "external_id", None)
         c_key = canonical_item_key(
             track_id=str(c_id) if c_id is not None else None,
-            source=c_src,
+            source=c_src or None,
             external_id=c_ext,
             artist=c_art,
             title=c_tit,
         )
-        if seed_vec is not None and audio_knn_svc is not None:
+
+        # Same-source affinity
+        if seed_source == "soundcloud":
+            if c_src == "soundcloud":
+                score += 0.30
+            elif c_src == "ytmusic" and origin != "track_audio_knn":
+                score -= 0.15
+        elif seed_source == "ytmusic" and c_src == "ytmusic":
+            score += 0.10
+
+        # Multi-source consensus bonus
+        extra_sources = len(origins_by_ident.get(ident, ())) - 1
+        if extra_sources > 0:
+            score += min(0.35, 0.25 * extra_sources)
+
+        # Single calibrated audio cosine block (no double-counting with origin score)
+        cos: Optional[float] = None
+        if knn_sim is not None:
+            cos = float(knn_sim)
+        elif seed_vec is not None and audio_knn_svc is not None:
             c_vec = audio_knn_svc.get_vector(c_key)
             if c_vec is not None:
                 cos = float(seed_vec @ c_vec)
-                score += 1.20 * max(0.0, cos - 0.35)
-                if cos < 0.20:
-                    score -= 0.90 * (0.20 - cos)
+        if cos is not None:
+            unwhitened = bool(getattr(audio_knn_svc, "_unwhitened", False))
+            cos_mid = 0.45 if unwhitened else 0.25
+            cos_low = 0.28 if unwhitened else 0.10
+            score += 1.20 * max(0.0, cos - cos_mid)
+            if cos < cos_low:
+                score -= 0.90 * (cos_low - cos)
 
         if seed_family and genre_index:
             c_lbl = genre_policy.label(genre_index, c_key, c_art)
@@ -7446,11 +7652,14 @@ async def get_track_flow(
         )
         mix.append(payload)
         item_id = payload.get("id")
+        ident = _flow_item_identity(cand)
         delivery_scores[item_id] = rounded_score
         delivery_features[item_id] = {
             "origin": origin,
             "seed_item_key": seed_item_key,
             "seed_artist": primary_seed_artist,
+            "seed_source": seed_source or "unknown",
+            "consensus_origins": sorted(origins_by_ident.get(ident, {origin})),
         }
 
     if mix:

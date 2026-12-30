@@ -157,14 +157,10 @@ def lookup_delivery_features(
     ]
     if surface:
         conditions.append(recommendation_impressions.c.surface == surface)
+    # A position is only meaningful within this request and must agree with
+    # any supplied track identity (the same rule as mark_impression_visible).
     if position is not None:
-        row = db.execute(
-            select(recommendation_impressions.c.features)
-            .where(and_(*conditions, recommendation_impressions.c.position == position))
-            .limit(1)
-        ).scalar_one_or_none()
-        if isinstance(row, dict):
-            return row
+        conditions.append(recommendation_impressions.c.position == position)
     local_identity = (
         recommendation_impressions.c.track_id == track_id
         if track_id is not None
@@ -184,7 +180,7 @@ def lookup_delivery_features(
         conditions.append(local_identity)
     elif provider_identity is not None:
         conditions.append(provider_identity)
-    else:
+    elif position is None:
         return None
     row = db.execute(
         select(recommendation_impressions.c.features)

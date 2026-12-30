@@ -988,6 +988,58 @@ def _own_playlist(db, user, artist, titles):
     db.commit()
 
 
+@pytest.mark.parametrize("mode", ["active", "shadow"])
+def test_logged_ensemble_scores_follow_track_after_rerank(client, db, monkeypatch, mode):
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from app import mainstream
+    from app.models import recommendation_impressions
+    from app.routers import recommendations as library
+
+    user = create_user(db, username="home-score-check")
+    _own_playlist(db, user, "SeedArtist", [f"seed {i}" for i in range(5)])
+
+    async def external(*args, **kwargs):
+        return [
+            _external(f"song{i}", artist=f"Group{i // 3}", title=f"Recording {i}")
+            for i in range(30)
+        ]
+
+    expected = {}
+
+    def score(*, candidates, **kwargs):
+        # Лучший трек пришёл последним. После сортировки запись всё ещё должна
+        # содержать три исходных балла именно этой песни.
+        for i, item in enumerate(candidates):
+            expected[item["external_id"]] = (i + 1, i + 100, i + 200)
+        n = len(candidates)
+        return SimpleNamespace(
+            scores=[i + 1 for i in range(n)], cb_scores=[i + 100 for i in range(n)],
+            nn_scores=[i + 200 for i in range(n)], ua_prev_cnt=[1] * n, item_prev_cnt=[1] * n,
+        )
+
+    monkeypatch.setattr(library, "_external_recommendation_pool", external)
+    monkeypatch.setattr(mainstream, "available", lambda: False)
+    monkeypatch.setattr(library, "rec_v2_assignment_for_user", lambda *args: (mode, "test"))
+    monkeypatch.setattr(library, "get_ensemble", lambda: SimpleNamespace(score_candidates_batch=score))
+    response = client.get(
+        "/api/recommendations/?limit=20", headers=auth_headers(client, username="home-score-check"),
+    )
+    assert response.status_code == 200
+    served = response.json()["tracks"]
+    imp = recommendation_impressions.c
+    rows = db.execute(
+        select(imp.external_id, imp.features)
+        .where(imp.request_id == served[0]["recommendation_id"])
+        .order_by(imp.position)
+    ).all()
+    assert len(rows) == 20
+    assert [ext for ext, _ in rows] == [track["external_id"] for track in served]
+    for ext, features in rows:
+        meta = features.get("shadow_v2", features)
+        assert (meta["ensemble"], meta["cb_score"], meta["nn_score"]) == expected[ext]
+
+
 def test_home_keeps_only_hits_of_non_favorite_artists(client, db, monkeypatch):
     """Лента живёт по тому же мейнстрим-правилу, что и волна."""
     from app import mainstream
@@ -1073,3 +1125,114 @@ def test_home_external_pool_puts_similar_hits_first(monkeypatch):
     ))
 
     assert [t.title for t in pool][:2] == ["Big hit", "Similar"]
+
+
+def test_admin_model_metrics_requires_admin_and_aggregates_outcomes(client, db):
+    from datetime import datetime, timezone
+    from app.models import recommendation_impressions
+
+    normal_user = create_user(db, username="metrics-normal-user")
+    admin_user = create_user(db, username="metrics-admin-user")
+    admin_user.is_admin = True
+    db.commit()
+
+    normal_headers = auth_headers(client, username="metrics-normal-user")
+    admin_headers = auth_headers(client, username="metrics-admin-user")
+
+    assert client.get("/api/recommendations/admin/model-metrics", headers=normal_headers).status_code == 403
+
+    now = datetime.now(timezone.utc)
+    db.execute(
+        recommendation_impressions.insert(),
+        [
+            {
+                "user_id": normal_user.id,
+                "request_id": "req-m1",
+                "surface": "flow",
+                "position": 0,
+                "source": "ytmusic",
+                "external_id": "e1",
+                "artist": "RockA",
+                "title": "Good Song",
+                "shown_at": now,
+                "visible": True,
+                "algorithm_version": "flow-v20",
+                "features": {
+                    "der_model_version": "der-v2-genre-v2",
+                    "rec_v2_bucket": "forced_active",
+                    "rec_v2_mode": "active",
+                    "origin": "audio_knn",
+                    "novel": True,
+                    "audio_hit": True,
+                    "hazard": 0.25,
+                },
+            },
+            {
+                "user_id": normal_user.id,
+                "request_id": "req-m1",
+                "surface": "flow",
+                "position": 1,
+                "source": "ytmusic",
+                "external_id": "e2",
+                "artist": "PopB",
+                "title": "Skipped Song",
+                "shown_at": now,
+                "visible": True,
+                "algorithm_version": "flow-v20",
+                "features": {
+                    "der_model_version": "der-v2-genre-v2",
+                    "rec_v2_bucket": "forced_active",
+                    "rec_v2_mode": "active",
+                    "origin": "radio",
+                    "novel": False,
+                    "audio_hit": False,
+                    "hazard": 0.75,
+                },
+            },
+        ],
+    )
+    db.execute(
+        recommendation_events.insert(),
+        [
+            {
+                "user_id": normal_user.id,
+                "request_id": "req-m1",
+                "surface": "flow",
+                "position": 0,
+                "source": "ytmusic",
+                "external_id": "e1",
+                "event_type": "like",
+                "occurred_at": now,
+            },
+            {
+                "user_id": normal_user.id,
+                "request_id": "req-m1",
+                "surface": "flow",
+                "position": 1,
+                "source": "ytmusic",
+                "external_id": "e2",
+                "event_type": "skip",
+                "value": 0.05,
+                "occurred_at": now,
+            },
+        ],
+    )
+    db.commit()
+
+    resp = client.get("/api/recommendations/admin/model-metrics?days=7", headers=admin_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total_visible"] == 2
+    assert body["total_users"] == 1
+    assert len(body["online"]) == 1
+    row = body["online"][0]
+    assert row["model"] == "der-v2-genre-v2"
+    assert row["bucket"] == "forced_active"
+    assert row["good_rate"] == 0.5
+    assert row["skip_rate"] == 0.5
+    assert row["fast_skip_rate"] == 0.5
+    assert row["like_rate"] == 0.5
+    assert row["novel_share"] == 0.5
+    assert row["audio_hit_share"] == 0.5
+    assert row["mean_hazard"] == 0.5
+    assert {o["origin"] for o in body["origins"]} == {"audio_knn", "radio"}
