@@ -115,7 +115,9 @@ from app.diversity import (
     weighted_order,
 )
 from app.audio_knn import get_audio_knn
+from app import genre_policy
 from app.der_v2 import get_der_v2
+from app.der_v2_features import SNAPSHOT_KEY, snapshot
 from app.rec_ensemble import get_ensemble
 from app.rec_rollout import (
     PIPELINE_VERSION,
@@ -1692,6 +1694,10 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
 
     return {
         "user_id": user_id,
+        "style_profile": genre_policy.online_profile(
+            db, user_id, recommendation_events, Track, liked_playlist_id, collection_rows,
+            disliked_rows, pref_genres,
+        ),
         "liked_track_ids": [track.id for track, _added_at in liked],
         "liked_artists": list(
             dict.fromkeys(
@@ -1756,6 +1762,7 @@ def _taste_profile(db: Session, user_id: UUIDString) -> dict:
         # прослушиваниями». Квота лайков не применяет ни то, ни другое — скип
         # лайка только сдвигает его кулдаун (см. _liked_candidates).
         "skipped_ids": skipped_ids,
+        "skipped_keys": skipped_keys,
         "recent_keys": recent_keys,
         "recent_video_ids": recent_video_ids,
         "skipped_external_ids": skipped_external_ids,
@@ -3618,8 +3625,14 @@ def _pc_meta_key(user_id: UUIDString) -> str:
     return flow_pc_meta_key(user_id)
 
 
+def _genre_enabled(user_id):
+    target = os.getenv("BOLT_GENRE_ACTIVE_ID", "").strip()
+    return bool(target and user_id and str(user_id) == target)
+
+
 def _ranking_context(user_id: UUIDString, history: dict) -> str:
-    return f"flow:{user_id}:" + "|".join(
+    version = "genre-model1" if _genre_enabled(user_id) else "genres1"
+    return f"flow:{version}:{user_id}:" + "|".join(
         str(value) for value in list(history.get("ids") or [])[-50:]
     )
 
@@ -3825,8 +3838,9 @@ async def _take_ready_portion(
     остаток возвращается готовой порцией (_store_leftover)."""
     key = _ready_key(user_id)
     # Одним пакетом (get_cache_async склеивает одновременные чтения в MGET).
-    payload, negative_at = await asyncio.gather(
-        get_cache_async(key), get_cache_async(negative_signal_key(user_id))
+    payload, negative_at, explicit_at = await asyncio.gather(
+        get_cache_async(key), get_cache_async(negative_signal_key(user_id)),
+        get_cache_async(f"flow:explicit:{user_id}"),
     )
     if not isinstance(payload, dict):
         return None, "none"
@@ -3837,6 +3851,8 @@ async def _take_ready_portion(
     if payload.get("algorithm_version") != ALGORITHM_VERSION:
         return None, "version"
     created = float(payload.get("created") or 0)
+    if explicit_at and float(explicit_at) >= float(payload.get("profile_started") or created):
+        return None, "explicit"
     if time.time() - created > _READY_MAX_AGE:
         return None, "stale"
 
@@ -3968,6 +3984,7 @@ async def _deliver_portion(
     # and later feedback without materialising provider tracks first.
     delivery_scores = {}
     delivery_features = {}
+    style_tail = list(history.get("styles") or [])[-2:]
     for position, item in enumerate(mix):
         identity = _flow_item_identity(item)
         score = scores.get(identity, 0.0)
@@ -3991,7 +4008,12 @@ async def _deliver_portion(
             item["recommendation_reason"] = "new_artist"
         delivery_scores[item.get("id")] = score
         if identity in features:
-            delivery_features[item.get("id")] = features[identity]
+            logged = dict(features[identity])
+            g = genre_policy.family(logged)
+            if g:
+                logged["style_third"] = style_tail == [g, g]
+                style_tail = (style_tail + [g])[-2:]
+            delivery_features[item.get("id")] = logged
         if preload:
             delivery_features[item.get("id")] = {
                 **(delivery_features.get(item.get("id")) or {}),
@@ -4010,6 +4032,10 @@ async def _deliver_portion(
     await set_cache_async(
         _history_key(user_id),
         {
+            "styles": (list(history.get("styles") or []) + [
+                g for item in recorded
+                if (g := genre_policy.family(features.get(_flow_item_identity(item)) or {}))
+            ])[-6:],
             "ids": _history_ids_after(history, recorded),
             "keys": [list(k) for k in dict.fromkeys(
                 tuple(k) for k in old_keys + returned_keys
@@ -4299,7 +4325,9 @@ async def _compute_flow(
     requested_ratio = discovery_ratio(current_user)
     # Ползунки «Тонкой настройки» (app/flow_tuning.py); середина — как было.
     tuning = flow_tuning(current_user)
+    profile_started = time.time()
     profile = await asyncio.to_thread(_taste_profile, db, user_id)
+    style_profile = profile.get("style_profile")
     if relax:
         profile = {**profile, "banned_artists": set(profile.get("hard_banned_artists") or ())}
     # Ползунок отдаётся как есть. Раньше его часть выше дефолта сжималась
@@ -4536,6 +4564,8 @@ async def _compute_flow(
             features["components"] = {
                 name: round(value, 4) for name, value in components.items()
             }
+        if style_profile:
+            style_profile.annotate(features, genre_policy.candidate_key(item), artist)
         return features
 
     def _rank_pool(items, *, label: str):
@@ -5184,13 +5214,31 @@ async def _compute_flow(
             }
             rescue_db = Session(bind=telemetry_bind)
             try:
-                disliked_ids = set(profile.get("disliked_ids") or ())
                 hard_banned = set(profile.get("hard_banned_artists") or ()) | set(
                     profile.get("excluded_artists") or ()
                 )
                 extra_tracks: list[Track] = []
                 completed_ids: set[str] = set()
-                seen_ids = set(queued_ids) | set(disliked_ids) | {t.id for t in liked_candidates} | {t.id for t in favorite_collection}
+                seen_ids = (
+                    set(queued_ids) | set(shown_ids)
+                    | {t.id for t in liked_candidates} | {t.id for t in favorite_collection}
+                )
+                skipped_ids = profile.get("skipped_ids") or set()
+                blocked_keys = set(profile.get("skipped_keys") or ()) | shown_keys | taken_keys
+
+                def allowed_backup(t: Track, *, accepted_only: bool = False) -> bool:
+                    # Прежнее дослушивание не отменяет последующий отказ от песни.
+                    if t.id in seen_ids or t.id in skipped_ids:
+                        return False
+                    identity = _item_identity(t)
+                    if identity in external_exclude or identity in history_ids:
+                        return False
+                    art, title = effective_track_artist_title(t)
+                    if accepted_only and primary_artist_key(art) not in accepted_keys:
+                        return False
+                    if hard_banned and set(artist_part_keys(art)) & hard_banned:
+                        return False
+                    return _norm_key(art, title) not in blocked_keys and _media_available(t)
 
                 # Ранее дослушанные треки
                 play_rows = rescue_db.execute(
@@ -5204,12 +5252,7 @@ async def _compute_flow(
                     .limit(max(24, limit * 2))
                 ).scalars().all()
                 for t in play_rows:
-                    if t.id in seen_ids:
-                        continue
-                    eff_art, eff_tit = effective_track_artist_title(t)
-                    if hard_banned and (set(artist_part_keys(eff_art)) & hard_banned):
-                        continue
-                    if _norm_key(eff_art, eff_tit) in taken_keys:
+                    if not allowed_backup(t):
                         continue
                     seen_ids.add(t.id)
                     extra_tracks.append(t)
@@ -5225,13 +5268,7 @@ async def _compute_flow(
                         .all()
                     )
                     for t in art_rows:
-                        eff_art, eff_tit = effective_track_artist_title(t)
-                        pk = primary_artist_key(eff_art)
-                        if pk not in accepted_keys:
-                            continue
-                        if hard_banned and (set(artist_part_keys(eff_art)) & hard_banned):
-                            continue
-                        if _norm_key(eff_art, eff_tit) in taken_keys:
+                        if not allowed_backup(t, accepted_only=True):
                             continue
                         seen_ids.add(t.id)
                         extra_tracks.append(t)
@@ -5550,7 +5587,12 @@ async def _compute_flow(
             novel_batch_quota = min(200, max(0, round(200 * float(explore_ratio))))
             novel_pool = [c for c in ranked_candidates if _is_novel(c)]
             fam_pool = [c for c in ranked_candidates if not _is_novel(c)]
-            take_novel = novel_pool[:novel_batch_quota]
+            def take(items, size):
+                if rescue or genre_policy.arm(user_id) not in ("spacing", "active"):
+                    return items[:size]
+                return genre_policy.reserve(items, size, style_profile, lambda c: _item_artist_title(c)[0])
+
+            take_novel = take(novel_pool, novel_batch_quota)
             fam_slots = 200 - len(take_novel)
             # Среди знакомых сначала даём место radio / audio_knn / two_tower / liked, ограничивая favorite+local до 80
             fresh_fam = [
@@ -5564,15 +5606,15 @@ async def _compute_flow(
                 if origin_by_identity.get(_item_identity(c), "") in ("favorite", "local")
             ]
             max_stale_fam = min(80, fam_slots)
-            take_stale = stale_fam[:max_stale_fam]
-            take_fresh = fresh_fam[: max(0, fam_slots - len(take_stale))]
+            take_stale = take(stale_fam, max_stale_fam)
+            take_fresh = take(fresh_fam, max(0, fam_slots - len(take_stale)))
             take_fam = take_fresh + take_stale
             if len(take_fam) < fam_slots:
                 rem = fam_slots - len(take_fam)
                 taken_ids = {id(c) for c in take_fam}
                 take_fam.extend([c for c in fam_pool if id(c) not in taken_ids][:rem])
             if len(take_novel) + len(take_fam) < 200:
-                take_novel = novel_pool[: 200 - len(take_fam)]
+                take_novel = take(novel_pool, 200 - len(take_fam))
             batch_cands = take_fam + take_novel
             batch_id_set = {id(c) for c in batch_cands}
             tail_cands = [c for c in ranked_candidates if id(c) not in batch_id_set]
@@ -5610,7 +5652,13 @@ async def _compute_flow(
                 db=db,
             )
             if v2_res is not None:
-                for cand, sc, rk, hz, ua_c, it_c, ah in zip(
+                shadow = getattr(v2_res, "shadow", None)
+                use_genre = bool(
+                    rec_v2_mode == "active" and _genre_enabled(user_id)
+                    and shadow and len(shadow) == len(batch_cands)
+                )
+                for pos, cand, sc, rk, hz, ua_c, it_c, ah, inputs in zip(
+                    range(len(batch_cands)),
                     batch_cands,
                     v2_res.scores,
                     v2_res.ranker_scores,
@@ -5618,13 +5666,27 @@ async def _compute_flow(
                     v2_res.ua_prev_cnt,
                     v2_res.item_prev_cnt,
                     v2_res.audio_hits,
+                    v2_res.feature_rows,
                 ):
                     ident = _item_identity(cand)
+                    model_version = getattr(der_v2_svc, "version", "der-v2")
+                    diagnostics = {"genre_shadow": shadow[pos]} if shadow else {}
+                    if use_genre:
+                        diagnostics = {"baseline_shadow": {
+                            "version": model_version, "score": float(sc), "hazard": float(hz),
+                        }}
+                        selected = shadow[pos]
+                        model_version = selected["version"]
+                        sc, rk, hz = selected["score"], selected["ranker"], selected["hazard"]
                     ensemble_scores_by_identity[ident] = float(sc)
                     ua_prev_cnt_by_identity[ident] = int(ua_c)
                     item_prev_cnt_by_identity[ident] = int(it_c)
                     ensemble_meta_by_identity[ident] = {
+                        "der_model_version": model_version,
                         "der_v2": round(float(sc), 4),
+                        SNAPSHOT_KEY: snapshot(inputs),
+                        "der_pool_size": len(batch_cands),
+                        **diagnostics,
                         "ranker": round(float(rk), 4),
                         "hazard": round(float(hz), 4),
                         "audio_hit": bool(ah),
@@ -5844,6 +5906,31 @@ async def _compute_flow(
         if rescue
         else _novel_cap(limit, explore_ratio)
     )
+    # A live request may only retain six tracks after compose_slate. Give a
+    # nearby alternative a chance before truncation, within the same quotas.
+    style_supply = {}
+    if style_profile and not rescue:
+        def style_row(candidate):
+            row = {}
+            style_profile.annotate(row, genre_policy.candidate_key(candidate), _item_artist_title(candidate)[0])
+            return row
+
+        head = ranked_candidates[:limit + 6]
+        rows = {id(c): style_row(c) for c in head}
+        style_supply = dict(Counter(genre_policy.family(r) or "unknown" for r in rows.values()))
+        mode_style = genre_policy.arm(user_id)
+        if not pool_limit and not precompute and mode_style in ("active", "negative", "spacing"):
+            proposal = genre_policy.rerank(
+                head, lambda c: rows[id(c)], history.get("styles") or (),
+                diverse=style_profile.diverse and mode_style != "negative", negative=mode_style != "spacing",
+                kind=lambda c: (_is_novel(c), _item_identity(c) in liked_identities,
+                                _item_identity(c) in genre_identities, _item_identity(c) in probe_identities),
+            )
+            # Change membership only. Session selection determines final order.
+            positions = {id(c): i for i, c in enumerate(head)}
+            ranked_candidates = (sorted(proposal[:limit], key=lambda c: positions[id(c)])
+                                 + sorted(proposal[limit:], key=lambda c: positions[id(c)])
+                                 + ranked_candidates[len(head):])
     selected_candidates, liked_selection = compose_slate(
         ranked_candidates,
         SlateRules(
@@ -5956,6 +6043,8 @@ async def _compute_flow(
         scores_by_identity[identity] = selected_scores.get(identity, _flow_score(item))
         try:
             fdict = _score_features(item)
+            if style_supply:
+                fdict["style_head"] = style_supply
             if identity in ensemble_meta_by_identity:
                 v2_meta = dict(ensemble_meta_by_identity[identity])
                 if identity in tt_score_by_identity:
@@ -6004,12 +6093,26 @@ async def _compute_flow(
         prior_mix, prior_scores, prior_features = prior
         taken = {_item_identity(item) for item in prior_mix}
         taken_keys = {_norm_key(*_item_artist_title(item)) for item in prior_mix}
+        # Обычный добор делит квоту коллекции с уже выбранной частью выдачи.
+        # Предрасчёт и rescue сохраняют запас до окончательного отбора.
+        remaining_likes = None
+        if not (rescue or pool_limit or precompute):
+            used_likes = sum(
+                bool((prior_features.get(identity) or {}).get("in_collection"))
+                or (prior_features.get(identity) or {}).get("origin") == "liked"
+                for identity in taken
+            )
+            remaining_likes = max(0, liked_target - used_likes)
         extra = []
         for item in mix:
             identity = _item_identity(item)
             key = _norm_key(*_item_artist_title(item))
             if identity in taken or key in taken_keys:
                 continue
+            if remaining_likes is not None and identity in liked_identities:
+                if not remaining_likes:
+                    continue
+                remaining_likes -= 1
             taken.add(identity)
             taken_keys.add(key)
             extra.append(item)
@@ -6043,6 +6146,7 @@ async def _compute_flow(
             "context": ranking_context,
             "algorithm_version": ALGORITHM_VERSION,
             "limit": request_limit,
+            "profile_started": profile_started,
             "created": time.time(),
             "matched": schedule_matches,
             "matched_ids": [_item_identity(item) for item in matched_items],
@@ -6145,6 +6249,31 @@ async def _session_select(
             learned = learned_ranker.scorer(model)
     ratio = _pool_discovery_ratio(pool, features)
     tuning = _pool_flow_tuning(pool, features)
+    style_arm = genre_policy.arm(user_id)
+    preview = {}
+
+    def style_order(ranked, kind):
+        def row(item):
+            return features.get(_flow_item_identity(item)) or {}
+
+        if holdout or rescue or style_arm == "control" or not any("style_inputs" in row(i) for i in ranked):
+            return ranked
+        counts = Counter(genre_policy.family(row(i)) or "unknown" for i in ranked)
+        diverse = any(row(i).get("style_diverse") for i in ranked)
+        order = genre_policy.rerank(
+            ranked, row, history.get("styles") or (), kind=kind,
+            diverse=diverse and style_arm != "negative", negative=style_arm != "spacing",
+        )
+        original = {_flow_item_identity(i): j for j, i in enumerate(ranked)}
+        for j, item in enumerate(order):
+            identity = _flow_item_identity(item)
+            preview[identity] = {
+                "style_before": original[identity], "style_after": j,
+                "style_pool": dict(counts),
+                "style_sparse": len(set(counts) - {"unknown"}) < 2,
+            }
+        return ranked if style_arm == "shadow" else order
+
     chosen, extra = flow_session.select(
         pool,
         limit=limit,
@@ -6163,6 +6292,7 @@ async def _session_select(
         min_gap=tuning.artist_gap,
         rescue=rescue,
         hits=await _cached_hits(pool) if rescue else None,
+        style_order=style_order,
     )
     if holdout:
         for row in extra.values():
@@ -6170,6 +6300,10 @@ async def _session_select(
     merged = dict(features)
     for identity, row in extra.items():
         merged[identity] = {**(features.get(identity) or {}), **row}
+    for item in chosen:
+        identity = _flow_item_identity(item)
+        if "style_inputs" in (merged.get(identity) or {}):
+            merged[identity] = {**merged[identity], "style_arm": style_arm, **preview.get(identity, {})}
     return chosen, merged
 
 

@@ -35,7 +35,12 @@ from app.feedback_labels import FEEDBACK_EVENT_TYPES, OutcomeTracker
 from app.lang import script_of
 from app.models import Track, rec_item_stats, rec_user_profile
 from app.rec_features import (
+    OUTCOME_TRACKER_TTL,
+    RECENT_NEG_MAXLEN,
+    RECENT_NEG_TTL,
+    RECENT_POS_MAXLEN,
     SESSION_TTL_SECONDS,
+    USER_PROFILE_TTL,
     canonical_artist_key,
     canonical_genre_key,
     canonical_item_key,
@@ -49,10 +54,7 @@ logger = logging.getLogger(__name__)
 ITEM_STATS_KEY = "rec:item_stats"
 USER_KEY_FMT = "rec:user:{}"
 RECENT_POS_KEY_FMT = "rec:user:recent_pos:{}"
-RECENT_POS_MAXLEN = 20
 RECENT_NEG_KEY_FMT = "rec:user:recent_neg:{}"
-RECENT_NEG_MAXLEN = 8
-RECENT_NEG_TTL = SESSION_TTL_SECONDS  # 2 часа: скипы влияют на текущую сессию, не банят жанр навсегда
 FAST_SKIP_ARTISTS_KEY_FMT = "rec:user:fskip_artists:{}"
 FAST_SKIP_ARTISTS_V2_KEY_FMT = "rec:user:fskip_artists:v2:{}"
 FAST_SKIP_ITEMS_KEY_FMT = "rec:user:fskip_items:v2:{}"
@@ -68,8 +70,6 @@ DIRTY_USERS_KEY = "rec:dirty:users"
 DIRTY_ITEMS_KEY = "rec:dirty:items"
 FLUSH_LOCK_KEY = "rec:flush:lock"
 
-USER_PROFILE_TTL = 30 * 24 * 3600  # 30 суток в Redis (персистентная копия в Postgres)
-OUTCOME_TRACKER_TTL = 24 * 3600
 FLUSH_INTERVAL_SEC = int(os.getenv("REC_STATS_FLUSH_SEC", "120"))  # 2 минуты (в окне 1–5 мин)
 
 

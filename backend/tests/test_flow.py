@@ -2923,6 +2923,54 @@ def test_shown_tracks_cool_down_regardless_of_outcome(db):
     assert "ytmusic:oldvid00001" not in profile["shown_external_ids"], "кулдаун истёк"
 
 
+@pytest.mark.parametrize(
+    "case,allowed", [
+        ("provider_dislike", False), ("provider_alias", False),
+        ("dislike_holdout", False), ("client_queue", False),
+        ("missing_file", False), ("undislike", True), ("completed", True),
+    ],
+)
+def test_rescue_backup_respects_track_exclusions(client, db, monkeypatch, case, allowed):
+    from app.models import user_play_events
+    from app import flow_session
+
+    monkeypatch.setattr(flow_router, "_FLOW_PRECOMPUTE", False)
+    monkeypatch.setattr(flow_session, "pick_rescue", lambda rng=None: case != "dislike_holdout")
+    user = create_user(db, username="rescue-track-check")
+    _liked(db, user, artist="SeedArtist")
+    user.discovery_ratio = 0.1
+    song = Track(
+        artist="SeedArtist", title="Past listen", duration=175,
+        source="local" if case == "missing_file" else "ytmusic",
+        external_id=None if case == "missing_file" else "candidate01",
+    )
+    db.add(song)
+    db.commit()
+    db.execute(user_play_events.insert().values(
+        user_id=user.id, track_id=song.id, completion=0.97,
+        played_at=datetime.now(timezone.utc) - timedelta(days=10),
+    ))
+    db.commit()
+    if case in {"provider_dislike", "provider_alias", "dislike_holdout", "undislike"}:
+        ext = "duplicate02" if case == "provider_alias" else "candidate01"
+        _dislike_event(db, user, ext, artist=song.artist, title=song.title, minutes_ago=20)
+        if case == "undislike":
+            _dislike_event(
+                db, user, ext, artist=song.artist, title=song.title,
+                event_type="undislike", minutes_ago=10,
+            )
+
+    params = {"rescue": 1, "limit": 6}
+    if case == "client_queue":
+        params["exclude"] = "ytmusic:candidate01"
+    reply = client.get(
+        "/api/recommendations/flow", params=params,
+        headers=auth_headers(client, username="rescue-track-check"),
+    )
+    assert reply.status_code == 200
+    assert any(item["title"] == "Past listen" for item in reply.json()) == allowed
+
+
 def test_external_dislike_keeps_the_track_out_of_the_flow(client, db, monkeypatch):
     """Дизлайк внешнего трека действует и без материализации.
 

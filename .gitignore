@@ -82,3 +82,13 @@ backend/ytdlp_cache/
 # Generated track videos
 /output/track-videos/
 
+# Android release signing credentials
+*.jks
+*.keystore
+keystore.properties
+
+
+
+# Generated from local metadata by scripts/build_genres.py
+/backend/models/genre_index.json
+/backend/models/genre_shadow/

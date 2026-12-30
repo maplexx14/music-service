@@ -29,6 +29,7 @@ from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.artist_utils import artist_key
+from app.der_v2_features import centered_audio
 from app.models import Track
 from app.rec_features import canonical_item_key
 from app.two_tower import _cluster_interest_vectors
@@ -205,27 +206,11 @@ class AudioKNNService:
         from app.rec_stats import get_recent_negative_items, get_recent_positive_items
 
         pos_keys = get_recent_positive_items(user_id, limit=20, client=redis_client)
-        pos_vecs = [v for ik in pos_keys if (v := self.get_vector(ik)) is not None][:15]
-        if not pos_vecs:
-            return {}
-        p_mat = np.vstack(pos_vecs)
-        prev_vec = pos_vecs[0]
+        # Lazy access keeps the no-positive-history path to a single Redis read.
+        def negative_history():
+            yield from get_recent_negative_items(user_id, limit=8, client=redis_client)
 
-        neg_keys = get_recent_negative_items(user_id, limit=8, client=redis_client)
-        neg_vecs = [v for ik in neg_keys if (v := self.get_vector(ik)) is not None]
-        neg_mat = np.vstack(neg_vecs) if neg_vecs else None
-
-        out: dict[str, tuple[float, float, float, bool]] = {}
-        for ik in dict.fromkeys(item_keys):
-            v = self.get_vector(ik)
-            if v is None:
-                out[ik] = (0.0, 0.0, 0.0, False)
-                continue
-            a_pos = float(np.max(p_mat @ v)) - 0.18
-            a_prev = float(np.dot(prev_vec, v))
-            a_neg = (max(0.0, float(np.max(neg_mat @ v))) - 0.14) if neg_mat is not None else 0.0
-            out[ik] = (a_pos, a_neg, a_prev, True)
-        return out
+        return centered_audio(item_keys, pos_keys, negative_history(), self.get_vector)
 
     def retrieve_clean_tracks(
         self,

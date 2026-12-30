@@ -145,6 +145,11 @@ services:
       REDIS_PORT: 6379
       # ─── Рекомендательная система THUNDER (откат на старый движок: shadow для всех) ───
       REC_V2_MODE: ${REC_V2_MODE:-shadow}
+      BOLT_GENRE_INDEX: /app/models/genres.sqlite
+      BOLT_GENRE_MODE: ${BOLT_GENRE_MODE:-active}
+      BOLT_GENRE_SHADOW_DIR: /app/models/genre_shadow
+      BOLT_GENRE_ACTIVE_ID: ${BOLT_GENRE_ACTIVE_ID:-}
+      BOLT_GENRE_AUTOTAG: ${BOLT_GENRE_AUTOTAG:-1}
       REC_V2_AB_RATIO: ${REC_V2_AB_RATIO:-0.5}
       REC_V2_AB_SALT: ${REC_V2_AB_SALT:-rec-v2-ab-7d-16}
       REC_V2_ACTIVE_USERNAMES: ${REC_V2_ACTIVE_USERNAMES:-founder}

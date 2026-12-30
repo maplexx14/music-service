@@ -370,6 +370,22 @@ async def _two_tower_retrain_loop() -> None:
         await asyncio.sleep(TWO_TOWER_RETRAIN_EVERY)
 
 
+async def _genre_loop():
+    if os.getenv("BOLT_GENRE_AUTOTAG") != "1":
+        return
+    while True:
+        try:
+            from app.genre_catalog import fill_missing
+            added = await asyncio.to_thread(fill_missing)
+            logger.info("genre catalog added=%s", added)
+            if added >= 250:
+                await asyncio.sleep(2)
+                continue
+        except Exception:
+            logger.exception("genre annotation failed")
+        await asyncio.sleep(120)
+
+
 async def _run() -> None:
     from app.audio_knn import init_audio_knn
     from app.der_v2 import init_der_v2
@@ -391,6 +407,7 @@ async def _run() -> None:
     await asyncio.gather(
         *(_worker(index) for index in range(CONCURRENCY)),
         _refresh_loop(),
+        _genre_loop(),
         _signal_loop(),
         _ranker_loop(),
         periodic_flush_loop(SessionLocal),

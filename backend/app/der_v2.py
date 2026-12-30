@@ -13,14 +13,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import logging
-import math
+import os
 from pathlib import Path
-import re
 import threading
 from typing import Any, Optional, Sequence
 
 import numpy as np
 
+from app import genre_policy
+from app.der_v2_features import (
+    DER_V2_CAT_FEATURES as DER_V2_CAT_FEATURES,
+    DER_V2_CAT_IDX,
+    DER_V2_FEATURES as DER_V2_FEATURES,
+    _JUNK_VERSION_RE as _JUNK_VERSION_RE,
+    feature_row,
+    normalize_batch,
+    score_batch,
+)
 from app.rec_features import (
     canonical_artist_key,
     canonical_item_key,
@@ -31,49 +40,6 @@ from app.rec_features import (
 logger = logging.getLogger(__name__)
 
 _DEFAULT_DER_V2_DIR = Path(__file__).resolve().parents[1] / "models" / "der_v2"
-_JUNK_VERSION_RE = re.compile(
-    r"(?:\b(?:acoustic\s+live|live\s+version|live\s+at|live\s+from|dublin\s+live|"
-    r"slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental|"
-    r"orchestral\s+version|stripped\s+back|piano\s+version|guitar\s+version|"
-    r"music\s+box|lullaby\s+version|tribute\s+to|cover\s+by|original\s+by|"
-    r"the\s+voice|mashup|parody|кавер|перепевка|unplugged|tiny\s+desk|live\s+session)\b"
-    r"|\(\s*live\s*\)|\[\s*live\s*\])",
-    re.IGNORECASE,
-)
-
-DER_V2_FEATURES: list[str] = [
-    "flow_score_z",
-    "c_affinity",
-    "c_content",
-    "c_popularity",
-    "c_freshness",
-    "c_source",
-    "c_context",
-    "c_population",
-    "c_repeat",
-    "c_origin",
-    "c_language",
-    "c_hits",
-    "proximity",
-    "duration_log",
-    "novel",
-    "hit_state",
-    "is_junk_version",
-    "fresh_cluster",
-    "origin",
-    "script",
-    "ua_prev_cnt",
-    "ua_prev_rate",
-    "ua_fast_skip_cnt",
-    "uo_prev_rate",
-    "user_script_rate",
-    "item_pop_quality_loo",
-    "audio_sim_pos_z",
-    "audio_sim_neg",
-    "audio_sim_prev_z",
-]
-DER_V2_CAT_FEATURES: list[str] = ["origin", "script"]
-DER_V2_CAT_IDX: list[int] = [DER_V2_FEATURES.index(c) for c in DER_V2_CAT_FEATURES]
 
 
 @dataclass
@@ -84,6 +50,8 @@ class DERV2BatchResult:
     ua_prev_cnt: list[int]
     item_prev_cnt: list[int]
     audio_hits: list[bool]
+    feature_rows: list[list[Any]]
+    shadow: Optional[list[dict]] = None
 
 
 class DERV2Service:
@@ -92,6 +60,8 @@ class DERV2Service:
     def __init__(self, model_dir: Optional[Path] = None) -> None:
         self.model_dir = Path(model_dir) if model_dir is not None else _DEFAULT_DER_V2_DIR
         self.ready = False
+        self.with_genres = False
+        self.shadow = None
         self.version = "der-v2"
         self.beta = 0.35
         self.gamma = 1.0
@@ -121,7 +91,11 @@ class DERV2Service:
                 beta = float(meta.get("beta", beta))
                 gamma = float(meta.get("gamma", gamma))
                 version = str(meta.get("version", version))
+            if (ranker.feature_names_ != hazard.feature_names_ or
+                    ranker.feature_names_ not in (DER_V2_FEATURES, DER_V2_FEATURES + genre_policy.FEATURES)):
+                raise ValueError("Incompatible DER feature schema")
             with self._lock:
+                self.with_genres = ranker.feature_names_ != DER_V2_FEATURES
                 self._ranker = ranker
                 self._hazard = hazard
                 self.beta = beta
@@ -152,10 +126,7 @@ class DERV2Service:
 
         from catboost import Pool
 
-        fs_arr = np.asarray(flow_scores, dtype=np.float32)
-        mu = float(fs_arr.mean())
-        sd = max(float(fs_arr.std()), 0.25)
-        flow_z_arr = (fs_arr - mu) / sd
+        flow_z_arr = normalize_batch(flow_scores)
 
         # Собираем ключи для пакетного чтения счётчиков из Redis и 128d CLAP
         item_keys: list[str] = []
@@ -176,7 +147,6 @@ class DERV2Service:
             artist_keys.append(ak)
             origins.append(orig)
 
-        ua_map: dict[str, tuple[int, float]] = {}
         ua_map: dict[str, tuple[int, float]] = {}
         uo_map: dict[str, tuple[int, float]] = {}
         us_map: dict[str, tuple[int, float]] = {}
@@ -215,7 +185,6 @@ class DERV2Service:
             except Exception:  # noqa: BLE001
                 logger.warning("der_v2 audio scoring failed user=%s", user_id, exc_info=True)
 
-        prior = 0.35
         rows: list[list[Any]] = []
         ua_cnts: list[int] = []
         item_cnts: list[int] = []
@@ -223,78 +192,35 @@ class DERV2Service:
 
         for idx, c in enumerate(candidates):
             fdict = c.get("features") or {}
-            comps = fdict.get("components") or {}
             ik = item_keys[idx]
             ak = artist_keys[idx]
             orig = origins[idx]
             script = str(fdict.get("script") or "other").strip().lower() or "other"
-            dur = float(c.get("duration") or 0.0)
-            raw_hit = fdict.get("hit")
-            hit_state = 1.0 if raw_hit is True else (-1.0 if raw_hit is False else 0.0)
-            is_junk = 1.0 if _JUNK_VERSION_RE.search(str(c.get("title") or "")) else 0.0
-            is_novel = 1.0 if fdict.get("novel") else 0.0
-            fresh_cl = 1.0 if fdict.get("fresh_cluster") else 0.0
+            artist_stats = ua_map.get(ak, (0, 0.0))
+            item_stats = item_map.get(ik, (0, 0.0))
+            audio = audio_scores.get(ik, (0.0, 0.0, 0.0, False))
+            ua_cnts.append(int(artist_stats[0]))
+            item_cnts.append(int(item_stats[0]))
+            audio_hits.append(bool(audio[3]))
+            rows.append(feature_row(
+                c, flow_z_arr[idx], origin=orig, script=script,
+                artist_stats=artist_stats, fast_skips=ua_fskip_map.get(ak, 0.0),
+                origin_stats=uo_map.get(orig, (0, 0.0)), script_stats=us_map.get(script, (0, 0.0)),
+                item_stats=item_stats, audio=audio,
+            ))
 
-            ua_cnt, ua_pos = ua_map.get(ak, (0, 0.0))
-            ua_rate = (ua_pos + 3.0 * prior) / (ua_cnt + 3.0)
-            ua_fskip = ua_fskip_map.get(ak, 0.0)
-            uo_cnt, uo_pos = uo_map.get(orig, (0, 0.0))
-            uo_rate = (uo_pos + 5.0 * prior) / (uo_cnt + 5.0)
-            us_cnt, us_pos = us_map.get(script, (0, 0.0))
-            us_rate = (us_pos + 5.0 * prior) / (us_cnt + 5.0)
-            it_cnt, it_pos = item_map.get(ik, (0, 0.0))
-            item_pop = (it_pos + 4.0 * prior) / (it_cnt + 4.0) if it_cnt > 0 else math.nan
-
-            a_pos, a_neg, a_prev, a_hit = audio_scores.get(ik, (0.0, 0.0, 0.0, False))
-
-            ua_cnts.append(int(ua_cnt))
-            item_cnts.append(int(it_cnt))
-            audio_hits.append(bool(a_hit))
-
-            rows.append(
-                [
-                    float(flow_z_arr[idx]),
-                    float(comps.get("affinity") or 0.0),
-                    float(comps.get("content") or 0.0),
-                    float(comps.get("popularity") or 0.0),
-                    float(comps.get("freshness") or 0.0),
-                    float(comps.get("source") or 0.0),
-                    float(comps.get("context") or 0.0),
-                    float(comps.get("population") or 0.0),
-                    float(comps.get("repeat") or 0.0),
-                    float(comps.get("origin") or 0.0),
-                    float(comps.get("language") or 0.0),
-                    float(comps.get("hits") or 0.0),
-                    float(fdict.get("proximity") or 0.0),
-                    math.log1p(dur) if dur > 0.0 else math.nan,
-                    is_novel,
-                    hit_state,
-                    is_junk,
-                    fresh_cl,
-                    orig,
-                    script,
-                    math.log1p(float(ua_cnt)),
-                    ua_rate,
-                    math.log1p(max(0.0, float(ua_fskip))),
-                    uo_rate,
-                    us_rate,
-                    item_pop,
-                    a_pos,
-                    a_neg,
-                    a_prev,
-                ]
-            )
-
-        pool = Pool(data=rows, cat_features=DER_V2_CAT_IDX)
         with self._lock:
+            inputs = rows
+            if self.with_genres:
+                inputs = [row + ((c.get("features") or {}).get("style_inputs") or [0.] * len(genre_policy.FEATURES))
+                          for row, c in zip(rows, candidates)]
+            pool = Pool(data=inputs, cat_features=DER_V2_CAT_IDX)
             r_pred = np.asarray(self._ranker.predict(pool), dtype=np.float32)
             p_haz = np.asarray(self._hazard.predict_proba(pool)[:, 1], dtype=np.float32)
             beta = self.beta
             gamma = self.gamma
 
-        r_z = (r_pred - float(r_pred.mean())) / max(float(r_pred.std()), 0.25)
-        r_z = np.clip(r_z, -2.5, 2.5)
-        final_scores = flow_z_arr + beta * r_z - gamma * np.maximum(0.0, p_haz - 0.35)
+        final_scores, r_z = score_batch(flow_z_arr, r_pred, p_haz, beta=beta, gamma=gamma)
         return DERV2BatchResult(
             scores=[float(x) for x in final_scores],
             ranker_scores=[float(x) for x in r_z],
@@ -302,7 +228,31 @@ class DERV2Service:
             ua_prev_cnt=ua_cnts,
             item_prev_cnt=item_cnts,
             audio_hits=audio_hits,
+            feature_rows=rows,
+            shadow=self._shadow_scores(rows, candidates, flow_z_arr),
         )
+
+
+    def _shadow_scores(self, rows, candidates, flow_z):
+        model = self.shadow
+        if model is None:
+            return None
+        try:
+            from catboost import Pool
+            features = [row + c["features"]["style_inputs"] for row, c in zip(rows, candidates)]
+            data = Pool(features, cat_features=DER_V2_CAT_IDX, thread_count=1)
+            raw = model._ranker.predict(data, thread_count=1)
+            risk = model._hazard.predict_proba(data, thread_count=1)[:, 1]
+            scores, residual = score_batch(flow_z, raw, risk, beta=model.beta, gamma=model.gamma)
+            if not np.isfinite(scores).all() or not np.isfinite(risk).all():
+                raise ValueError("Non-finite shadow score")
+            positions = np.argsort(np.argsort(-scores, kind="stable"))
+            return [dict(version=model.version, score=float(s), ranker=float(r),
+                         hazard=float(p), position=int(i))
+                    for s, r, p, i in zip(scores, residual, risk, positions)]
+        except Exception:
+            logger.warning("genre shadow failed", exc_info=True)
+            return None
 
 
 _SINGLETON: Optional[DERV2Service] = None
@@ -314,6 +264,14 @@ def init_der_v2(model_dir: Optional[Path] = None, *, force: bool = False) -> Opt
         return _SINGLETON if _SINGLETON.ready else None
     svc = DERV2Service(model_dir=model_dir)
     svc.load()
+    shadow_path = os.getenv("BOLT_GENRE_SHADOW_DIR")
+    if svc.ready and not svc.with_genres and shadow_path:
+        candidate = DERV2Service(Path(shadow_path))
+        if candidate.load() and candidate.with_genres:
+            svc.shadow = candidate
+            logger.info("genre shadow enabled: %s", candidate.version)
+        else:
+            logger.error("genre shadow unavailable")
     _SINGLETON = svc
     return svc if svc.ready else None
 

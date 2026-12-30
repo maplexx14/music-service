@@ -459,6 +459,7 @@ def select(
     min_gap: int = MIN_ARTIST_GAP,
     rescue: bool = False,
     hits: Optional[set] = None,
+    style_order: Optional[Callable] = None,
 ) -> tuple[list, dict]:
     """Порция из пула для варианта ``arm``: (items, {identity: доп. признаки}).
 
@@ -626,6 +627,8 @@ def select(
     ranked = [row[2] for row in keyed]
     terms_of = {identity_of(row[2]): row[3] for row in keyed}
 
+    if style_order is not None:
+        ranked = style_order(ranked, kind_of)
     if ranked == list(pool) and not reordered:
         # Поправок нет — порядок предрасчёта уже разнесён по артистам (и
         # лайки расставлены spread_into), перекладывать его незачем.

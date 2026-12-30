@@ -183,6 +183,8 @@ def mark_flow_signal(user_id: str, kind: str, identity: Optional[str] = None) ->
     kind="skip" — скип трека identity (local:id или source:external_id: скип
     одного трека приходит и в /tracks/{id}/skip, и в /recommendations/events)."""
     try:
+        if kind == "explicit":
+            redis_client.set(f"flow:explicit:{user_id}", str(time.time()), ex=_FLOW_SIGNAL_TTL)
         # Потоком за сутки не пользовался — готовой порции нет и не нужна.
         if not redis_client.exists(flow_pc_meta_key(user_id)):
             return

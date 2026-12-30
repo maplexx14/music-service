@@ -57,7 +57,7 @@ def export_fresh_tables(out_dir: Path, days: int) -> dict[str, int]:
             db,
             """
             SELECT id, source, external_id, artist, title, album, genre, duration,
-                   play_count, unique_listener_count, acoustic_features
+                   play_count, unique_listener_count, acoustic_features, created_at
             FROM tracks
             """,
             {},
@@ -67,7 +67,7 @@ def export_fresh_tables(out_dir: Path, days: int) -> dict[str, int]:
             db,
             """
             SELECT id, user_id, track_id, source, external_id, artist, title,
-                   surface, position, score, request_id, session_id, shown_at, features
+                   surface, position, score, request_id, session_id, shown_at, features, visible
             FROM recommendation_impressions
             WHERE shown_at >= now() - make_interval(days => :days)
             ORDER BY shown_at ASC

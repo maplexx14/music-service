@@ -282,14 +282,19 @@ def run_backfill(
             from app.cache import redis_client as default_redis
 
             r = redis_client or default_redis
-            pipe = r.pipeline(transaction=False)
             for uid, items_seq in recent_pos_by_user.items():
+                # Список собран от старых к новым. LPUSH развернёт его при записи.
+                # Не оставляем хвост от прошлого пересчёта у коротких историй.
+                seq = items_seq[-RECENT_POS_MAXLEN:]
+                if not seq:
+                    continue
                 rkey = recent_pos_redis_key(uid)
-                for ik in items_seq:
+                pipe = r.pipeline(transaction=True)
+                for ik in seq:
                     pipe.lpush(rkey, ik)
-                pipe.ltrim(rkey, 0, RECENT_POS_MAXLEN - 1)
+                pipe.ltrim(rkey, 0, len(seq) - 1)
                 pipe.expire(rkey, USER_PROFILE_TTL)
-            pipe.execute()
+                pipe.execute()
 
     stats = {
         "labeled_impressions": labeled_count,

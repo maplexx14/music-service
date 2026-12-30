@@ -1,43 +1,20 @@
-"""Обучение и честная офлайн-валидация DER v2: Residual Pairwise CatBoost + Hazard Head (Этап C).
+"""Fit DER v2 on earlier requests, then calibrate and evaluate on separate time blocks.
 
-Архитектура (устраняет все 6 причин провала v1 на A/B):
-1. **Residual Scoring поверх ``_flow_score``**: учит поправку (``baseline = z_flow``)
-   вместо полной замены доменных сигналов (язык, хитовость, proximity, ползунки).
-2. **Pairwise Ranking (``PairLogitPairwise``) по группам ``(user_id, 2h_session)``**:
-   убивает мираж глобального ROC-AUC — константные фичи юзера больше не «читят».
-3. **Градуированная релевантность + асимметричный штраф + Hazard Head**:
-   - ``like=4.0``, ``listen>=0.80=3.0``, ``listen 0.55..0.80=2.0``, ``late_skip=0.5``,
-     ``fast_skip(<0.15)=0.0 (w=2.5x)``, ``dislike=0.0 (w=5.0x)``.
-   - Отдельная голова ``CatBoostClassifier`` предсказывает ``P(dislike OR fast_skip)``,
-     вычитаемую из итогового скора (защита от всплесков дизлайков).
-4. **Балансировка пользователей**: вес группы ``1 / sqrt(max(10, n_events_user))``,
-   чтобы ``founder`` не перетягивал модель на свой вкус.
-5. **Чистые ~24 фичи** (выброшены ``position``, ``sess_*``, ``u_prev_*``, ``ug_prev_*``,
-   ``prev_target_*``, ``surface``, сырой ``genre`` и протёкший ``tt_score``; добавлены
-   ``is_junk_version``, 3-state ``hit_state``, ``user_script_rate``, ``ua_fast_skip_cnt``,
-   ``c_hits``, leave-one-user-out ``item_pop_quality``, а также опциональные 128d
-   ``audio_sim_pos_z`` / ``audio_sim_neg`` / ``audio_sim_prev_z`` с ``NaN`` при пропуске).
-6. **Честный офлайн-гейт (до любого A/B)**:
-   - Macro-User Session-GAUC (отдельно по ``non_founder`` и ``founder``)
-   - Graded NDCG@5
-   - Novel-Slice GAUC
-   - Dislike + Fast-Skip Rate @ Top-5 (строгий non-regression guardrail)
+    python -m scripts.train_der_v2 --exports-dir ../exports --out-dir models/der_v2_candidate
 
-Запуск:
-    python -m scripts.train_der_v2 --from-db --days 60 --out-dir models/der_v2_candidate
+Historical exports lack the unserved pool. Normalize on all delivered rows of a
+request before selecting labelled, visible outcomes. Prefer recorded inputs.
 """
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict, deque
-import csv
+import os
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
-import heapq
 import json
 import logging
 import math
 from pathlib import Path
-import re
 import sys
 import tempfile
 from typing import Any, Optional
@@ -48,87 +25,17 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.feedback_labels import FEEDBACK_EVENT_TYPES, index_feedback_events
-from app.rec_features import canonical_artist_key, canonical_item_key, canonical_origin_key
-
-logger = logging.getLogger("train_der_v2")
-
-_JUNK_VERSION_RE = re.compile(
-    r"\b(?:acoustic\s+live|live\s+version|live\s+at|slowed|reverb|sped\s+up|nightcore|8d\s+audio|karaoke|instrumental)\b",
-    re.IGNORECASE,
+from app.der_v2_features import DER_V2_CAT_FEATURES, DER_V2_FEATURES, score_batch
+from app.rec_features import SESSION_TTL_SECONDS
+from app import genre_policy
+from scripts.der_v2_data import (
+    _graded_target as _graded_target,
+    _load_audio_128d as _load_audio_128d,
+    _parse_ts,
+    build_der_v2_dataset,
 )
 
-DER_V2_FEATURES = [
-    # Доменные компоненты _flow_score
-    "flow_score_z",
-    "c_affinity",
-    "c_content",
-    "c_popularity",
-    "c_freshness",
-    "c_source",
-    "c_context",
-    "c_population",
-    "c_repeat",
-    "c_origin",
-    "c_language",
-    "c_hits",
-    "proximity",
-    "duration_log",
-    # Флаги и категории
-    "novel",
-    "hit_state",  # +1 (hit), 0 (unknown/exempt), -1 (known non-hit)
-    "is_junk_version",
-    "fresh_cluster",
-    "origin",
-    "script",
-    # Персональные каузальные счётчики (без утечки)
-    "ua_prev_cnt",
-    "ua_prev_rate",
-    "ua_fast_skip_cnt",
-    "uo_prev_rate",
-    "user_script_rate",
-    # Глобальное качество трека (leave-one-user-out) и 128d аудио-сходство (NaN при пропуске)
-    "item_pop_quality_loo",
-    "audio_sim_pos_z",
-    "audio_sim_neg",
-    "audio_sim_prev_z",
-]
-DER_V2_CAT_FEATURES = ["origin", "script"]
-
-
-def _parse_ts(raw: str) -> float:
-    s = (raw or "").strip()
-    if not s:
-        return 0.0
-    if s.endswith("+00"):
-        s = s + ":00"
-    elif s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(s).timestamp()
-    except ValueError:
-        return 0.0
-
-
-def _graded_target(
-    tracker: OutcomeTracker,
-    *,
-    has_dislike: bool,
-    has_like: bool,
-    has_fast_skip: bool,
-) -> tuple[float, float, int]:
-    """Возвращает ``(relevance 0..4, sample_weight, is_hazard 0|1)``."""
-    if has_dislike or tracker.explicit == "bad":
-        return 0.0, 5.0, 1
-    if has_like or tracker.explicit == "good":
-        return 4.0, 2.0, 0
-    if tracker.completion is not None and tracker.completion >= 0.80:
-        return 3.0, 1.2, 0
-    if tracker.completion is not None and tracker.completion >= 0.55:
-        return 2.0, 1.0, 0
-    if has_fast_skip:
-        return 0.0, 2.5, 1
-    return 0.5, 0.8, 0
+logger = logging.getLogger("train_der_v2")
 
 
 def _dcg_at_k(rels: list[float], k: int = 5) -> float:
@@ -219,309 +126,202 @@ def evaluate_predictions(
     }
 
 
-def _load_audio_128d(npz_path: Optional[Path]) -> dict[str, np.ndarray]:
-    if npz_path is None or not npz_path.is_file():
-        return {}
-    data = np.load(str(npz_path), allow_pickle=True)
-    keys = data["item_keys"]
-    embs = np.asarray(data["audio_embs"], dtype=np.float32)
-    norms = np.linalg.norm(embs, axis=1, keepdims=True)
-    embs = np.divide(embs, np.maximum(norms, 1e-6)).astype(np.float32)
-    return {str(k): embs[i] for i, k in enumerate(keys)}
+def _iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
 
 
-def build_der_v2_dataset(
-    exports_dir: Path,
-    *,
-    audio_128d_npz: Optional[Path] = None,
-) -> tuple[list[list[Any]], list[dict[str, Any]]]:
-    """Строит строго каузальный датасет DER v2 без утечек из будущего."""
-    audio_map = _load_audio_128d(audio_128d_npz)
+def temporal_split(meta, test_from=None):
+    """Select whole requests and UTC groups. Drop labels reaching into the next block."""
+    eligible = [i for i, m in enumerate(meta) if m["visible"] and m["rel"] is not None]
 
-    tracks_by_id: dict[str, dict[str, Any]] = {}
-    ext_to_id: dict[tuple[str, str], str] = {}
-    local_to_ext: dict[str, tuple[str, str]] = {}
-    with (exports_dir / "tracks.csv").open(encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            tid = (r.get("id") or "").strip()
-            src = (r.get("source") or "").strip().lower()
-            ext = (r.get("external_id") or "").strip()
-            meta = {
-                "source": src,
-                "external_id": ext,
-                "duration": float(r.get("duration") or 0.0),
-                "artist": r.get("artist") or "",
-                "title": r.get("title") or "",
-            }
-            if tid:
-                tracks_by_id[tid] = meta
-            if src and ext:
-                ext_to_id[(src, ext)] = tid
-                if tid:
-                    local_to_ext[tid] = (src, ext)
+    def boundary(rows, fraction):
+        if not rows:
+            raise ValueError("No visible labelled data before the requested boundary")
+        ts = meta[rows[int(len(rows) * fraction)]]["batch_ts"]
+        return int(ts // SESSION_TTL_SECONDS) * SESSION_TTL_SECONDS
 
-    with (exports_dir / "recommendation_events.csv").open(encoding="utf-8") as f:
-        events = list(csv.DictReader(f))
-    events.sort(key=lambda r: (r.get("occurred_at") or "", r.get("id") or ""))
+    if test_from is None:
+        test_from = boundary(eligible, 0.90)
+    if test_from <= 0 or test_from % SESSION_TTL_SECONDS:
+        raise ValueError("test_from must be a positive UTC two-hour boundary")
 
-    event_index = index_feedback_events(
-        events,
-        user_id_of=lambda r: (r.get("user_id") or "").strip(),
-        surface_of=lambda r: (r.get("surface") or "").strip().lower(),
-        request_id_of=lambda r: (r.get("request_id") or "").strip(),
-        position_of=lambda r: r.get("position"),
-        track_id_of=lambda r: (r.get("track_id") or "").strip(),
-        source_of=lambda r: (r.get("source") or "").strip().lower(),
-        external_id_of=lambda r: (r.get("external_id") or "").strip(),
-        event_type_of=lambda r: (r.get("event_type") or "").strip().lower(),
-        ext_to_local=ext_to_id,
-        local_to_ext=local_to_ext,
+    def before(rows, ts):
+        return [i for i in rows if meta[i]["outcome_ts"] < ts]
+
+    def since(rows, ts):
+        return [i for i in rows if meta[i]["batch_ts"] >= ts]
+
+    past = before(eligible, test_from)
+    calibrate_at = boundary(past, 0.90)
+    refit = before(past, calibrate_at)
+    validate_at = boundary(refit, 0.80)
+    splits = {
+        "train": before(refit, validate_at),
+        "validation": since(refit, validate_at),
+        "refit": refit,
+        "calibration": since(past, calibrate_at),
+        "test": since(eligible, test_from),
+    }
+    dates = {"validation": _iso(validate_at), "calibration": _iso(calibrate_at), "test": _iso(test_from)}
+    return splits, dates
+
+
+def schema(X):
+    if len(X[0]) == len(DER_V2_FEATURES):
+        return DER_V2_FEATURES
+    return DER_V2_FEATURES + genre_policy.FEATURES
+
+
+def _pool(X, **kwargs):
+    from catboost import Pool
+    return Pool(X, feature_names=schema(X), cat_features=DER_V2_CAT_FEATURES, **kwargs)
+
+
+def _pools(X, meta, indices, *, weighted):
+    indices = sorted(indices, key=lambda i: meta[i]["group_id"])
+    data = [X[i] for i in indices]
+    rows = [meta[i] for i in indices]
+    counts = Counter(m["user_id"] for m in rows)
+    weights = [1 / math.sqrt(max(10, counts[m["user_id"]])) for m in rows] if weighted else None
+    ranking = _pool(data, label=[m["rel"] for m in rows], group_id=[m["group_id"] for m in rows],
+                    group_weight=weights, baseline=[m["flow_z"] for m in rows])
+    risk = _pool(data, label=[m["hazard"] for m in rows], weight=weights)
+    return ranking, risk
+
+
+def _models(rank_trees=400, hazard_trees=300):
+    from catboost import CatBoostClassifier, CatBoostRanker
+    opts = dict(learning_rate=0.05, depth=4, min_data_in_leaf=40, random_seed=42,
+                thread_count=2, verbose=False, allow_writing_files=False)
+    return (
+        CatBoostRanker(loss_function="YetiRank", iterations=rank_trees, l2_leaf_reg=20.0, random_strength=2.0, **opts),
+        CatBoostClassifier(loss_function="Logloss", iterations=hazard_trees, l2_leaf_reg=25.0, **opts),
     )
 
-    raw_rows = []
-    with (exports_dir / "recommendation_impressions.csv").open(encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            if r.get("surface") != "flow" or not (r.get("request_id") or "").strip():
-                continue
-            uid = (r.get("user_id") or "").strip()
-            req = r["request_id"].strip()
-            tid = (r.get("track_id") or "").strip()
-            src = (r.get("source") or "").strip().lower()
-            ext = (r.get("external_id") or "").strip()
-            matched = event_index.outcome_for(
-                user_id=uid,
-                surface="flow",
-                request_id=req,
-                position=r.get("position"),
-                track_id=tid or None,
-                source=src or None,
-                external_id=ext or None,
-                ext_to_local=ext_to_id,
-                local_to_ext=local_to_ext,
-                event_type_of=lambda ev: (ev.get("event_type") or "").strip().lower(),
-                value_of=lambda ev: float(ev["value"]) if ev.get("value") else None,
-            )
-            if matched is None:
-                continue
-            st, matched_events = matched
-            if st.label is None:
-                continue
-            fl = {"dislike": False, "like": False, "fast_skip": False}
-            max_ev_ts = 0.0
-            for ev in matched_events:
-                et = (ev.get("event_type") or "").strip().lower()
-                val = float(ev["value"]) if ev.get("value") else None
-                if et == "dislike":
-                    fl["dislike"] = True
-                elif et == "like":
-                    fl["like"] = True
-                elif et == "skip" and (val is None or val < 0.15):
-                    fl["fast_skip"] = True
-                ev_ts = _parse_ts(ev.get("occurred_at") or "")
-                if ev_ts > max_ev_ts:
-                    max_ev_ts = ev_ts
-            ts = _parse_ts(r.get("shown_at") or "")
-            outcome_ts = max(ts, max_ev_ts)
-            raw_rows.append((ts, int(r.get("position") or 0), r, st, fl, outcome_ts))
 
-    raw_rows.sort(key=lambda x: (x[0], x[1]))
+def fit_calibration(logits, labels):
+    """Monotone Platt calibration on unweighted unseen impressions, shrunk toward identity."""
+    from scipy.optimize import minimize
+    from scipy.special import expit
 
-    # Группируем по request_id: весь ответ ранжируется одновременно в момент batch_ts = min(shown_ts).
-    req_groups: dict[str, list[tuple[float, int, dict[str, Any], Any, dict[str, bool], float]]] = defaultdict(list)
-    for row in raw_rows:
-        req_groups[row[2]["request_id"].strip()].append(row)
+    x = np.asarray(logits, dtype=float)
+    y = np.asarray(labels, dtype=float)
+    if x.shape != y.shape or x.ndim != 1 or not np.isfinite(x).all():
+        raise ValueError("Invalid calibration data")
+    if len(x) < 30 or set(y) != {0.0, 1.0}:
+        raise ValueError("Calibration requires at least 30 visible outcomes and both classes")
 
-    ordered_batches = sorted(
-        (min(item[0] for item in grp), req_id, sorted(grp, key=lambda item: (item[0], item[1])))
-        for req_id, grp in req_groups.items()
-    )
+    def objective(params):
+        scale, bias = params
+        z = scale * x + bias
+        delta = params - np.array([1.0, 0.0])
+        loss = (np.logaddexp(0.0, z) - y * z).sum() + 0.5 * (delta @ delta)
+        err = expit(z) - y
+        return float(loss), np.array([err @ x, err.sum()]) + delta
 
-    # Каузальные счётчики
-    ua_stats: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])  # cnt, pos, fskip
-    uo_stats: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])
-    us_stats: dict[tuple[str, str], list[float]] = defaultdict(lambda: [0.0, 0.0])  # user, script
-    item_user_stats: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
-    recent_pos_audio: dict[str, deque[np.ndarray]] = defaultdict(lambda: deque(maxlen=15))
-    recent_neg_audio: dict[str, deque[np.ndarray]] = defaultdict(lambda: deque(maxlen=8))
+    result = minimize(objective, [1.0, 0.0], jac=True, method="L-BFGS-B",
+                      bounds=[(0.01, None), (None, None)])
+    if not result.success or not np.isfinite(result.x).all():
+        raise RuntimeError(f"Platt fit failed: {result.message}")
+    return tuple(map(float, result.x))
 
-    # Предвычисляем z-score _flow_score внутри каждого request_id
-    req_scores: dict[str, list[float]] = defaultdict(list)
-    for _ts, _pos, r, _st, _fl, _ots in raw_rows:
-        try:
-            req_scores[r["request_id"]].append(float(r.get("score") or 0.0))
-        except (TypeError, ValueError):
-            req_scores[r["request_id"]].append(0.0)
-    req_norm: dict[str, tuple[float, float]] = {}
-    for req_id, vals in req_scores.items():
-        arr = np.asarray(vals, dtype=np.float32)
-        req_norm[req_id] = (float(arr.mean()), max(float(arr.std()), 0.25))
 
-    X: list[list[Any]] = []
-    meta_rows: list[dict[str, Any]] = []
-    prior = 0.35
+def hazard_metrics(labels, probs):
+    labels = np.asarray(labels, dtype=float)
+    p = np.clip(np.asarray(probs, dtype=float), 1e-10, 1 - 1e-10)
+    return {
+        "observed": float(labels.mean()),
+        "predicted": float(p.mean()),
+        "logloss": float(-(labels * np.log(p) + (1 - labels) * np.log1p(-p)).mean()),
+        "brier": float(np.mean((labels - p) ** 2)),
+    }
 
-    # Мин-куча отложенных обновлений: применяем только исходы, завершившиеся ДО batch_ts запроса.
-    pending_updates: list[tuple[float, int, tuple[Any, ...]]] = []
-    pending_seq = 0
 
-    def _apply_update(upd: tuple[Any, ...]) -> None:
-        uid_u, akey_u, origin_u, script_u, ikey_u, is_good_u, is_fskip_u, rel_u, hazard_u, avec_u = upd
-        ua_stats[(uid_u, akey_u)][0] += 1.0
-        ua_stats[(uid_u, akey_u)][1] += is_good_u
-        if is_fskip_u:
-            ua_stats[(uid_u, akey_u)][2] += 1.0
-        uo_stats[(uid_u, origin_u)][0] += 1.0
-        uo_stats[(uid_u, origin_u)][1] += is_good_u
-        us_stats[(uid_u, script_u)][0] += 1.0
-        us_stats[(uid_u, script_u)][1] += is_good_u
-        item_user_stats[ikey_u][uid_u][0] += 1.0
-        item_user_stats[ikey_u][uid_u][1] += is_good_u
-        if avec_u is not None:
-            if rel_u >= 3.0:
-                recent_pos_audio[uid_u].append(avec_u)
-            elif hazard_u == 1:
-                recent_neg_audio[uid_u].append(avec_u)
+def predict_requests(pair, X, meta, *, beta=0.35, gamma=1.0):
+    """Return scores and hazard for *all* rows, including unobserved positions."""
+    pool = _pool(X)
+    raw = np.asarray(pair[0].predict(pool, thread_count=2), dtype=np.float32)
+    hazard = np.asarray(pair[1].predict_proba(pool, thread_count=2)[:, 1], dtype=np.float32)
+    flow = np.asarray([row[0] for row in X], dtype=np.float32)
+    scores = np.empty_like(flow)
+    groups = defaultdict(list)
+    for i, m in enumerate(meta):
+        groups[m["user_id"], m["request_id"]].append(i)
+    for ids in groups.values():
+        scores[ids], _ = score_batch(flow[ids], raw[ids], hazard[ids], beta=beta, gamma=gamma)
+    return scores, hazard
 
-    for batch_ts, _req_id, grp in ordered_batches:
-        # Применяем только те события обратной связи, которые уже произошли строго до расчёта порции.
-        while pending_updates and pending_updates[0][0] < batch_ts:
-            _ots, _seq, upd = heapq.heappop(pending_updates)
-            _apply_update(upd)
 
-        batch_pending: list[tuple[float, tuple[Any, ...]]] = []
-        for ts, _pos, r, st, fl, outcome_ts in grp:
-            uid = r["user_id"]
-            tid = (r.get("track_id") or "").strip()
-            src = (r.get("source") or "").strip().lower()
-            ext = (r.get("external_id") or "").strip()
-            tmeta = tracks_by_id.get(tid) or (tracks_by_id.get(ext_to_id.get((src, ext), "")) if src and ext else None)
-            if tmeta and (not src or src == "local" or not ext) and tmeta.get("source") and tmeta.get("external_id"):
-                src = tmeta["source"]
-                ext = tmeta["external_id"]
-            artist = r.get("artist") or (tmeta["artist"] if tmeta else "")
-            title = r.get("title") or (tmeta["title"] if tmeta else "")
-            dur = tmeta["duration"] if tmeta else 0.0
-            fdict = json.loads(r["features"]) if r.get("features") and r["features"] != "null" else {}
-            comps = fdict.get("components") or {}
+def passes_gate(new, baseline):
+    return (new["non_founder_gauc"] >= baseline["non_founder_gauc"] + 0.015
+            and new["ndcg_at_5"] >= baseline["ndcg_at_5"] + 0.010
+            and new["hazard_at_5"] <= baseline["hazard_at_5"] + 0.005)
 
-            ikey = canonical_item_key(
-                track_id=tid or None, source=src or None, external_id=ext or None, artist=artist, title=title
-            )
-            akey = canonical_artist_key(artist)
-            origin = canonical_origin_key(fdict.get("origin"), src)
-            script = str(fdict.get("script") or "other").strip().lower() or "other"
 
-            raw_score = float(r.get("score") or 0.0)
-            mu, sd = req_norm.get(r["request_id"], (0.0, 1.0))
-            flow_z = (raw_score - mu) / sd
+def train_candidate(X, meta, *, out_dir, founder_uid, test_from=None, beta=0.35, gamma=1.0):
+    splits, dates = temporal_split(meta, test_from)
+    sizes = {k: len(v) for k, v in splits.items()}
+    for key in ("train", "validation", "calibration", "test"):
+        if not splits[key]:
+            raise ValueError(f"No data in {key} block. Supply a longer history or adjust --test-from")
+    if sizes["train"] < 100:
+        raise ValueError("Insufficient training history for DER v2")
+    logger.info("DER partitions %s, boundaries %s", sizes, dates)
+    tr = _pools(X, meta, splits["train"], weighted=True)
+    va = _pools(X, meta, splits["validation"], weighted=False)
+    ranker, hazard = _models()
+    ranker.fit(tr[0], eval_set=va[0], early_stopping_rounds=50)
+    hazard.fit(tr[1], eval_set=va[1], early_stopping_rounds=40)
 
-            # 3-state hit_state
-            raw_hit = fdict.get("hit")
-            hit_state = 1.0 if raw_hit is True else (-1.0 if raw_hit is False else 0.0)
-            is_junk = 1.0 if _JUNK_VERSION_RE.search(title or "") else 0.0
-            is_novel = 1.0 if fdict.get("novel") else 0.0
-            fresh_cl = 1.0 if fdict.get("fresh_cluster") else 0.0
+    # Refit on all pre-calibration examples after locking both tree counts.
+    ranker, hazard = _models(ranker.tree_count_, hazard.tree_count_)
+    full = _pools(X, meta, splits["refit"], weighted=True)
+    ranker.fit(full[0])
+    hazard.fit(full[1])
+    cal = splits["calibration"]
+    logits = hazard.predict(_pool([X[i] for i in cal]), prediction_type="RawFormulaVal")
+    scale, bias = fit_calibration(logits, [meta[i]["hazard"] for i in cal])
 
-            ua_cnt, ua_pos, ua_fskip = ua_stats[(uid, akey)]
-            ua_rate = (ua_pos + 3.0 * prior) / (ua_cnt + 3.0)
-            uo_cnt, uo_pos = uo_stats[(uid, origin)]
-            uo_rate = (uo_pos + 5.0 * prior) / (uo_cnt + 5.0)
-            us_cnt, us_pos = us_stats[(uid, script)]
-            us_rate = (us_pos + 5.0 * prior) / (us_cnt + 5.0)
-
-            # Leave-one-user-out item population quality
-            other_cnt = 0.0
-            other_pos = 0.0
-            for other_u, pair in item_user_stats[ikey].items():
-                if other_u != uid:
-                    other_cnt += pair[0]
-                    other_pos += pair[1]
-            item_pop_loo = (other_pos + 4.0 * prior) / (other_cnt + 4.0) if other_cnt > 0 else math.nan
-
-            # 128d audio features: эмпирические медианы Whitened PCA 128d (0.18 / 0.14 / 0.00),
-            # чтобы missing = 0.0 лежал ровно на 50-м перцентиле без +3σ смещения.
-            avec = audio_map.get(ikey)
-            a_pos_sim = 0.0
-            a_neg_sim = 0.0
-            a_prev_sim = 0.0
-            if avec is not None:
-                pos_dq = recent_pos_audio[uid]
-                if pos_dq:
-                    p_mat = np.vstack(list(pos_dq))
-                    a_pos_sim = float(np.max(p_mat @ avec)) - 0.18
-                    a_prev_sim = float(np.dot(pos_dq[-1], avec))
-                neg_dq = recent_neg_audio[uid]
-                if neg_dq:
-                    n_mat = np.vstack(list(neg_dq))
-                    a_neg_sim = max(0.0, float(np.max(n_mat @ avec))) - 0.14
-
-            row_vals = [
-                flow_z,
-                float(comps.get("affinity") or 0.0),
-                float(comps.get("content") or 0.0),
-                float(comps.get("popularity") or 0.0),
-                float(comps.get("freshness") or 0.0),
-                float(comps.get("source") or 0.0),
-                float(comps.get("context") or 0.0),
-                float(comps.get("population") or 0.0),
-                float(comps.get("repeat") or 0.0),
-                float(comps.get("origin") or 0.0),
-                float(comps.get("language") or 0.0),
-                float(comps.get("hits") or 0.0),
-                float(fdict.get("proximity") or 0.0),
-                math.log1p(dur) if dur > 0.0 else math.nan,
-                is_novel,
-                hit_state,
-                is_junk,
-                fresh_cl,
-                origin,
-                script,
-                math.log1p(ua_cnt),
-                ua_rate,
-                math.log1p(ua_fskip),
-                uo_rate,
-                us_rate,
-                item_pop_loo,
-                a_pos_sim,
-                a_neg_sim,
-                a_prev_sim,
-            ]
-            rel, sw, hazard = _graded_target(
-                st,
-                has_dislike=fl["dislike"],
-                has_like=fl["like"],
-                has_fast_skip=fl["fast_skip"],
-            )
-            sess_bucket = int(ts // 7200)
-            X.append(row_vals)
-            meta_rows.append(
-                {
-                    "user_id": uid,
-                    "group_id": f"{uid}:{sess_bucket}",
-                    "request_id": r["request_id"].strip(),
-                    "position": int(r.get("position") or 0),
-                    "shown_ts": ts,
-                    "outcome_ts": outcome_ts,
-                    "flow_z": flow_z,
-                    "rel": rel,
-                    "weight": sw,
-                    "hazard": hazard,
-                    "novel": bool(is_novel),
-                }
-            )
-
-            is_good = 1.0 if rel >= 2.0 else 0.0
-            is_fskip = bool(fl["fast_skip"] or fl["dislike"])
-            batch_pending.append(
-                (outcome_ts, (uid, akey, origin, script, ikey, is_good, is_fskip, rel, hazard, avec))
-            )
-
-        # Ставим обновления всего ответа в очередь ПОСЛЕ расчёта всех его позиций.
-        for outcome_ts, upd in batch_pending:
-            pending_seq += 1
-            heapq.heappush(pending_updates, (outcome_ts, pending_seq, upd))
-
-    return X, meta_rows
+    # The test set is isolated from model selection, fitting and calibration.
+    first = _parse_ts(dates["test"])
+    offset = next(i for i, m in enumerate(meta) if m["batch_ts"] >= first)
+    test_x, test_meta = X[offset:], meta[offset:]
+    ix = [i - offset for i in splits["test"]]
+    rows = [test_meta[i] for i in ix]
+    outcomes = [m["hazard"] for m in rows]
+    base = np.asarray([m["flow_z"] for m in rows], dtype=np.float32)
+    raw_scores, raw_hazard = predict_requests((ranker, hazard), test_x, test_meta, beta=beta, gamma=gamma)
+    # Store calibration in the CBM. Serving predict_proba needs no second transform.
+    old_scale, old_bias = hazard.get_scale_and_bias()
+    hazard.set_scale_and_bias(old_scale * scale, old_bias * scale + bias)
+    scores, probs = predict_requests((ranker, hazard), test_x, test_meta, beta=beta, gamma=gamma)
+    baseline = evaluate_predictions(rows, base, founder_uid=founder_uid)
+    measured = evaluate_predictions(rows, scores[ix], founder_uid=founder_uid)
+    result = {
+        "version": "der-v2-genre-v1" if schema(X) != DER_V2_FEATURES else "der-v2-replay-platt-v1",
+        "n_train": sizes["refit"], "n_val": sizes["validation"], "n_test": sizes["test"],
+        "split_sizes": sizes, "starts_utc": dates,
+        "last_refit_outcome": _iso(max(meta[i]["outcome_ts"] for i in splits["refit"])),
+        "last_calibration_outcome": _iso(max(meta[i]["outcome_ts"] for i in cal)),
+        "ranker_trees": ranker.tree_count_, "hazard_trees": hazard.tree_count_,
+        "beta": beta, "gamma": gamma, "features": schema(X), "cat_features": DER_V2_CAT_FEATURES,
+        "feature_sources": {k: dict(Counter(meta[i]["feature_source"] for i in splits[k]))
+                            for k in ("refit", "calibration", "test")},
+        "calibration": {"method": "platt", "embedded_in_cbm": True, "scale": scale, "bias": bias,
+                        "original_scale": old_scale, "original_bias": old_bias,
+                        "users": len({meta[i]["user_id"] for i in cal})},
+        "hazard_before": hazard_metrics(outcomes, raw_hazard[ix]),
+        "hazard_after": hazard_metrics(outcomes, probs[ix]),
+        "baseline_metrics": baseline,
+        "before_calibration": evaluate_predictions(rows, raw_scores[ix], founder_uid=founder_uid),
+        "der_v2_metrics": measured,
+        "offline_gate_passed": passes_gate(measured, baseline),
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ranker.save_model(str(out_dir / "der_v2_ranker.cbm"))
+    hazard.save_model(str(out_dir / "der_v2_hazard.cbm"))
+    (out_dir / "der_v2_meta.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return result
 
 
 def main() -> None:
@@ -531,14 +331,14 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=60)
     parser.add_argument("--audio-npz", type=Path, default=BACKEND_DIR / "models" / "audio_embeddings_128d.npz")
     parser.add_argument("--out-dir", type=Path, default=BACKEND_DIR / "models" / "der_v2_candidate")
-    parser.add_argument("--founder-uid", type=str, default="504dbeed-403a-45ae-a3fc-e0682f78ab1d")
+    parser.add_argument("--founder-uid", type=str, default=os.getenv("BOLT_GENRE_ACTIVE_ID") or None)
     parser.add_argument("--beta", type=float, default=0.35, help="Residual ranker blend weight")
     parser.add_argument("--gamma", type=float, default=1.0, help="Hazard penalty weight")
+    parser.add_argument("--test-from", type=_parse_ts, help="First test bucket in ISO 8601, e.g. 2026-12-27T14:00:00Z")
+    parser.add_argument("--genre-index", type=Path)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-
-    from catboost import CatBoostClassifier, CatBoostRanker, Pool
 
     tmp_ctx = tempfile.TemporaryDirectory(prefix="der_v2_") if args.from_db else None
     try:
@@ -551,141 +351,12 @@ def main() -> None:
         else:
             exp_dir = args.exports_dir
 
-        X, meta = build_der_v2_dataset(exp_dir, audio_128d_npz=args.audio_npz)
-        n = len(X)
-        if n < 300:
-            raise SystemExit(f"Not enough labeled rows for DER v2: {n}")
-
-        # Строгий хронологический сплит 80/20
-        split = int(n * 0.80)
-        X_tr, X_va = X[:split], X[split:]
-        m_tr, m_va = meta[:split], meta[split:]
-
-        # Балансировка весов пользователей 1 / sqrt(n_events_u)
-        u_counts: dict[str, int] = defaultdict(int)
-        for m in m_tr:
-            u_counts[m["user_id"]] += 1
-
-        def _user_weight(uid: str) -> float:
-            return 1.0 / math.sqrt(max(10, u_counts[uid]))
-
-        def _row_weight(m: dict[str, Any]) -> float:
-            return float(m["weight"]) * _user_weight(m["user_id"])
-
-        # YetiRank требует отсортированных group_id и использует group_weight (балансировка юзеров)
-        tr_order = sorted(range(len(m_tr)), key=lambda i: m_tr[i]["group_id"])
-        va_order = sorted(range(len(m_va)), key=lambda i: m_va[i]["group_id"])
-
-        X_tr_s = [X_tr[i] for i in tr_order]
-        y_tr_rel = [m_tr[i]["rel"] for i in tr_order]
-        g_tr = [m_tr[i]["group_id"] for i in tr_order]
-        gw_tr = [_user_weight(m_tr[i]["user_id"]) for i in tr_order]
-        b_tr = [m_tr[i]["flow_z"] for i in tr_order]
-        w_tr = [_row_weight(m_tr[i]) for i in tr_order]
-
-        X_va_s = [X_va[i] for i in va_order]
-        y_va_rel = [m_va[i]["rel"] for i in va_order]
-        g_va = [m_va[i]["group_id"] for i in va_order]
-        b_va = [m_va[i]["flow_z"] for i in va_order]
-        m_va_s = [m_va[i] for i in va_order]
-
-        tr_pool = Pool(
-            X_tr_s,
-            label=y_tr_rel,
-            group_id=g_tr,
-            group_weight=gw_tr,
-            baseline=b_tr,
-            feature_names=DER_V2_FEATURES,
-            cat_features=DER_V2_CAT_FEATURES,
-        )
-        va_pool = Pool(
-            X_va_s,
-            label=y_va_rel,
-            group_id=g_va,
-            baseline=b_va,
-            feature_names=DER_V2_FEATURES,
-            cat_features=DER_V2_CAT_FEATURES,
-        )
-
-        ranker = CatBoostRanker(
-            loss_function="YetiRank",
-            iterations=400,
-            learning_rate=0.05,
-            depth=4,
-            l2_leaf_reg=20.0,
-            min_data_in_leaf=40,
-            random_strength=2.0,
-            random_seed=42,
-            thread_count=2,
-            verbose=100,
-        )
-        ranker.fit(tr_pool, eval_set=va_pool, early_stopping_rounds=50)
-
-        # Голова Hazard: калиброванная P(dislike OR fast_skip | x) только с балансировкой юзеров gw_tr
-        # (без 2.5x–5x перекоса m['weight'], который завышал априор до 60% и ломал Logloss).
-        y_tr_haz = [m_tr[i]["hazard"] for i in tr_order]
-        y_va_haz = [m_va[i]["hazard"] for i in va_order]
-        haz_tr_pool = Pool(
-            X_tr_s,
-            label=y_tr_haz,
-            weight=gw_tr,
-            feature_names=DER_V2_FEATURES,
-            cat_features=DER_V2_CAT_FEATURES,
-        )
-        haz_va_pool = Pool(
-            X_va_s,
-            label=y_va_haz,
-            feature_names=DER_V2_FEATURES,
-            cat_features=DER_V2_CAT_FEATURES,
-        )
-        hazard_clf = CatBoostClassifier(
-            loss_function="Logloss",
-            iterations=300,
-            learning_rate=0.05,
-            depth=4,
-            l2_leaf_reg=25.0,
-            min_data_in_leaf=40,
-            random_seed=42,
-            thread_count=2,
-            verbose=100,
-        )
-        hazard_clf.fit(haz_tr_pool, eval_set=haz_va_pool, early_stopping_rounds=40)
-
-        # Офлайн-оценка: точная формула инференса (der_v2.py)
-        base_scores = np.asarray(b_va, dtype=np.float32)
-        raw_res = np.asarray(ranker.predict(Pool(X_va_s, feature_names=DER_V2_FEATURES, cat_features=DER_V2_CAT_FEATURES)), dtype=np.float32)
-        r_z = np.clip((raw_res - float(raw_res.mean())) / max(float(raw_res.std()), 0.25), -2.5, 2.5)
-        p_haz = np.asarray(hazard_clf.predict_proba(haz_va_pool)[:, 1], dtype=np.float32)
-        der_scores = base_scores + args.beta * r_z - args.gamma * np.maximum(0.0, p_haz - 0.35)
-
-        base_m = evaluate_predictions(m_va_s, base_scores, founder_uid=args.founder_uid)
-        der_m = evaluate_predictions(m_va_s, der_scores, founder_uid=args.founder_uid)
-
-        gate_passed = (
-            der_m["non_founder_gauc"] >= base_m["non_founder_gauc"] + 0.015
-            and der_m["ndcg_at_5"] >= base_m["ndcg_at_5"] + 0.010
-            and der_m["hazard_at_5"] <= base_m["hazard_at_5"] + 0.005
-        )
-
-        args.out_dir.mkdir(parents=True, exist_ok=True)
-        ranker.save_model(str(args.out_dir / "der_v2_ranker.cbm"))
-        hazard_clf.save_model(str(args.out_dir / "der_v2_hazard.cbm"))
-        report = {
-            "version": "der-v2-residual-pairwise-hazard",
-            "n_train": len(X_tr_s),
-            "n_val": len(X_va_s),
-            "beta": args.beta,
-            "gamma": args.gamma,
-            "features": DER_V2_FEATURES,
-            "cat_features": DER_V2_CAT_FEATURES,
-            "baseline_metrics": base_m,
-            "der_v2_metrics": der_m,
-            "offline_gate_passed": gate_passed,
-        }
-        (args.out_dir / "der_v2_meta.json").write_text(
-            json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print("\n=== DER v2 HONEST OFFLINE EVALUATION ===")
+        index = genre_policy.load_index(args.genre_index) if args.genre_index else None
+        if args.genre_index and not index:
+            raise ValueError("Missing genre index")
+        X, meta = build_der_v2_dataset(exp_dir, audio_128d_npz=args.audio_npz, include_unlabelled=True, genre_index=index)
+        report = train_candidate(X, meta, out_dir=args.out_dir, founder_uid=args.founder_uid,
+                                 beta=args.beta, gamma=args.gamma, test_from=args.test_from)
         print(json.dumps(report, ensure_ascii=False, indent=2))
     finally:
         if tmp_ctx is not None:

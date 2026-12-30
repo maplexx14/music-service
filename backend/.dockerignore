@@ -50,4 +50,6 @@ Thumbs.db
 
 *.db
 *.sqlite
+!models/genres.sqlite
+models/genre_index.json
 *.log
