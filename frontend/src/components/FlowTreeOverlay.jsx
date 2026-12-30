@@ -1591,13 +1591,13 @@ function FlowTreeOverlay({ seedTracks = [], onClose }) {
       dragStartY = e.clientY
       dragCamStartX = g.targetCamX
       dragCamStartY = g.targetCamY
-      try { orbStage.setPointerCapture(e.pointerId) } catch {}
+      try { orbStage.setPointerCapture(e.pointerId) } catch { /* Pointer may already be inactive. */ }
     }
 
     const onPointerUp = (e) => {
       if (!dragging) return
       dragging = false
-      try { orbStage.releasePointerCapture(e.pointerId) } catch {}
+      try { orbStage.releasePointerCapture(e.pointerId) } catch { /* Pointer may already be inactive. */ }
       if (dragMoved) {
         suppressNextClick = true
         dragMoved = false

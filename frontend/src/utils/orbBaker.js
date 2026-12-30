@@ -95,7 +95,7 @@ function touchCache(url, entry) {
     const oldest = orbCache.get(oldestKey)
     orbCache.delete(oldestKey)
     if (oldest?.isBlob && oldest.src) {
-      try { URL.revokeObjectURL(oldest.src) } catch {}
+      try { URL.revokeObjectURL(oldest.src) } catch { /* Cache eviction is best effort. */ }
     }
   }
 }
