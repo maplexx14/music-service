@@ -15,6 +15,7 @@ import { useLyrics } from '../hooks/useLyrics'
 import { useCompactLayout } from '../hooks/useMediaQuery'
 import { useAuthStore } from '../store/authStore'
 import { useUiSettingsStore } from '../store/uiSettingsStore'
+import { useCoverColors } from '../hooks/useCoverColors'
 import { useThemeColor } from '../hooks/useThemeColor'
 import { toast } from '../store/toastStore'
 import { openAddToPlaylist } from '../store/addToPlaylistStore'
@@ -108,8 +109,8 @@ function useFadeLayers(value) {
   return [layers, settle]
 }
 
-function TintBackdrop({ color, children }) {
-  const [layers, settle] = useFadeLayers(color)
+function TintBackdrop({ palette, children }) {
+  const [layers, settle] = useFadeLayers(palette)
 
   return (
     <div className="fullscreen-backdrop" aria-hidden="true">
@@ -117,7 +118,11 @@ function TintBackdrop({ color, children }) {
         <div
           key={layer.key}
           className={`fullscreen-tint${layer.entering ? ' is-entering' : ''}`}
-          style={layer.value ? { backgroundColor: layer.value } : undefined}
+          style={layer.value ? {
+            '--cover-light': layer.value[0],
+            '--cover-mid': layer.value[1],
+            '--cover-dark': layer.value[2],
+          } : undefined}
           onAnimationEnd={layer.entering ? () => settle(layer.key) : undefined}
         />
       ))}
@@ -325,7 +330,8 @@ function FullScreenPlayer() {
   // Средний цвет — по миниатюре: цвет тот же, а hi-res 1000×1000 drawImage
   // декодировал бы синхронно в главном потоке — замер на iPhone 13 ловил
   // кадры по 200–280 мс на каждой смене трека в открытом плеере.
-  const tint = useThemeColor(
+  const palette = useCoverColors(currentTrack?.cover_url)
+  useThemeColor(
     true,
     resolveCoverUrl(currentTrack?.cover_url, 'thumb') || coverUrl,
   )
@@ -351,7 +357,7 @@ function FullScreenPlayer() {
   // А под текстом песни — та же обложка, размытая во весь экран. Размытие
   // не требует чёткой картинки: берём миниатюру из кэша, подойдёт и превью
   // клипа 16:9.
-  const blurUrl = lyricsMode
+  const blurUrl = lyricsMode || (!palette && currentTrack?.cover_url)
     ? resolveCoverUrl(currentTrack?.cover_url, 'thumb') || coverUrl
     : null
   const blurCover = useMemo(() => (blurUrl ? { url: blurUrl } : null), [blurUrl])
@@ -824,9 +830,9 @@ function FullScreenPlayer() {
       ref={playerRef}
       style={{ '--art-gap': `${ART_GAP}px` }}
     >
-      <TintBackdrop color={tint}>
-        {hero && <HeroBackdrop cover={hero} />}
+      <TintBackdrop palette={palette}>
         {blurCover && <HeroBackdrop cover={blurCover} className="fullscreen-blur" />}
+        {hero && <HeroBackdrop cover={hero} />}
       </TintBackdrop>
       <div className="fullscreen-header">
         <button className="fullscreen-icon" onClick={startClose} aria-label="Закрыть">
